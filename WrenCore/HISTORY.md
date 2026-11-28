@@ -1,11 +1,17 @@
 # 0.2.0
 
-Breaking changes to `benchmark_model` and `@bmodel`:
+## Breaking changes
 
-  - By default, these now only benchmark `lp` and `lp_and_grad`. To also benchmark `parameters` and `logjoint`, pass `extras=true`.
-  - The `verbose` keyword argument has been removed. The result is no longer printed; it is only returned (and so is still displayed in the REPL).
+### Benchmarking interface
 
-`@bmodel` now accepts keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=0.5 extras=true`.
+`benchmark_model` and `@bmodel` by default now only benchmark `lp` and `lp_and_grad`.
+To also benchmark `parameters` and `logjoint`, pass the keyword argument `extras=true`. (#373)
+
+The `verbose` keyword argument, which used to print the benchmark result, has been removed.
+If you want to print it, you should now use `display(benchmark_model(...))` or `display(@bmodel ...)`.
+This mimics the behaviour of e.g. Chairmarks' `@be` macro. (#373)
+
+`@bmodel` now accepts keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=5` to use 5 seconds for benchmarking. (#373)
 
 # 0.1.1
 
