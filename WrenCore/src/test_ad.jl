@@ -436,7 +436,7 @@ Benchmark a model. By default this benchmarks:
 - if `adtype` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
 
 If `extras=true`, it also benchmarks [`parameters`](@ref) (sampling from the prior) and
-[`logjoint`](@ref) (log-joint density evaluation).
+[`logjoint`](@ref) (log-joint density evaluation without vectorisation).
 
 Note that if `adtype` is given, the corresponding backend package must be loaded first.
 
@@ -505,9 +505,11 @@ Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument for
 benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
 backend.
 
-Any `key=value` arguments are passed to `benchmark_model` as keyword arguments, for
-example `@bmodel model adtype seconds=0.5`, or `@bmodel model extras=true` to also
-benchmark `parameters` and `logjoint`.
+Keyword arguments are passed to `benchmark_model`. For example:
+
+- `seconds=5` to run each benchmark for roughly 5 seconds
+- `extras=true` to also benchmark `parameters` and `logjoint`
+- for more examples, please see [`benchmark_model`](@ref).
 """
 macro bmodel(model, args...)
     positional = Any[]
