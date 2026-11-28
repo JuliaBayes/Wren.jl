@@ -146,7 +146,7 @@ const MODELS = (
 
 function bench(model, adtype)
     try
-        r = benchmark_model(model, adtype; verbose=false)
+        r = benchmark_model(model, adtype)
         sample = adtype === nothing ? r.lp_bench : r.lp_and_grad_bench
         return Dict("time" => sample.time, "dim" => length(r.vecmodel.sample))
     catch e
