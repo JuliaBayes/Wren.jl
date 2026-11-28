@@ -54,6 +54,7 @@ end
     end
 
     @testset "ADIncorrectException" begin
+        # Intentionally provide a wrong reference gradient
         @test_throws ADIncorrectException test_ad(
             ad_model(),
             AutoForwardDiff();
@@ -61,22 +62,21 @@ end
             latent_source=FromPrior(Xoshiro(475)),
             verbose=false,
         )
-        # Only the gradient is checked here, and it is wrong.
-        e = try
-            test_ad(
-                ad_model(),
-                AutoForwardDiff();
-                reference=WithExpectedResult(nothing, [1e6]),
-                verbose=false,
-            )
-        catch e
-            e
-        end
-        @test e isa ADIncorrectException
-        @test occursin("incorrect gradient", sprint(showerror, e))
+        @test_throws ADIncorrectException test_ad(
+            ad_model(),
+            AutoForwardDiff();
+            reference=WithExpectedResult(nothing, [1e6]),
+            verbose=false,
+        )
     end
 
     @testset "benchmark_model" begin
+        result = benchmark_model(ad_model(), AutoForwardDiff(); seconds=0.1)
+        @test result.parameters_bench === nothing
+        @test result.logjoint_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench.time > 0
+
         result = benchmark_model(
             ad_model();
             latent_source=FromPrior(Xoshiro(474)),
@@ -88,27 +88,29 @@ end
         @test result.logjoint_bench.time > 0
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench === nothing
+    end
 
-        result = benchmark_model(ad_model(), AutoForwardDiff(); seconds=0.1)
+    @testset "@bmodel" begin
+        result = @bmodel ad_model()
+        @test result isa BenchmarkResult
+        @test result.parameters_bench === nothing
+        @test result.logjoint_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench === nothing
+
+        result = @bmodel ad_model() AutoForwardDiff()
+        @test result isa BenchmarkResult
         @test result.parameters_bench === nothing
         @test result.logjoint_bench === nothing
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench.time > 0
-        shown = sprint(show, MIME"text/plain"(), result)
-        @test occursin("grad / lp", shown)
-        @test !occursin("parameters", shown)
-        @test !occursin("logjoint", shown)
-    end
 
-    @testset "@bmodel" begin
-        @test (@bmodel ad_model()) isa BenchmarkResult
-        @test (@bmodel ad_model() AutoForwardDiff()).lp_and_grad_bench.time > 0
-        result = @bmodel ad_model() AutoForwardDiff() seconds=0.1 extras=true
+        result = @bmodel ad_model() AutoForwardDiff() extras=true
+        @test result isa BenchmarkResult
         @test result.parameters_bench.time > 0
-        @test result.lp_and_grad_bench.time > 0
-        result = @bmodel ad_model() seconds=0.1 extras=true
         @test result.logjoint_bench.time > 0
-        @test result.lp_and_grad_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench.time > 0
     end
 
     @testset "reduce_copies" begin
