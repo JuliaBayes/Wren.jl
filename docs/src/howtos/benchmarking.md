@@ -65,7 +65,7 @@ You can do so by passing `seconds=5.0` to either `@bmodel` or `benchmark_model` 
 
 ## More control
 
-`@bmodel` is shorthand for the [`benchmark_model`](@ref) function, which documents all the keyword arguments, including ones to control how the model is vectorised (for example, which parameters to benchmark at).
+`@bmodel` is shorthand for the [`benchmark_model`](@ref) function, which contains more keyword arguments, including ones to control how the model is vectorised (for example, which parameters to benchmark at).
 
 ```@docs; canonical=false
 benchmark_model

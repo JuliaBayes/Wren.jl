@@ -505,18 +505,25 @@ Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument for
 benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
 backend.
 
-Keyword arguments are passed to `benchmark_model`. For example:
+Two keyword arguments are accepted, and passed on to `benchmark_model`:
 
 - `seconds=5` to run each benchmark for roughly 5 seconds
 - `extras=true` to also benchmark `parameters` and `logjoint`
-- for other keyword arguments, please see [`benchmark_model`](@ref).
+
+For the other keyword arguments, use [`benchmark_model`](@ref) directly.
 """
 macro bmodel(model, args...)
     positional = Any[]
     kwargs = Any[]
     for arg in args
         if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
-            push!(kwargs, Expr(:kw, arg.args[1], esc(arg.args[2])))
+            key = arg.args[1]
+            key in (:seconds, :extras) || throw(
+                ArgumentError(
+                    "@bmodel: unsupported keyword argument `$key`; only `seconds` and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
+                ),
+            )
+            push!(kwargs, Expr(:kw, key, esc(arg.args[2])))
         else
             push!(positional, esc(arg))
         end

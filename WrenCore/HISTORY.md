@@ -11,7 +11,7 @@ The `verbose` keyword argument, which used to print the benchmark result, has be
 If you want to print it, you should now use `display(benchmark_model(...))` or `display(@bmodel ...)`.
 This mimics the behaviour of e.g. Chairmarks' `@be` macro. (#373)
 
-`@bmodel` now accepts keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=5` to use 5 seconds for benchmarking. (#373)
+`@bmodel` now accepts the `seconds` and `extras` keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=5` to use 5 seconds for benchmarking. (#373)
 
 # 0.1.1
 
