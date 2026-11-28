@@ -518,11 +518,6 @@ macro bmodel(model, args...)
         if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
             push!(kwargs, Expr(:kw, arg.args[1], esc(arg.args[2])))
         else
-            isempty(kwargs) || throw(
-                ArgumentError(
-                    "@bmodel: positional arguments must come before `key=value` arguments",
-                ),
-            )
             push!(positional, esc(arg))
         end
     end
