@@ -509,7 +509,7 @@ Keyword arguments are passed to `benchmark_model`. For example:
 
 - `seconds=5` to run each benchmark for roughly 5 seconds
 - `extras=true` to also benchmark `parameters` and `logjoint`
-- for more examples, please see [`benchmark_model`](@ref).
+- for other keyword arguments, please see [`benchmark_model`](@ref).
 """
 macro bmodel(model, args...)
     positional = Any[]

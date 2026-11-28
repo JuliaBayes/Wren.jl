@@ -19,7 +19,7 @@ When passed a single argument, `@bmodel` will just benchmark `lp`: the time it t
 
 Note that benchmarks report the **fastest** time out of all the samples, since that varies the least between runs.
 
-```@docs canonical=false
+```@docs; canonical=false
 @bmodel
 ```
 
@@ -36,7 +36,7 @@ using Enzyme
 
 In addition to `lp`, this will also benchmark `lp_and_grad`, which is the time taken to compute the log-joint plus its gradient (i.e., `LogDensityProblems.logdensity_and_gradient`).
 
-We expect that most usecases of `@bmodel` will fall into this category, since this is essentially the most important piece of information for optimising a model for inference methods like NUTS.
+We expect that most use cases of `@bmodel` will fall into this category, since this is essentially the most important piece of information for optimising a model for inference methods like NUTS.
 
 ### Accessing the results
 
@@ -67,7 +67,7 @@ You can do so by passing `seconds=5.0` to either `@bmodel` or `benchmark_model` 
 
 `@bmodel` is shorthand for the [`benchmark_model`](@ref) function, which documents all the keyword arguments, including ones to control how the model is vectorised (for example, which parameters to benchmark at).
 
-```@docs canonical=false
+```@docs; canonical=false
 benchmark_model
 ```
 
