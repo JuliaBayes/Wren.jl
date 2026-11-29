@@ -27,7 +27,7 @@ WrenDistsReactantExt = "Reactant"
 WrenDistsTestUtils = ["DifferentiationInterface", "Distributions"]
 
 [compat]
-DensityInterface = "0.4"
+DensityInterface = "0.4, 1"
 DifferentiationInterface = "0.7"
 Distributions = "0.25"
 EnzymeCore = "0.6 - 0.8"
