@@ -62,6 +62,7 @@ makedocs(;
             "howtos/posteriordb.md"
             "howtos/custom-distributions.md"
             "howtos/contribute.md"
+            "howtos/mcmcprogress.md"
         ],
         "Explanations" => [
             "explanations/enzyme.md",
