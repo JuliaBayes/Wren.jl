@@ -1,0 +1,137 @@
+# [Tracked quantities](@id tracked-quantities)
+
+It's common that our model computes quantities that—despite not being model parameters—we would like to further process.
+We might for example be interested in returning the predicted mean from a simple linear regression:
+
+```@example tracked-quantities
+using Wren, Wren.Dists
+
+@wren function linear_regression(x, y)
+   alpha ~ Normal(0, 1)
+   beta ~ Normal(0, 1)
+   sigma ~ Exponential(1)
+   @track mu = alpha .+ beta .* x
+   @batch for i in eachindex(y)
+       y[i] ~ Normal(mu[i], sigma)
+   end
+end
+```
+
+The quantity marked with `@track` will now be returned by `nuts`, `prior`, `simulate`, and `tracked_quantities`.
+
+So far so good, but what's so special about this?
+Can't we just `return mu` and then use `return_value`?
+
+The additional capabilities that `@track` offers over `return_value` are best illustrated when the tracked quantity is expensive to calculate.
+Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) for this purpose with the result of `viterbi` being our tracked quantity:
+
+```@example tracked-quantities
+using HiddenMarkovModels
+
+@wren function model_track_viterbi(obs_seq, K)
+    init ~ Dirichlet(ones(K))
+    @iid theta ~ Dirichlet(ones(K)) size=K
+    @iid mu ~ Normal(0, 1) size=K
+    sigma ~ Exponential(1)
+    trans = permutedims(theta)
+    dists = Normal.(mu, sigma)
+    hmm = HMM(init, trans, dists)
+    @track viterbi_seq = first(viterbi(hmm, obs_seq))
+    obs_seq ~ hmm
+end
+```
+
+!!! note
+
+    The above HMM is only for illustration and not ready for serious modelling work, because—as written—it's prone to label switching.
+    In addition, drawing from the prior of this model does not work because our likelihood does not specify the sequence length required for `rand(hmm, seq_length)`.
+    We could make this work by defining a wrapper struct similar to how we'd approach implementing a [custom distribution](@ref custom-distributions).
+
+Before we can demo how tracked quantities work, we first have to simulate some data to condition our model on.
+
+```@example tracked-quantities
+init = [0.6, 0.4]
+trans = [0.7 0.3; 0.2 0.8]
+dists = [Normal(-1.0), Normal(1.0)]
+hmm = HMM(init, trans, dists)
+state_seq, obs_seq = rand(hmm, 20)
+
+model = model_track_viterbi(obs_seq, 2) | (; obs_seq = obs_seq)
+nothing # hide
+```
+
+By default, calling `simulate`, `prior`, and `nuts` on this model will now include our tracked quantity `viterbi_seq` in the result:
+
+```@example tracked-quantities
+simulate(model)
+```
+
+When running NUTS, Wren makes sure that a tracked quantity not needed during the log-density and gradient evaluation—such as `viterbi_seq` in our example—is only calculated once per iteration.
+For expensive calculations such as the Viterbi algorithm, this can save _a lot_ of time!
+
+However, at some stages of our modelling workflow, we may even want to avoid the tracked quantity being computed on each iteration: after all, skipping it still leaves the core machinery of our model fully intact.
+
+You can do so by passing `track=false`:
+
+```@example tracked-quantities
+using Chairmarks
+@b simulate(model; track=false)
+```
+
+Let's see how much this saved us by comparing to the default, which is `track=true`:
+
+```@example tracked-quantities
+@b simulate(model)
+```
+
+Cool! That's a noticeable speed-up.
+
+But what happens when skipping a tracked quantity would _not_ leave the model intact?
+Skipping `mu` in the very first `linear_regression` example model represents such a case, but we can also imagine this in the context of our HMM:
+
+```@example tracked-quantities
+@wren function model_track_viterbi_hmm(obs_seq, K)
+    init ~ Dirichlet(ones(K))
+    @iid theta ~ Dirichlet(ones(K)) size=K
+    @iid mu ~ Normal(0, 1) size=K
+    sigma ~ Exponential(1)
+    trans = permutedims(theta)
+    dists = Normal.(mu, sigma)
+    @track hmm = HMM(init, trans, dists)
+    @track viterbi_seq = first(viterbi(hmm, obs_seq))
+    obs_seq ~ hmm
+end
+
+model = model_track_viterbi_hmm(obs_seq, 2) | (; obs_seq = obs_seq)
+```
+
+This model tracks both the result of the Viterbi algorithm and the HMM object itself; tracking it could be very useful for all sorts of post-processing.
+
+Let's once again benchmark this model with and without tracked quantities:
+
+```@example tracked-quantities
+@b simulate(model)
+```
+
+And without:
+
+```@example tracked-quantities
+@b simulate(model; track=false)
+```
+
+With some smart dataflow analysis, Wren can figure out that it's not allowed to skip the `hmm` tracked quantity!
+Likewise, it also cannot avoid constructing `hmm` on each log-density evaluation of NUTS because it's part of our likelihood.
+
+When working with several tracked quantities, we may find ourselves in a situation where we want to skip only _some_ of them.
+To include only a selection of tracked quantities, you can pass their names as a tuple of symbols (or a single symbol) to track:
+
+```@example tracked-quantities
+@b simulate(model; track=:hmm)
+```
+
+## Performance considerations
+
+The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this comes with type-stability issues because they have to be converted to a `TrackedQuantitySpec` under the hood.
+A more performant way to get the same results would be to use `NoQuantities()`, `SomeQuantities(:viterbi_seq)`, and `AllQuantities()` in place of `false`, `:viterbi_seq`, and `true`, respectively.
+
+While the associated dynamic dispatch will not impact single evaluations as in the examples above, you may want to use the type-stable version if you run, for example, `simulate` in a performance-sensitive loop.
