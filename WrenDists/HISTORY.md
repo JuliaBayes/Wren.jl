@@ -1,3 +1,7 @@
+# 0.1.3
+
+Allow DensityInterface@1 in compat bounds.
+
 # 0.1.2
 
 Fix performance of IID normal distributions under Reactant. (#368, #369)

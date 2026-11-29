@@ -1,3 +1,7 @@
+# 0.2.1
+
+Allow DensityInterface@1 in compat bounds.
+
 # 0.2.0
 
 ## Breaking changes
