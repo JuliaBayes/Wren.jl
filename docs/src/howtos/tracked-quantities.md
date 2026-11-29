@@ -7,13 +7,13 @@ We might for example be interested in returning the predicted mean from a simple
 using Wren, Wren.Dists
 
 @wren function linear_regression(x, y)
-   alpha ~ Normal(0, 1)
-   beta ~ Normal(0, 1)
-   sigma ~ Exponential(1)
-   @track mu = alpha .+ beta .* x
-   @batch for i in eachindex(y)
-       y[i] ~ Normal(mu[i], sigma)
-   end
+    alpha ~ Normal(0, 1)
+    beta ~ Normal(0, 1)
+    sigma ~ Exponential(1)
+    @track mu = alpha .+ beta .* x
+    @batch for i in eachindex(y)
+        y[i] ~ Normal(mu[i], sigma)
+    end
 end
 ```
 
@@ -56,7 +56,7 @@ dists = [Normal(-1.0), Normal(1.0)]
 hmm = HMM(init, trans, dists)
 state_seq, obs_seq = rand(hmm, 20)
 
-model = model_track_viterbi(obs_seq, 2) | (; obs_seq = obs_seq)
+model = model_track_viterbi(obs_seq, 2) | (; obs_seq=obs_seq)
 nothing # hide
 ```
 
@@ -102,7 +102,7 @@ Skipping `mu` in the very first `linear_regression` example model represents suc
     obs_seq ~ hmm
 end
 
-model = model_track_viterbi_hmm(obs_seq, 2) | (; obs_seq = obs_seq)
+model = model_track_viterbi_hmm(obs_seq, 2) | (; obs_seq=obs_seq)
 ```
 
 This model tracks both the result of the Viterbi algorithm and the HMM object itself; tracking it could be very useful for all sorts of post-processing.
@@ -136,10 +136,10 @@ At this point you might want to know how this differs between from simply using 
 The simple answer is that `return_value` is strictly less powerful than `@track`.
 Using `return_value` entails that
 
-- we cannot control which variables to skip for a given function call.
-- the respective quantities are calculated during each gradient evaluation when running NUTS.
-- following from the previous point, the returned value has to be differentiable; this limitation doesn't apply to `@track`.
-- we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
+  - we cannot control which variables to skip for a given function call.
+  - the respective quantities are calculated during each gradient evaluation when running NUTS.
+  - following from the previous point, the returned value has to be differentiable; this limitation doesn't apply to `@track`.
+  - we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
 
 ## Performance considerations
 
