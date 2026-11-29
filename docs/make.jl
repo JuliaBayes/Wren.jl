@@ -57,12 +57,12 @@ makedocs(;
         "How-tos" => [
             "howtos/vecmodel.md",
             "howtos/benchmarking.md",
+            "howtos/tracked-quantities.md",
             "howtos/optimization.md",
             "howtos/pathfinder.md",
             "howtos/posteriordb.md",
             "howtos/custom-distributions.md",
             "howtos/contribute.md",
-            "howtos/tracked-quantities.md",
         ],
         "Explanations" => [
             "explanations/enzyme.md",
