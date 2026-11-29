@@ -66,12 +66,13 @@ By default, calling `simulate`, `prior`, and `nuts` on this model will now inclu
 simulate(model)
 ```
 
-When running NUTS, Wren makes sure that a tracked quantity not needed during the log-density and gradient evaluation—such as `viterbi_seq` in our example—is only calculated once per iteration.
+When running NUTS, Wren makes sure that a tracked quantity not needed during the log-density and gradient evaluation—such as `viterbi_seq` in our example—is only calculated once per MCMC iteration, instead of during each gradient evaluation.
 For expensive calculations such as the Viterbi algorithm, this can save _a lot_ of time!
 
 However, at some stages of our modelling workflow, we may even want to avoid the tracked quantity being computed on each iteration: after all, skipping it still leaves the core machinery of our model fully intact.
 
-You can do so by passing `track=false`:
+You can do so by passing `track=false`.
+We demonstrate this with `simulate` here, but the samplers `nuts` and `prior` also accept this argument:
 
 ```@example tracked-quantities
 using Chairmarks
@@ -140,7 +141,12 @@ Using `return_value` entails that
   - the respective quantities are calculated during each gradient evaluation when running NUTS.
   - following from the previous point, the returned value has to be differentiable; this limitation doesn't apply to `@track`.
   - we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
+In summary, `return` statements should generally be seen purely as a way to induce control flow in the model (e.g. by returning early if a condition is not met), instead of a way to extract information from a model.
 
+!!! note "Submodel return values"
+
+    However, providing a return value from a _submodel_ can indeed be quite useful.
+    See [the submodel docs](@ref submodels) for more information.
 ## Performance considerations
 
 The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this comes with type-stability issues because they have to be converted to a `TrackedQuantitySpec` under the hood.
