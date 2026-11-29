@@ -52,6 +52,8 @@ nuts(model, 1000, 4)
 
 ## Why Wren?
 
-Mostly because the developer team likes birds and the name is short and easy to say.
+Wren takes its name from the small, agile songbird known for exploring complex environments through a succession of short hops and occasional longer flights—a fitting metaphor for sampling from complex probability distributions.
 
-It also rhymes with [Gen](https://github.com/probcomp/Gen.jl), another Julia PPL.
+Also, the developer team just likes birds and the name is short and easy to say!
+
+Another bonus is that it also rhymes with [Gen](https://github.com/probcomp/Gen.jl), another Julia PPL.
