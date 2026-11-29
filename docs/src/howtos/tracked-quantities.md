@@ -43,7 +43,7 @@ end
 
 !!! note
 
-    The above HMM is only for illustration and not ready for serious modelling work, because—as written—it's prone to label switching.
+    The above HMM is only for illustration and not ready for serious modelling work, because it's prone to label switching.
     In addition, drawing from the prior of this model does not work because our likelihood does not specify the sequence length required for `rand(hmm, seq_length)`.
     We could make this work by defining a wrapper struct similar to how we'd approach implementing a [custom distribution](@ref custom-distributions).
 
@@ -128,6 +128,18 @@ To include only a selection of tracked quantities, you can pass their names as a
 ```@example tracked-quantities
 @b simulate(model; track=:hmm)
 ```
+
+## And what about `return_value`?
+
+At this point you might want to know how this differs between from simply using `return_value`.
+
+The simple answer is that `return_value` is strictly less powerful than `@track`.
+Using `return_value` entails that
+
+- we cannot control which variables to skip for a given function call.
+- the respective quantities are calculated during each gradient evaluation when running NUTS.
+- following from the previous point, the returned value has to be differentiable; this limitation doesn't apply to `@track`.
+- we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
 
 ## Performance considerations
 
