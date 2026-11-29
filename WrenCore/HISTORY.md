@@ -1,6 +1,6 @@
 # 0.2.1
 
-Allow DensityInterface@1 in compat bounds.
+Compat bump for DensityInterface@1.
 
 # 0.2.0
 
