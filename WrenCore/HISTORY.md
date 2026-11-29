@@ -1,3 +1,7 @@
+# 0.2.2
+
+Compat bump for DocStringExtensions@0.10.
+
 # 0.2.1
 
 Compat bump for DensityInterface@1.
