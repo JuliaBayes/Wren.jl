@@ -82,13 +82,29 @@ else
     DIRTY ? "$subject (dirty)" : subject
 end
 
+# Saved runs are compared with each other on the website, and the number of Julia threads
+# makes a big difference to the timings, so all saved runs must use the same number.
+const SAVED_JULIA_THREADS = 8
+
 # Likewise, check that the results can be saved before spending time on the benchmarks.
 if SAVE
     if DIRTY
         println(stderr, "There are uncommitted changes. Commit them, or use --no-save.")
         exit(1)
     end
+    if Threads.nthreads() != SAVED_JULIA_THREADS
+        println(
+            stderr,
+            "Julia is running with $(Threads.nthreads()) thread(s), but saved runs must " *
+            "use $SAVED_JULIA_THREADS. Start Julia with `--threads=$SAVED_JULIA_THREADS`, " *
+            "or use --no-save.",
+        )
+        exit(1)
+    end
     fetch_results_branch()
+elseif Threads.nthreads() != SAVED_JULIA_THREADS
+    @warn "Julia is running with $(Threads.nthreads()) thread(s), but saved runs use " *
+          "$SAVED_JULIA_THREADS, so these timings may not be comparable with them."
 end
 
 # BLAS's own threads make small matrix operations (as in GPRegr) much slower in some Julia
@@ -146,7 +162,7 @@ const MODELS = (
 
 function bench(model, adtype)
     try
-        r = benchmark_model(model, adtype; verbose=false)
+        r = benchmark_model(model, adtype)
         sample = adtype === nothing ? r.lp_bench : r.lp_and_grad_bench
         return Dict("time" => sample.time, "dim" => length(r.vecmodel.sample))
     catch e

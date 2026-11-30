@@ -250,7 +250,14 @@ function emit_model_expr(
             ctx,
         ) for s in stmt.body.args
     ]
-    return Expr(:block, initialise_iter_expr, initialise_size_expr, body_exprs...)
+    return_value = :(nothing)
+    return Expr(
+        :block,
+        initialise_iter_expr,
+        initialise_size_expr,
+        body_exprs...,
+        return_value,
+    )
 end
 
 """
@@ -677,6 +684,7 @@ function emit_model_expr(
         if $(hasacc)($accs, $(Val{LOG_LIKELIHOOD_ACCNAME}()))
             $value = $value_expr
             $accs = $(accumulate_addloglikelihood!!)($accs, $value, $(Val{stmt.name}()))
+            nothing
         end
     end
 end

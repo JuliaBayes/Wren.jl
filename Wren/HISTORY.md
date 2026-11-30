@@ -1,0 +1,20 @@
+# 0.2.0
+
+Compat bump for WrenCore 0.2.
+
+## Breaking changes
+
+### Benchmarking interface (via WrenCore)
+
+`benchmark_model` and `@bmodel` by default now only benchmark `lp` and `lp_and_grad`.
+To also benchmark `parameters` and `logjoint`, pass the keyword argument `extras=true`. (#373)
+
+The `verbose` keyword argument, which used to print the benchmark result, has been removed.
+If you want to print it, you should now use `display(benchmark_model(...))` or `display(@bmodel ...)`.
+This mimics the behaviour of e.g. Chairmarks' `@be` macro. (#373)
+
+`@bmodel` now accepts the `seconds` and `extras` keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=5` to use 5 seconds for benchmarking. (#373)
+
+# 0.1.0
+
+Initial release.
