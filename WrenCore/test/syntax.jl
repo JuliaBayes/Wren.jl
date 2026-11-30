@@ -315,6 +315,17 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
         end
     end
 
+    @testset "@batch" begin
+        # we only test higher-level semantics here -- the distribution batching itself is
+        # tested separately
+        @wren function batch_model(x)
+            @batch for i in eachindex(x)
+                x[i] ~ Normal()
+            end
+        end
+        result = simulate(batch_model([0.5, 1.0]))
+        @test return_value(result) === nothing
+    end
 
     @testset "@addloglikelihood" begin
         @testset "anonymous" begin
@@ -328,6 +339,20 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
             x_val = pars[@vn(x)]
             @test logprior(result) ≈ logdensityof(Normal(), x_val)
             @test loglikelihood(result) ≈ -0.5 * x_val^2
+        end
+
+        @testset "node evaluates to nothing" begin
+            @wren function addloglike_ret_no_name()
+                x ~ Normal()
+                @addloglikelihood 1.0
+            end
+            @test return_value(addloglike_ret_no_name()) === nothing
+
+            @wren function addloglike_ret_name()
+                x ~ Normal()
+                @addloglikelihood name=:y 1.0
+            end
+            @test return_value(addloglike_ret_name()) === nothing
         end
 
         @testset "named" begin

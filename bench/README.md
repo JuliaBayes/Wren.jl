@@ -31,7 +31,7 @@ do so, check out the release tag and run:
 
 ```sh
 julia --project=bench -e 'import Pkg; Pkg.update()' # Don't forget this!
-julia --project=bench bench/suite/run.jl --release
+julia --project=bench --threads=8 bench/suite/run.jl --release
 ```
 
 `--release` labels the run with the release's tag, `WrenCore-vX.Y.Z` (using the

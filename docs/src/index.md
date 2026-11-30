@@ -4,13 +4,9 @@ Wren is a library for probabilistic programming in Julia.
 
 ## Installation
 
-As Wren is not yet registered in the Julia package registry, you can install it directly from GitHub using:
-
 ```julia
 import Pkg
-for subdir in ["WrenDists", "WrenCore", "Wren"]
-    Pkg.add(url="https://github.com/JuliaBayes/Wren.jl", subdir=subdir)
-end
+Pkg.add("Wren")
 ```
 
 ## Quick start

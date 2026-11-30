@@ -55,11 +55,12 @@ function WrenCore.VecModel(
     # and there are probably more examples which we haven't found. So we just blanket-trace
     # the model args here.
     model_args = Reactant.to_rarray(model.args)
+    conditioned = Reactant.to_rarray(model.conditioned)
 
     lp_func = WrenCore._VecModelLP(
         model.evaluation_fn,
         model_args,
-        model.conditioned,
+        conditioned,
         model.enzyme_copy_argnames,
         # TODO(penelopeysm): We'll conservatively copy the model args here just like we do
         # with Enzyme. However, I'm unsure if Enzyme-MLIR requires it.
