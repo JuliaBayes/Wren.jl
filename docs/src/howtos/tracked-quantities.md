@@ -11,7 +11,7 @@ using Wren, Wren.Dists
     beta ~ Normal(0, 1)
     sigma ~ Exponential(1)
     @track mu = alpha .+ beta .* x
-    for i in eachindex(y)
+    @batch for i in eachindex(y)
         y[i] ~ Normal(mu[i], sigma)
     end
 end
