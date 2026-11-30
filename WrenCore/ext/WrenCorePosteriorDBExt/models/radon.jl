@@ -30,9 +30,9 @@ end
 pooled(d::AbstractDict) = pooled(d["log_radon"], d["floor_measure"])
 
 @wren function county_intercept(J, county_idx, floor_measure, log_radon)
+    sigma_y ~ WD.HalfNormal(0.0, 1.0)
     @iid alpha ~ WD.Normal(0.0, 10.0) size=J
     beta ~ WD.Normal(0.0, 10.0)
-    sigma_y ~ WD.HalfNormal(0.0, 1.0)
     mu = alpha[county_idx] .+ beta .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -49,10 +49,10 @@ county_intercept(d::AbstractDict) =
     floor_measure,
     log_radon,
 )
-    @iid beta ~ WD.Normal(0.0, 10.0) size=2
-    mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
+    @iid beta ~ WD.Normal(0.0, 10.0) size=2
     @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx] .+ beta[1] .* log_uppm .+ beta[2] .* floor_measure
     @batch for i in eachindex(log_radon)
@@ -75,11 +75,11 @@ hierarchical_intercept_centered(d::AbstractDict) = hierarchical_intercept_center
     floor_measure,
     log_radon,
 )
-    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
-    @iid beta ~ WD.Normal(0.0, 10.0) size=2
-    mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
+    @iid beta ~ WD.Normal(0.0, 10.0) size=2
+    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
     @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx] .+ beta[1] .* log_uppm .+ beta[2] .* floor_measure
     @batch for i in eachindex(log_radon)
@@ -96,9 +96,9 @@ hierarchical_intercept_noncentered(d::AbstractDict) = hierarchical_intercept_non
 )
 
 @wren function partially_pooled_centered(J, county_idx, log_radon)
-    mu_alpha ~ WD.Normal(0.0, 10.0)
-    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
     @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx]
     @batch for i in eachindex(log_radon)
@@ -110,10 +110,10 @@ partially_pooled_centered(d::AbstractDict) =
     partially_pooled_centered(d["J"], d["county_idx"], d["log_radon"])
 
 @wren function partially_pooled_noncentered(J, county_idx, log_radon)
-    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
-    mu_alpha ~ WD.Normal(0.0, 10.0)
-    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
+    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
     @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx]
     @batch for i in eachindex(log_radon)
@@ -125,10 +125,10 @@ partially_pooled_noncentered(d::AbstractDict) =
     partially_pooled_noncentered(d["J"], d["county_idx"], d["log_radon"])
 
 @wren function variable_intercept_centered(J, county_idx, floor_measure, log_radon)
-    beta ~ WD.Normal(0.0, 10.0)
-    mu_alpha ~ WD.Normal(0.0, 10.0)
-    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
+    beta ~ WD.Normal(0.0, 10.0)
     @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx] .+ beta .* floor_measure
     @batch for i in eachindex(log_radon)
@@ -140,11 +140,11 @@ variable_intercept_centered(d::AbstractDict) =
     variable_intercept_centered(d["J"], d["county_idx"], d["floor_measure"], d["log_radon"])
 
 @wren function variable_intercept_noncentered(J, county_idx, floor_measure, log_radon)
-    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
-    beta ~ WD.Normal(0.0, 10.0)
-    mu_alpha ~ WD.Normal(0.0, 10.0)
-    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
+    mu_alpha ~ WD.Normal(0.0, 10.0)
+    beta ~ WD.Normal(0.0, 10.0)
+    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
     @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx] .+ floor_measure .* beta
     @batch for i in eachindex(log_radon)
@@ -161,11 +161,11 @@ variable_intercept_noncentered(d::AbstractDict) = variable_intercept_noncentered
 
 @wren function variable_slope_centered(J, county_idx, floor_measure, log_radon)
     alpha ~ WD.Normal(0.0, 10.0)
-    mu_beta ~ WD.Normal(0.0, 10.0)
-    sigma_beta ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_beta ~ WD.HalfNormal(0.0, 1.0)
+    mu_beta ~ WD.Normal(0.0, 10.0)
     @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
-    mu = alpha .+ beta[county_idx] .* floor_measure
+    mu = alpha .+ floor_measure .* beta[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
     end
@@ -176,10 +176,10 @@ variable_slope_centered(d::AbstractDict) =
 
 @wren function variable_slope_noncentered(J, county_idx, floor_measure, log_radon)
     alpha ~ WD.Normal(0.0, 10.0)
-    @iid beta_raw ~ WD.Normal(0.0, 1.0) size=J
-    mu_beta ~ WD.Normal(0.0, 10.0)
-    sigma_beta ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
+    sigma_beta ~ WD.HalfNormal(0.0, 1.0)
+    mu_beta ~ WD.Normal(0.0, 10.0)
+    @iid beta_raw ~ WD.Normal(0.0, 1.0) size=J
     @track beta = mu_beta .+ sigma_beta .* beta_raw
     mu = alpha .+ floor_measure .* beta[county_idx]
     @batch for i in eachindex(log_radon)
@@ -198,7 +198,7 @@ variable_slope_noncentered(d::AbstractDict) =
     mu_beta ~ WD.Normal(0.0, 10.0)
     @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
-    mu = alpha[county_idx] .+ beta[county_idx] .* floor_measure
+    mu = alpha[county_idx] .+ floor_measure .* beta[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
     end
@@ -215,10 +215,10 @@ variable_intercept_slope_centered(d::AbstractDict) = variable_intercept_slope_ce
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_beta ~ WD.HalfNormal(0.0, 1.0)
-    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
-    @iid beta_raw ~ WD.Normal(0.0, 1.0) size=J
     mu_alpha ~ WD.Normal(0.0, 10.0)
     mu_beta ~ WD.Normal(0.0, 10.0)
+    @iid alpha_raw ~ WD.Normal(0.0, 1.0) size=J
+    @iid beta_raw ~ WD.Normal(0.0, 1.0) size=J
     @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     @track beta = mu_beta .+ sigma_beta .* beta_raw
     mu = alpha[county_idx] .+ floor_measure .* beta[county_idx]
