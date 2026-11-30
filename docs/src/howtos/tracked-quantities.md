@@ -154,6 +154,7 @@ In summary, `return` statements should generally be seen purely as a way to indu
 
     However, providing a return value from a _submodel_ can indeed be quite useful.
     See [the submodel docs](@ref submodels) for more information.
+
 ## Performance considerations
 
 The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this comes with type-stability issues because they have to be converted to a `TrackedQuantitySpec` under the hood.
