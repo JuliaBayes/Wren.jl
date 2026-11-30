@@ -1,6 +1,10 @@
+# 0.2.4
+
+Changed the way that model evaluation functions are cached in order to make Wren models usable in Pluto notebooks. (#366, #393)
+
 # 0.2.3
 
-Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do.
+Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do. (#365, #391)
 
 # 0.2.2
 
