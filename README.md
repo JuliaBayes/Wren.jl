@@ -5,6 +5,13 @@
 Wren is a library for defining and evaluating probabilistic models through staged compilation.
 It is designed with performance on large models in mind, with a `@batch` macro for syntax-level vectorisation, as well as first-class support for Enzyme and Reactant.
 
+## Installation
+
+```julia
+import Pkg
+Pkg.add("Wren")
+```
+
 ## Quick start
 
 ```julia
