@@ -1,3 +1,7 @@
+# 0.2.3
+
+Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do.
+
 # 0.2.2
 
 Compat bump for DocStringExtensions@0.10.
