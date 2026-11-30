@@ -465,23 +465,22 @@ function _wren(expr::Expr, mod::Module; internal_to_ir::Bool=false)
     # Sorted so that the same set of arguments always gives the same type.
     enzyme_copy_argnames = Val(Tuple(sort!(collect(args_to_copy))))
 
-    # The RGF for the macro's AST is built once, at expansion time, and interpolated into
-    # the model constructor as a literal. Every call to `model()` therefore reuses the same
-    # RGF, and the constructor is type stable. The expansion defines no global binding for
-    # it: environments that expand and evaluate in different modules (e.g. Pluto
-    # workspaces) cannot resolve such a binding, and `const` is unavailable when `@wren`
-    # is used in local scope.
+    # We build the RGF for the model once at macro expansion time and interpolate it into
+    # the model constructor as a literal. This is safe because every new call to
+    # `model(...)` must use the same RGF.
     #
-    # TODO(penelopeysm): I wonder if it would be possible to store the RGF in an IdDict, and
-    # make the model constructor, i.e., `model()`, a generated function, so that the type
-    # instability is limited to compile time. This would be kind of similar to the way
-    # autodiff works: already-derived rules are stored in a cache and looked up at compile
-    # time, which can be type unstable, but the resulting rule is type stable.
+    # This approach avoids re-building the RGF in every model instantiation, which can be
+    # very problematic with submodels. See https://github.com/JuliaBayes/Wren.jl/issues/36.
     #
-    # `RGF.init` installs a module-level const, which `make_evaluation_fn` needs; that
-    # binding only exists in the newer world age, hence `invokelatest`. See
+    # A previous version of this created the RGF and stored it in a module-level const, but
+    # this broke Pluto notebooks. See https://github.com/JuliaBayes/Wren.jl/issues/366
+
+    # `RGF.init` installs a module-level const, which we require for `make_evaluation_fn`.
+    # See
     # https://github.com/SciML/RuntimeGeneratedFunctions.jl/blob/73411b2dad5e37815e678b7f6733fb9303600170/src/RuntimeGeneratedFunctions.jl#L387
     mod.eval(:($(RuntimeGeneratedFunctions.init)($(QuoteNode(mod)))))
+    # Creating that `const` binding increments the world age, and we can only access it
+    # using `invokelatest`
     evaluation_fn = Base.invokelatest(make_evaluation_fn, (fargs...,), model_exprs, mod)
 
     function_body = :($(Model)(
@@ -489,8 +488,6 @@ function _wren(expr::Expr, mod::Module; internal_to_ir::Bool=false)
         $model_args,
         $model_exprs,
         @__MODULE__;
-        # Safe as the RGF is always correct for a given model instantiation, i.e.
-        # `f(arg1, arg2)` and `f(arg3, arg4)` should always use the same RGF.
         _unsafe_reuse_evaluation_fn=($evaluation_fn),
         enzyme_copy_argnames=($enzyme_copy_argnames),
     ))
