@@ -52,7 +52,7 @@ county_intercept(d::AbstractDict) =
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    alpha = mu_alpha .+ sigma_alpha .* alpha_raw
+    @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx] .+ beta[1] .* log_uppm .+ beta[2] .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -72,7 +72,7 @@ hierarchical_intercept_noncentered(d::AbstractDict) = hierarchical_intercept_non
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    alpha = mu_alpha .+ sigma_alpha .* alpha_raw
+    @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -88,7 +88,7 @@ partially_pooled_noncentered(d::AbstractDict) =
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    alpha = mu_alpha .+ sigma_alpha .* alpha_raw
+    @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
     mu = alpha[county_idx] .+ floor_measure .* beta
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -108,7 +108,7 @@ variable_intercept_noncentered(d::AbstractDict) = variable_intercept_noncentered
     mu_beta ~ WD.Normal(0.0, 10.0)
     sigma_beta ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    beta = mu_beta .+ sigma_beta .* beta_raw
+    @track beta = mu_beta .+ sigma_beta .* beta_raw
     mu = alpha .+ floor_measure .* beta[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
