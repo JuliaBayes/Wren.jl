@@ -315,6 +315,17 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
         end
     end
 
+    @testset "@batch" begin
+        # we only test higher-level semantics here -- the distribution batching itself is
+        # tested separately
+        @wren function batch_model(x)
+            @batch for i in eachindex(x)
+                x[i] ~ Normal()
+            end
+        end
+        result = simulate(batch_model([0.5, 1.0]))
+        @test return_value(result) === nothing
+    end
 
     @testset "@addloglikelihood" begin
         @testset "anonymous" begin
