@@ -677,6 +677,7 @@ function emit_model_expr(
         if $(hasacc)($accs, $(Val{LOG_LIKELIHOOD_ACCNAME}()))
             $value = $value_expr
             $accs = $(accumulate_addloglikelihood!!)($accs, $value, $(Val{stmt.name}()))
+            nothing
         end
     end
 end

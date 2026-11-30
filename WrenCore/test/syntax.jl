@@ -330,6 +330,20 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
             @test loglikelihood(result) ≈ -0.5 * x_val^2
         end
 
+        @testset "node evaluates to nothing" begin
+            @wren function addloglike_ret_no_name()
+                x ~ Normal()
+                @addloglikelihood 1.0
+            end
+            @test return_value(addloglike_ret_no_name()) === nothing
+
+            @wren function addloglike_ret_name()
+                x ~ Normal()
+                @addloglikelihood name=:y 1.0
+            end
+            @test return_value(addloglike_ret_name()) === nothing
+        end
+
         @testset "named" begin
             @wren function addloglik_named()
                 x ~ Normal()

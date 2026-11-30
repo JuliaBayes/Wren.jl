@@ -1,3 +1,7 @@
+# 0.1.3
+
+Compat bump for DensityInterface@1.
+
 # 0.1.2
 
 Fix performance of IID normal distributions under Reactant. (#368, #369)
