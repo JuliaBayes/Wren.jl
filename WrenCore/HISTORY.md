@@ -1,3 +1,7 @@
+# 0.2.5
+
+Implement radon PosteriorDB models. (#193, #197)
+
 # 0.2.4
 
 Changed the way that model evaluation functions are cached in order to make Wren models usable in Pluto notebooks. (#366, #393)
