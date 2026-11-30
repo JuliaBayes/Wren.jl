@@ -126,8 +126,8 @@ variable_slope_noncentered(d::AbstractDict) =
     @iid beta_raw ~ WD.Normal(0.0, 1.0) size=J
     mu_alpha ~ WD.Normal(0.0, 10.0)
     mu_beta ~ WD.Normal(0.0, 10.0)
-    alpha = mu_alpha .+ sigma_alpha .* alpha_raw
-    beta = mu_beta .+ sigma_beta .* beta_raw
+    @track alpha = mu_alpha .+ sigma_alpha .* alpha_raw
+    @track beta = mu_beta .+ sigma_beta .* beta_raw
     mu = alpha[county_idx] .+ floor_measure .* beta[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
