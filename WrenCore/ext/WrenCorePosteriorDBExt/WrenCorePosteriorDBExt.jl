@@ -62,29 +62,29 @@ const MODELS = Dict(
     "nes1996-nes" => NES.nes1996,
     "nes2000-nes" => NES.nes2000,
     "pilots-pilots" => Pilots.model,
-    "radon_all-radon_county_intercept" => Radon.county_intercept_all,
+    "radon_all-radon_county_intercept" => Radon.All.county_intercept,
     "radon_all-radon_hierarchical_intercept_noncentered" =>
-        Radon.hierarchical_intercept_noncentered_all,
+        Radon.All.hierarchical_intercept_noncentered,
     "radon_all-radon_partially_pooled_noncentered" =>
-        Radon.partially_pooled_noncentered_all,
-    "radon_all-radon_pooled" => Radon.pooled_all,
+        Radon.All.partially_pooled_noncentered,
+    "radon_all-radon_pooled" => Radon.All.pooled,
     "radon_all-radon_variable_intercept_noncentered" =>
-        Radon.variable_intercept_noncentered_all,
+        Radon.All.variable_intercept_noncentered,
     "radon_all-radon_variable_intercept_slope_noncentered" =>
-        Radon.variable_intercept_slope_noncentered_all,
+        Radon.All.variable_intercept_slope_noncentered,
     "radon_all-radon_variable_slope_noncentered" =>
-        Radon.variable_slope_noncentered_all,
-    "radon_mn-radon_county_intercept" => Radon.county_intercept_mn,
+        Radon.All.variable_slope_noncentered,
+    "radon_mn-radon_county_intercept" => Radon.MN.county_intercept,
     "radon_mn-radon_hierarchical_intercept_noncentered" =>
-        Radon.hierarchical_intercept_noncentered_mn,
+        Radon.MN.hierarchical_intercept_noncentered,
     "radon_mn-radon_partially_pooled_noncentered" =>
-        Radon.partially_pooled_noncentered_mn,
-    "radon_mn-radon_pooled" => Radon.pooled_mn,
+        Radon.MN.partially_pooled_noncentered,
+    "radon_mn-radon_pooled" => Radon.MN.pooled,
     "radon_mn-radon_variable_intercept_noncentered" =>
-        Radon.variable_intercept_noncentered_mn,
+        Radon.MN.variable_intercept_noncentered,
     "radon_mn-radon_variable_intercept_slope_noncentered" =>
-        Radon.variable_intercept_slope_noncentered_mn,
-    "radon_mn-radon_variable_slope_noncentered" => Radon.variable_slope_noncentered_mn,
+        Radon.MN.variable_intercept_slope_noncentered,
+    "radon_mn-radon_variable_slope_noncentered" => Radon.MN.variable_slope_noncentered,
     "Rate_1_data-Rate_1_model" => Rates.rate1,
     "Rate_2_data-Rate_2_model" => Rates.rate2,
     "Rate_3_data-Rate_3_model" => Rates.rate3,

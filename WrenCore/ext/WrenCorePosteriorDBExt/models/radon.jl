@@ -142,35 +142,32 @@ variable_intercept_slope_noncentered(d::AbstractDict) =
         d["log_radon"],
     )
 
-# radon_mn-radon_pooled
-const pooled_mn = pooled(data_mn)
-# radon_all-radon_pooled
-const pooled_all = pooled(data_all)
-# radon_mn-radon_county_intercept
-const county_intercept_mn = county_intercept(data_mn)
-# radon_all-radon_county_intercept
-const county_intercept_all = county_intercept(data_all)
-# radon_mn-radon_hierarchical_intercept_noncentered
-const hierarchical_intercept_noncentered_mn = hierarchical_intercept_noncentered(data_mn)
-# radon_all-radon_hierarchical_intercept_noncentered
-const hierarchical_intercept_noncentered_all = hierarchical_intercept_noncentered(data_all)
-# radon_mn-radon_partially_pooled_noncentered
-const partially_pooled_noncentered_mn = partially_pooled_noncentered(data_mn)
-# radon_all-radon_partially_pooled_noncentered
-const partially_pooled_noncentered_all = partially_pooled_noncentered(data_all)
-# radon_mn-radon_variable_intercept_noncentered
-const variable_intercept_noncentered_mn = variable_intercept_noncentered(data_mn)
-# radon_all-radon_variable_intercept_noncentered
-const variable_intercept_noncentered_all = variable_intercept_noncentered(data_all)
-# radon_mn-radon_variable_slope_noncentered
-const variable_slope_noncentered_mn = variable_slope_noncentered(data_mn)
-# radon_all-radon_variable_slope_noncentered
-const variable_slope_noncentered_all = variable_slope_noncentered(data_all)
-# radon_mn-radon_variable_intercept_slope_noncentered
-const variable_intercept_slope_noncentered_mn =
-    variable_intercept_slope_noncentered(data_mn)
-# radon_all-radon_variable_intercept_slope_noncentered
-const variable_intercept_slope_noncentered_all =
-    variable_intercept_slope_noncentered(data_all)
+# radon_mn-* posteriors (Minnesota dataset)
+module MN
+import ..Radon
+const pooled = Radon.pooled(Radon.data_mn)
+const county_intercept = Radon.county_intercept(Radon.data_mn)
+const hierarchical_intercept_noncentered =
+    Radon.hierarchical_intercept_noncentered(Radon.data_mn)
+const partially_pooled_noncentered = Radon.partially_pooled_noncentered(Radon.data_mn)
+const variable_intercept_noncentered = Radon.variable_intercept_noncentered(Radon.data_mn)
+const variable_slope_noncentered = Radon.variable_slope_noncentered(Radon.data_mn)
+const variable_intercept_slope_noncentered =
+    Radon.variable_intercept_slope_noncentered(Radon.data_mn)
+end
+
+# radon_all-* posteriors (full dataset)
+module All
+import ..Radon
+const pooled = Radon.pooled(Radon.data_all)
+const county_intercept = Radon.county_intercept(Radon.data_all)
+const hierarchical_intercept_noncentered =
+    Radon.hierarchical_intercept_noncentered(Radon.data_all)
+const partially_pooled_noncentered = Radon.partially_pooled_noncentered(Radon.data_all)
+const variable_intercept_noncentered = Radon.variable_intercept_noncentered(Radon.data_all)
+const variable_slope_noncentered = Radon.variable_slope_noncentered(Radon.data_all)
+const variable_intercept_slope_noncentered =
+    Radon.variable_intercept_slope_noncentered(Radon.data_all)
+end
 
 end
