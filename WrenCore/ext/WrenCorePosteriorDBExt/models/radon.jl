@@ -49,12 +49,11 @@ county_intercept(d::AbstractDict) =
     floor_measure,
     log_radon,
 )
-    @iid alpha ~ WD.Flat() size=J
     @iid beta ~ WD.Normal(0.0, 10.0) size=2
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    @observe @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
+    @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx] .+ beta[1] .* log_uppm .+ beta[2] .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -97,11 +96,10 @@ hierarchical_intercept_noncentered(d::AbstractDict) = hierarchical_intercept_non
 )
 
 @wren function partially_pooled_centered(J, county_idx, log_radon)
-    @iid alpha ~ WD.Flat() size=J
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    @observe @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
+    @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx]
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -127,12 +125,11 @@ partially_pooled_noncentered(d::AbstractDict) =
     partially_pooled_noncentered(d["J"], d["county_idx"], d["log_radon"])
 
 @wren function variable_intercept_centered(J, county_idx, floor_measure, log_radon)
-    @iid alpha ~ WD.Flat() size=J
     beta ~ WD.Normal(0.0, 10.0)
     mu_alpha ~ WD.Normal(0.0, 10.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    @observe @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
+    @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
     mu = alpha[county_idx] .+ beta .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -164,11 +161,10 @@ variable_intercept_noncentered(d::AbstractDict) = variable_intercept_noncentered
 
 @wren function variable_slope_centered(J, county_idx, floor_measure, log_radon)
     alpha ~ WD.Normal(0.0, 10.0)
-    @iid beta ~ WD.Flat() size=J
     mu_beta ~ WD.Normal(0.0, 10.0)
     sigma_beta ~ WD.HalfNormal(0.0, 1.0)
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
-    @observe @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
+    @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
     mu = alpha .+ beta[county_idx] .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
@@ -198,12 +194,10 @@ variable_slope_noncentered(d::AbstractDict) =
     sigma_y ~ WD.HalfNormal(0.0, 1.0)
     sigma_alpha ~ WD.HalfNormal(0.0, 1.0)
     sigma_beta ~ WD.HalfNormal(0.0, 1.0)
-    @iid alpha ~ WD.Flat() size=J
-    @iid beta ~ WD.Flat() size=J
     mu_alpha ~ WD.Normal(0.0, 10.0)
     mu_beta ~ WD.Normal(0.0, 10.0)
-    @observe @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
-    @observe @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
+    @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=J
+    @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=J
     mu = alpha[county_idx] .+ beta[county_idx] .* floor_measure
     @batch for i in eachindex(log_radon)
         @observe log_radon[i] ~ WD.Normal(mu[i], sigma_y)
