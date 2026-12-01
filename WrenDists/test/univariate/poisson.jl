@@ -93,37 +93,37 @@ test_dist(
 @testset "(Batched)Poisson(Log) rand output type" begin
     for (dist, elt) in (
         # Basic cases
-        (Poisson(7.0), Float64),
-        (Poisson{Int}(7.0), Int),
-        (PoissonLog(log(7.0)), Float64),
-        (PoissonLog{Int}(log(7.0)), Int),
+        (WrenDists.Poisson(7.0), Float64),
+        (WrenDists.Poisson{Int}(7.0), Int),
+        (WrenDists.PoissonLog(log(7.0)), Float64),
+        (WrenDists.PoissonLog{Int}(log(7.0)), Int),
         # Check that if unspecified, int params are promoted to float return values
-        (Poisson(7), Float64),
-        (PoissonLog(7), Float64),
+        (WrenDists.Poisson(7), Float64),
+        (WrenDists.PoissonLog(7), Float64),
         # F32
-        (Poisson(7.0f0), Float32),
-        (Poisson{Float32}(7.0f0), Float32),
-        (Poisson{Int}(7.0f0), Int),
-        (PoissonLog(log(7.0f0)), Float32),
-        (PoissonLog{Float32}(log(7.0f0)), Float32),
-        (PoissonLog{Int}(log(7.0f0)), Int),
+        (WrenDists.Poisson(7.0f0), Float32),
+        (WrenDists.Poisson{Float32}(7.0f0), Float32),
+        (WrenDists.Poisson{Int}(7.0f0), Int),
+        (WrenDists.PoissonLog(log(7.0f0)), Float32),
+        (WrenDists.PoissonLog{Float32}(log(7.0f0)), Float32),
+        (WrenDists.PoissonLog{Int}(log(7.0f0)), Int),
     )
         @test eltype(dist) == elt
         @test rand(dist) isa elt
     end
     for (batched_dist, elt) in (
-        (BatchedPoisson([7.0]), Float64),
-        (BatchedPoisson{Int}([7.0]), Int),
-        (BatchedPoissonLog([log(7.0)]), Float64),
-        (BatchedPoissonLog{Int}([log(7.0)]), Int),
-        (BatchedPoisson([7]), Float64),
-        (BatchedPoissonLog([7]), Float64),
-        (BatchedPoisson([7.0f0]), Float32),
-        (BatchedPoissonLog([7.0f0]), Float32),
-        (BatchedPoisson{Int}([7.0f0]), Int),
-        (BatchedPoissonLog{Int}([7.0f0]), Int),
-        (BatchedPoisson{Float32}([7.0f0]), Float32),
-        (BatchedPoissonLog{Float32}([7.0f0]), Float32),
+        (WrenDists.BatchedPoisson([7.0]), Float64),
+        (WrenDists.BatchedPoisson{Int}([7.0]), Int),
+        (WrenDists.BatchedPoissonLog([log(7.0)]), Float64),
+        (WrenDists.BatchedPoissonLog{Int}([log(7.0)]), Int),
+        (WrenDists.BatchedPoisson([7]), Float64),
+        (WrenDists.BatchedPoissonLog([7]), Float64),
+        (WrenDists.BatchedPoisson([7.0f0]), Float32),
+        (WrenDists.BatchedPoissonLog([7.0f0]), Float32),
+        (WrenDists.BatchedPoisson{Int}([7.0f0]), Int),
+        (WrenDists.BatchedPoissonLog{Int}([7.0f0]), Int),
+        (WrenDists.BatchedPoisson{Float32}([7.0f0]), Float32),
+        (WrenDists.BatchedPoissonLog{Float32}([7.0f0]), Float32),
     )
         @test rand(batched_dist) isa Vector{elt}
     end
