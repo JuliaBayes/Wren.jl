@@ -10,8 +10,13 @@ using Test
 using WrenCore
 using WrenDists: WrenDists
 
+# Models that are too slow to test here. prideprejudice_paragraph-ldaK5 has ~15,500
+# parameters, so a single ForwardDiff gradient takes over 30 seconds. It uses the same Wren
+# model as prideprejudice_chapter-ldaK5, which is tested, just with different data.
+const SKIPPED_MODELS = ("prideprejudice_paragraph-ldaK5",)
+
 @testset "posteriordb.jl" begin
-    @testset "$name" for name in available_posteriordb_models()
+    @testset "$name" for name in setdiff(available_posteriordb_models(), SKIPPED_MODELS)
         model = posteriordb_model(name)
         @test isfinite(logjoint(model, parameters(model, StableRNG(468))))
 
