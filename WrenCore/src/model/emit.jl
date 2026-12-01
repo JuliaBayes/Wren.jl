@@ -329,11 +329,22 @@ end
 function _unindex(indexed::Indexed, i)
     @_issue_error("cannot safely unindex type $(typeof(indexed))")
 end
-function batched(iters::I, ::Val{F}, args...; kwargs...) where {I,F}
-    # Arguments are already sliced, so index their positions rather than the loop values.
-    return independent([
-        F((_unindex(a, i) for a in args)...; kwargs...) for i in LinearIndices(iters)
-    ])
+function batched(
+    iters::I,
+    ::Val{F},
+    args...;
+    # This is the rhs Expr iff `@batch force=true` was used. If force batching was not
+    # enabled, then this is `nothing`.
+    __wren_force_batch::Union{Nothing,Expr}=nothing,
+    kwargs...,
+) where {I,F}
+    if __wren_force_batch !== nothing
+        throw(CannotBatch(__wren_force_batch, NoRuntimeBatchedMethod(F)))
+    else
+        return independent([
+            F((_unindex(a, i) for a in args)...; kwargs...) for i in LinearIndices(iters)
+        ])
+    end
 end
 
 # This returns `WrenCore.independent([$rhs for $loop_idx in $loop_iters])`.
@@ -358,6 +369,12 @@ function batch_info(e::UnknownExprHead)
     else
         "it contains an argument `$(e.expr)` that is not a simple indexing expression of the form `x[i]`"
     end
+end
+struct NoRuntimeBatchedMethod <: BatchFallbackReason
+    f::Any
+end
+function batch_info(e::NoRuntimeBatchedMethod)
+    "there is no specialised `batched` method for the function `$(e.f)`"
 end
 
 struct CannotBatch{R<:BatchFallbackReason} <: Exception
@@ -472,6 +489,18 @@ function batch_expr(expr, loop_idx, loop_iters, loop_iters_size, force_batching)
                         end,
                         positional_args,
                     )
+
+                    # Add the `__wren_force_batch` kwarg if needed, so that the runtime
+                    # fallback is also disabled. Its value is the original expression,
+                    # which is used in the error message.
+                    if force_batching
+                        force_kw = Expr(:kw, :__wren_force_batch, QuoteNode(expr))
+                        kwargs_expr = if kwargs_expr === nothing
+                            Expr(:parameters, force_kw)
+                        else
+                            Expr(:parameters, kwargs_expr.args..., force_kw)
+                        end
+                    end
 
                     if kwargs_expr === nothing
                         Expr(
