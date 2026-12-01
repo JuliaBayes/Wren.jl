@@ -1,6 +1,6 @@
 # 0.1.5
 
-Allow users to specify the return type of `rand(::Poisson)` and `rand(::PoissonLog)` via a type parameter. (#386)
+Allow users to specify the return type of `rand(::Poisson)` and `rand(::PoissonLog)` via a type parameter. (#360, #386)
 
 # 0.1.4
 
