@@ -51,7 +51,7 @@ end
     @testset "batched: PoissonLog(mu[i]) -> BatchedPoissonLog" begin
         @wren function lograte_batch(y)
             mu ~ WrenCore.iid(WrenDists.Normal(), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.PoissonLog(mu[i])
             end
         end

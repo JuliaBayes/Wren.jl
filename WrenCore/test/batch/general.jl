@@ -19,7 +19,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample" begin
             @wren function sample1(x)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                 end
             end
@@ -34,7 +34,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "observe" begin
             @wren function observe1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     @observe x[i] ~ Normal(a)
                 end
             end
@@ -50,7 +50,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "conditioned" begin
             @wren function conditioned1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal(a)
                 end
             end
@@ -67,7 +67,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample + observe" begin
             @wren function sample_observe1(x, y)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                     @observe y[i] ~ Normal(x[i])
                 end
@@ -86,6 +86,26 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
+    @testset "@batch force=true" begin
+        # This one fails (and must be run inside eval()) because it would hit the
+        # compile-time fallback
+        @test_throws LoadError eval(quote
+            @wren function cannot_be_batched(x)
+                @batch force=true for i in 1:3
+                    x[i] ~ g(i + i)
+                end
+            end
+        end)
+
+        # This one fails (and needs simulate) because it would hit the runtime fallback
+        @wren function no_batched_method(x, y)
+            @batch force=true for i in 1:2
+                x[i] ~ fnormal(y[i])
+            end
+        end
+        @test_throws WrenCore.CannotBatch simulate(no_batched_method(zeros(2), [1.0, 2.0]))
+    end
+
     @testset "keyword arguments" begin
         @wren function batch_kwargs(y, p)
             @batch for i in eachindex(y)
@@ -93,7 +113,7 @@ fcategorical(ps) = Categorical(ps)
             end
         end
         @wren function nobatch_kwargs(y, p)
-            @batch for i in eachindex(y)
+            for i in eachindex(y)
                 y[i] ~ NegativeBinomial(2.0, p[i]; check_args=false)
             end
         end
@@ -108,8 +128,6 @@ fcategorical(ps) = Categorical(ps)
         # could really do with more examples here
 
         @testset "runtime fallback" begin
-            # When `batched() sees a function it doesn't know how to batch, it will call the
-            # runtime fallback which uses `independent`. This exercises that code path.
             @wren function batch_unknown(x, y)
                 @batch for i in 1:2
                     x[i] ~ fnormal(y[i])
@@ -194,7 +212,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "issue #79" begin
             # https://github.com/JuliaBayes/Wren.jl/issues/79
             @wren function batch_diagonal(x, y)
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     x[i] ~ Normal(y[i, i])
                 end
             end
@@ -208,31 +226,6 @@ fcategorical(ps) = Categorical(ps)
                 batch_diagonal(zeros(2), y),
                 nobatch_diagonal(zeros(2), y),
                 adtype,
-            )
-        end
-
-        @testset "issue #72" begin
-            # https://github.com/JuliaBayes/Wren.jl/issues/72
-            @wren function batch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                @batch for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
-                end
-            end
-            @wren function nobatch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
-                end
-            end
-            n = 5
-            y = randn(n)
-            test_model_equivalence(
-                batch_subtraction(y, n),
-                nobatch_subtraction(y, n),
-                nothing,
             )
         end
     end

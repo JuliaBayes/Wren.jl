@@ -1,3 +1,11 @@
+# 0.2.7
+
+Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
+
+# 0.2.6
+
+Implement LDA PosteriorDB models. (#405)
+
 # 0.2.5
 
 Implement radon PosteriorDB models. (#193, #197)

@@ -1,3 +1,7 @@
+# 0.2.1
+
+Docs improvements only.
+
 # 0.2.0
 
 Compat bump for WrenCore 0.2.

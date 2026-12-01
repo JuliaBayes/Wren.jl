@@ -11,6 +11,7 @@ include("models/glmm_poisson.jl")
 include("models/gp_regr.jl")
 include("models/kidscore.jl")
 include("models/kilpisjarvi.jl")
+include("models/lda.jl")
 include("models/mesquite.jl")
 include("models/mh.jl")
 include("models/nes.jl")
@@ -46,6 +47,12 @@ const MODELS = Dict(
     "kidiq_with_mom_work-kidscore_interaction_z" => Kidscore.interaction_z,
     "kidiq_with_mom_work-kidscore_mom_work" => Kidscore.mom_work,
     "kilpisjarvi_mod-kilpisjarvi" => Kilpisjarvi.model,
+    "prideprejudice_chapter-ldaK5" => LDA.prideprejudice_chapter,
+    "prideprejudice_paragraph-ldaK5" => LDA.prideprejudice_paragraph,
+    "three_docs1200-ldaK2" => LDA.three_docs1200,
+    "three_men1-ldaK2" => LDA.three_men1,
+    "three_men2-ldaK2" => LDA.three_men2,
+    "three_men3-ldaK2" => LDA.three_men3,
     "mesquite-logmesquite" => Mesquite.logmesquite,
     "mesquite-logmesquite_logva" => Mesquite.logmesquite_logva,
     "mesquite-logmesquite_logvas" => Mesquite.logmesquite_logvas,
