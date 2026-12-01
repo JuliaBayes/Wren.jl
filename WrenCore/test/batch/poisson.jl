@@ -11,7 +11,7 @@ using WrenDists
     @testset "batched: Poisson(exp(mu[i])) -> BatchedPoisson" begin
         @wren function log_batch(y)
             mu ~ WrenCore.iid(WrenDists.Normal(), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Poisson(exp(mu[i]))
             end
         end
@@ -30,7 +30,7 @@ end
     @testset "batched: PoissonLog(mu[i]) -> BatchedPoissonLog" begin
         @wren function lograte_batch(y)
             mu ~ WrenCore.iid(WrenDists.Normal(), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.PoissonLog(mu[i])
             end
         end

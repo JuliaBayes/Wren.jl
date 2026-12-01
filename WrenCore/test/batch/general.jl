@@ -19,7 +19,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample" begin
             @wren function sample1(x)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                 end
             end
@@ -34,7 +34,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "observe" begin
             @wren function observe1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     @observe x[i] ~ Normal(a)
                 end
             end
@@ -50,7 +50,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "conditioned" begin
             @wren function conditioned1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal(a)
                 end
             end
@@ -67,7 +67,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample + observe" begin
             @wren function sample_observe1(x, y)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                     @observe y[i] ~ Normal(x[i])
                 end
@@ -88,12 +88,12 @@ fcategorical(ps) = Categorical(ps)
 
     @testset "keyword arguments" begin
         @wren function batch_kwargs(y, p)
-            @batch for i in eachindex(y)
+            @batch force=true for i in eachindex(y)
                 y[i] ~ NegativeBinomial(2.0, p[i]; check_args=false)
             end
         end
         @wren function nobatch_kwargs(y, p)
-            @batch for i in eachindex(y)
+            for i in eachindex(y)
                 y[i] ~ NegativeBinomial(2.0, p[i]; check_args=false)
             end
         end
@@ -110,8 +110,12 @@ fcategorical(ps) = Categorical(ps)
         @testset "runtime fallback" begin
             # When `batched() sees a function it doesn't know how to batch, it will call the
             # runtime fallback which uses `independent`. This exercises that code path.
+            #
+            # NOTE: we can still set `force=true` because this will syntactically batch it
+            # by calling `WrenCore.batched(Val{fnormal}(), ...)`. `force=true` doesn't
+            # disable the runtime fallback, only the compile-time fallback.
             @wren function batch_unknown(x, y)
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     x[i] ~ fnormal(y[i])
                 end
             end
@@ -128,7 +132,7 @@ fcategorical(ps) = Categorical(ps)
             )
 
             @wren function batch_unknown_vector(x, y)
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     x[i] ~ fnormal(y[i, 1])
                 end
             end
@@ -149,7 +153,7 @@ fcategorical(ps) = Categorical(ps)
             # non-empty.
             @wren function batch_unknown_matrix(x, y)
                 a ~ Normal()
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     @observe x[i] ~ fcategorical(y[i, :])
                 end
             end
@@ -171,7 +175,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "runtime fallback indices (issue #157)" begin
             @wren function batch_unknown_indices(y, indices)
                 mu ~ iid(Normal(), length(y))
-                @batch for i in indices
+                @batch force=true for i in indices
                     @observe y[i] ~ fnormal(mu[i])
                 end
             end
@@ -194,7 +198,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "issue #79" begin
             # https://github.com/JuliaBayes/Wren.jl/issues/79
             @wren function batch_diagonal(x, y)
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     x[i] ~ Normal(y[i, i])
                 end
             end
@@ -216,7 +220,7 @@ fcategorical(ps) = Categorical(ps)
             @wren function batch_subtraction(y, n)
                 μ ~ Normal(0, 1)
                 m = fill(μ, n)
-                @batch for k in eachindex(y)
+                @batch force=true for k in eachindex(y)
                     @observe y[k] ~ Normal(1 - m[k], 1.0)
                 end
             end
@@ -241,7 +245,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "runtime batched fallback when arrays are sliced" begin
             @wren function fail_batch_slice(x, y)
                 a ~ Normal()
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     @observe x[i] ~ fcategorical(y[i, :, 1])
                 end
             end

@@ -11,7 +11,7 @@ using WrenDists
     @testset "batched: Bernoulli(p[i]) -> BatchedBernoulli" begin
         @wren function p_batch(y)
             p ~ WrenCore.iid(WrenDists.Beta(2.0, 2.0), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Bernoulli(p[i])
             end
         end
@@ -29,7 +29,7 @@ using WrenDists
         # The argument is a broadcast expression rather than a plain index.
         @wren function logit_batch(y)
             a ~ WrenCore.iid(WrenDists.Normal(), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Bernoulli(1 / (1 + exp(-a[i])))
             end
         end
@@ -48,7 +48,7 @@ end
     @testset "batched: BernoulliLogit(a[i]) -> BatchedBernoulliLogit" begin
         @wren function a_batch(y)
             a ~ WrenCore.iid(WrenDists.Normal(), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.BernoulliLogit(a[i])
             end
         end

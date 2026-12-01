@@ -10,7 +10,7 @@ using WrenDists
 @testset "batch: WrenDists.Exponential" begin
     @testset "batched: Exponential(theta[i]) -> BatchedExponential" begin
         @wren function theta_batch(x, theta)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Exponential(theta[i])
             end
         end
