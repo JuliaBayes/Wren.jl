@@ -90,6 +90,21 @@ test_dist(
     ),
 )
 
+@testset "Poisson(Log) eltype" begin
+    for (dist, elt) in (
+        (Poisson(7.0), Float64),
+        (Poisson{Int}(7.0), Int),
+        (PoissonLog(log(7.0)), Float64),
+        (PoissonLog{Int}(log(7.0)), Int),
+        # Check that if unspecified, int params are promoted to float return values
+        (Poisson(7), Float64),
+        (PoissonLog(7), Float64),
+    )
+        @test eltype(dist) == elt
+        @test rand(dist) isa elt
+    end
+end
+
 @testset "Poisson sampling beyond maxintfloat" begin
     # Counts this large cannot step by one in their float type, which used to hang `rand`.
     for λ in (1.0f8, 1.0f12, 1.0e17),

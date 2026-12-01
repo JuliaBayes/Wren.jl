@@ -25,7 +25,7 @@ struct Poisson{R<:Number,L<:Number} <: DiscreteUnivariateDist
 end
 
 Poisson{R}(λ::Number) where {R} = Poisson{R,typeof(λ)}(λ)
-Poisson(λ::Number) = Poisson{typeof(λ),typeof(λ)}(λ)
+Poisson(λ::Number) = Poisson{float(typeof(λ)),typeof(λ)}(λ)
 Poisson{R}() where {R} = Poisson{R}(1.0)
 Poisson() = Poisson(1.0)
 

@@ -19,7 +19,7 @@ struct PoissonLog{R<:Number,L<:Number} <: DiscreteUnivariateDist
 end
 
 PoissonLog{R}(logλ::Number) where {R} = PoissonLog{R,typeof(logλ)}(logλ)
-PoissonLog(logλ::Number) = PoissonLog{typeof(logλ),typeof(logλ)}(logλ)
+PoissonLog(logλ::Number) = PoissonLog{float(typeof(logλ)),typeof(logλ)}(logλ)
 PoissonLog{R}() where {R} = PoissonLog{R}(0.0)
 PoissonLog() = PoissonLog(0.0)
 
