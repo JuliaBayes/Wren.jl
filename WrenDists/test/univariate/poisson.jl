@@ -102,8 +102,10 @@ test_dist(
         (PoissonLog(7), Float64),
         # F32
         (Poisson(7.0f0), Float32),
+        (Poisson{Float32}(7.0f0), Float32),
         (Poisson{Int}(7.0f0), Int),
         (PoissonLog(log(7.0f0)), Float32),
+        (PoissonLog{Float32}(log(7.0f0)), Float32),
         (PoissonLog{Int}(log(7.0f0)), Int),
     )
         @test eltype(dist) == elt
@@ -120,6 +122,8 @@ test_dist(
         (BatchedPoissonLog([7.0f0]), Float32),
         (BatchedPoisson{Int}([7.0f0]), Int),
         (BatchedPoissonLog{Int}([7.0f0]), Int),
+        (BatchedPoisson{Float32}([7.0f0]), Float32),
+        (BatchedPoissonLog{Float32}([7.0f0]), Float32),
     )
         @test rand(batched_dist) isa Vector{elt}
     end
