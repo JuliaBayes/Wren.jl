@@ -248,6 +248,7 @@ function emit_model_expr(
             latent_source,
             parameter_space,
             ctx,
+            stmt.force,
         ) for s in stmt.body.args
     ]
     return_value = :(nothing)
@@ -337,31 +338,37 @@ end
 
 # This returns `WrenCore.independent([$rhs for $loop_idx in $loop_iters])`.
 abstract type BatchFallbackReason end
-info(rhs, ::Nothing) = nothing
 struct FunctionHasKwargs <: BatchFallbackReason
     fname::Symbol
 end
-function info(rhs, r::FunctionHasKwargs)
-    @info "@batch: batching of `$(rhs)` disabled because the function `$(r.fname)` has keyword arguments that depend on the loop index"
+function batch_info(r::FunctionHasKwargs)
+    "the function `$(r.fname)` has keyword arguments that depend on the loop index"
 end
 struct NotFunctionCall <: BatchFallbackReason end
-function info(rhs, ::NotFunctionCall)
-    @info "@batch: batching of `$(rhs)` disabled because it is not a function call"
+function batch_info(::NotFunctionCall)
+    "the right-hand side is not a function call"
 end
 struct UnknownExprHead <: BatchFallbackReason
     expr::Any
     is_indexing_arg::Bool
 end
-function info(rhs, e::UnknownExprHead)
+function batch_info(e::UnknownExprHead)
     if e.is_indexing_arg
-        @info "@batch: batching of `$(rhs)` disabled because it contains an index `$(e.expr)` that is not the loop index"
+        "it contains an index `$(e.expr)` that is not the loop index"
     else
-        @info "@batch: batching of `$(rhs)` disabled because it contains an argument `$(e.expr)` that is not a simple indexing expression"
+        "it contains an argument `$(e.expr)` that is not a simple indexing expression of the form `x[i]`"
     end
 end
+
 struct CannotBatch{R<:BatchFallbackReason} <: Exception
     rhs::Expr
     reason::R
+end
+function Base.showerror(io::IO, c::CannotBatch)
+    print(
+        io,
+        "`@batch` could not vectorise the statement $(c.rhs) because $(batch_info(c.reason)).\n\nSince `force=true` was set, this is an error. If you want to fall back to a product of independent distributions, remove `force=true`.\n",
+    )
 end
 
 function occurs_in_kwargs(parameters::Expr, loop_idx::Symbol)
@@ -386,7 +393,7 @@ function _make_indexed(D, N, expr)
     return Expr(:call, Expr(:curly, Indexed, D, N), expr)
 end
 
-function batch_expr(expr, loop_idx, loop_iters, loop_iters_size)
+function batch_expr(expr, loop_idx, loop_iters, loop_iters_size, force_batching)
     try
         # Check if the expr contains the loop index anywhere.
         return if !occurs_in_expr(expr, loop_idx)
@@ -492,8 +499,10 @@ function batch_expr(expr, loop_idx, loop_iters, loop_iters_size)
         end
     catch e
         if e isa CannotBatch
-            # Fall back to product of independent distributions
-            info(expr, e.reason)
+            # If we wrote `@batch force=true`, error immediately
+            force_batching && rethrow(e)
+            # Otherwise fall back to product of independent distribrutions
+            @info "`@batch` could not vectorise the statement $(expr) because $(batch_info(e.reason))."
             return Expr(
                 :call,
                 WrenCore.independent,
@@ -603,11 +612,23 @@ function replace_loop_idx_with_iters(
     end
 end
 
-vectorise_batch_stmt(lnn::LineNumberNode, idx, iters, size, ax, cond, ls, ps, ctx) = lnn
-function vectorise_batch_stmt(::IID, idx, iters, size, ax, cond, ls, ps, ctx)
+vectorise_batch_stmt(lnn::LineNumberNode, idx, iters, size, ax, cond, ls, ps, ctx, force) =
+    lnn
+function vectorise_batch_stmt(::IID, idx, iters, size, ax, cond, ls, ps, ctx, force)
     return error("@iid is not supported inside @batch")
 end
-function vectorise_batch_stmt(::TrackedQuantity, idx, iters, size, ax, cond, ls, ps, ctx)
+function vectorise_batch_stmt(
+    ::TrackedQuantity,
+    idx,
+    iters,
+    size,
+    ax,
+    cond,
+    ls,
+    ps,
+    ctx,
+    force,
+)
     return error("@track is not supported inside @batch")
 end
 
@@ -621,11 +642,12 @@ function vectorise_batch_stmt(
     latent_source,
     parameter_space,
     ctx,
+    force,
 )
     new_lhs = replace_loop_idx_with_iters(stmt.lhs, loop_idx, loop_iters, false).new_expr
     rhs_expr =
         emit_model_expr(stmt.rhs, accs, conditioned, latent_source, parameter_space, ctx)
-    new_rhs = batch_expr(rhs_expr, loop_idx, loop_iters, loop_iters_size)
+    new_rhs = batch_expr(rhs_expr, loop_idx, loop_iters, loop_iters_size, force)
     return emit_model_expr(
         Sample(stmt.name, new_lhs, new_rhs, stmt.lhs_top_level_symbol, stmt.lhs_is_reused),
         accs,
@@ -646,11 +668,12 @@ function vectorise_batch_stmt(
     latent_source,
     parameter_space,
     ctx,
+    force,
 )
     new_lhs = replace_loop_idx_with_iters(stmt.lhs, loop_idx, loop_iters, false).new_expr
     rhs_expr =
         emit_model_expr(stmt.rhs, accs, conditioned, latent_source, parameter_space, ctx)
-    new_rhs = batch_expr(rhs_expr, loop_idx, loop_iters, loop_iters_size)
+    new_rhs = batch_expr(rhs_expr, loop_idx, loop_iters, loop_iters_size, force)
     return emit_model_expr(
         Observe(stmt.name, new_lhs, new_rhs),
         accs,
