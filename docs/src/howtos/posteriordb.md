@@ -77,6 +77,10 @@ There are a few differences which we note here:
 
  4. In the `Rates` models we replace `Beta(1, 1)` with `Uniform(0, 1)` which is the same distribution but has a cheaper log-density evaluation.
 
+ 5. In the LDA models (`ldaK2` and `ldaK5`), the Stan model has a manual likelihood which loops over words and topics with `log_sum_exp`.
+    Wren uses a more 'idiomatic' approach where each observation is a `Categorical`, which is also a lot faster.
+    The log-density is the same.
+
 ## Docstrings
 
 ```@docs; canonical=false

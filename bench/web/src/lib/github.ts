@@ -30,6 +30,7 @@ const MODEL_FILES = new Map<string, string>([
     ["GLMMPoisson", `${MODEL_DIR}/glmm_poisson.jl`],
     ["GPRegr", `${MODEL_DIR}/gp_regr.jl`],
     ["KidscoreInteraction", `${MODEL_DIR}/kidscore.jl`],
+    ["LDAThreeMen1", `${MODEL_DIR}/lda.jl`],
     ["Mh", `${MODEL_DIR}/mh.jl`],
     ["Rate1", `${MODEL_DIR}/rates.jl`],
     ["Rats", `${MODEL_DIR}/rats_model.jl`],

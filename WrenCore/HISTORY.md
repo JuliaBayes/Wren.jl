@@ -1,3 +1,7 @@
+# 0.2.6
+
+Implement LDA PosteriorDB models. (#405)
+
 # 0.2.5
 
 Implement radon PosteriorDB models. (#193, #197)
