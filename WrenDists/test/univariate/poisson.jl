@@ -90,8 +90,9 @@ test_dist(
     ),
 )
 
-@testset "Poisson(Log) eltype" begin
+@testset "(Batched)Poisson(Log) rand output type" begin
     for (dist, elt) in (
+        # Basic cases
         (Poisson(7.0), Float64),
         (Poisson{Int}(7.0), Int),
         (PoissonLog(log(7.0)), Float64),
@@ -102,6 +103,16 @@ test_dist(
     )
         @test eltype(dist) == elt
         @test rand(dist) isa elt
+    end
+    for (batched_dist, elt) in (
+        (BatchedPoisson([7.0]), Float64),
+        (BatchedPoisson{Int}([7.0]), Int),
+        (BatchedPoissonLog([log(7.0)]), Float64),
+        (BatchedPoissonLog{Int}([log(7.0)]), Int),
+        (BatchedPoisson([7]), Float64),
+        (BatchedPoissonLog([7]), Float64),
+    )
+        @test rand(batched_dist) isa Vector{elt}
     end
 end
 

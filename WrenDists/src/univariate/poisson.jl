@@ -114,7 +114,7 @@ struct BatchedPoisson{R<:Number,L<:AbstractArray} <: DiscreteBatchedUnivariate
     λ::L
 end
 BatchedPoisson{R}(λ::AbstractArray) where {R} = BatchedPoisson{R,typeof(λ)}(λ)
-BatchedPoisson(λ::AbstractArray) = BatchedPoisson{eltype(λ),typeof(λ)}(λ)
+BatchedPoisson(λ::AbstractArray) = BatchedPoisson{float(eltype(λ)),typeof(λ)}(λ)
 
 Base.size(d::BatchedPoisson) = size(d.λ)
 Base.rand(rng::AbstractRNG, d::BatchedPoisson{R}) where {R} =

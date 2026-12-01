@@ -121,7 +121,8 @@ struct BatchedPoissonLog{R<:Number,L<:AbstractArray} <: DiscreteBatchedUnivariat
 end
 BatchedPoissonLog{R}(logλ::AbstractArray) where {R} =
     BatchedPoissonLog{R,typeof(logλ)}(logλ)
-BatchedPoissonLog(logλ::AbstractArray) = BatchedPoissonLog{eltype(logλ),typeof(logλ)}(logλ)
+BatchedPoissonLog(logλ::AbstractArray) =
+    BatchedPoissonLog{float(eltype(logλ)),typeof(logλ)}(logλ)
 
 Base.size(d::BatchedPoissonLog) = size(d.logλ)
 function Base.rand(rng::AbstractRNG, d::BatchedPoissonLog{R}) where {R}
