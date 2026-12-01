@@ -11,8 +11,9 @@ using WrenDists
     @testset "batched: Poisson(exp(mu[i])) -> BatchedPoisson" begin
         @wren function log_batch(y)
             mu ~ WrenCore.iid(WrenDists.Normal(), 3)
+            rate = exp.(mu)
             @batch force=true for i in 1:3
-                @observe y[i] ~ WrenDists.Poisson(exp(mu[i]))
+                @observe y[i] ~ WrenDists.Poisson(rate[i])
             end
         end
         @wren function log_nobatch(y)

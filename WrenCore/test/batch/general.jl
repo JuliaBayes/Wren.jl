@@ -220,8 +220,9 @@ fcategorical(ps) = Categorical(ps)
             @wren function batch_subtraction(y, n)
                 μ ~ Normal(0, 1)
                 m = fill(μ, n)
+                one_minus_m = 1 .- m
                 @batch force=true for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
+                    @observe y[k] ~ Normal(one_minus_m[k], 1.0)
                 end
             end
             @wren function nobatch_subtraction(y, n)

@@ -29,8 +29,9 @@ using WrenDists
         # The argument is a broadcast expression rather than a plain index.
         @wren function logit_batch(y)
             a ~ WrenCore.iid(WrenDists.Normal(), 3)
+            p = 1 ./ (1 .+ exp.(-a))
             @batch force=true for i in 1:3
-                @observe y[i] ~ WrenDists.Bernoulli(1 / (1 + exp(-a[i])))
+                @observe y[i] ~ WrenDists.Bernoulli(p[i])
             end
         end
         @wren function logit_nobatch(y)
