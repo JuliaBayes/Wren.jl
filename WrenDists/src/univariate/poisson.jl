@@ -101,7 +101,15 @@ end
 @inline function Base.rand(rng::AbstractRNG, d::Poisson{R}) where {R<:Integer}
     T = noisetype(d)
     k = _poisson_quantile(T, d, rand(rng, T))
-    return select(isnan(k), () -> R(INVALID_INT_VALUE), () -> unsafe_trunc(R, k))
+    # Valid draws too large for `R` (e.g. `Poisson{Int32}(1e10)`) saturate at the largest
+    # representable count instead of overflowing. `convert(T, typemax(R))` may round up
+    # (e.g. to 2^31 for Float32 and Int32), so `k` below it always fits in `R`.
+    return select(
+        isnan(k),
+        () -> R(INVALID_INT_VALUE),
+        () ->
+            select(k >= convert(T, typemax(R)), () -> typemax(R), () -> unsafe_trunc(R, k)),
+    )
 end
 @inline function Base.rand(rng::AbstractRNG, d::Poisson{R}) where {R}
     T = noisetype(d)

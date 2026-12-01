@@ -146,6 +146,20 @@ end
     end
 end
 
+@testset "Poisson integer draws saturate at typemax" begin
+    for d in (
+        WrenDists.Poisson{Int32}(1e10),
+        WrenDists.Poisson{Int32}(1.0f10),
+        WrenDists.PoissonLog{Int32}(log(1e10)),
+        WrenDists.Poisson{Int16}(1e6),
+    )
+        R = eltype(d)
+        xs = [rand(Xoshiro(i), d) for i in 1:100]
+        @test eltype(xs) == R
+        @test all(==(typemax(R)), xs)
+    end
+end
+
 @testset "batched Poisson support (issue #158)" begin
     for (scalar, batched, rates) in (
         (WrenDists.Poisson, WrenDists.BatchedPoisson, [0.0, 1.0]),
