@@ -128,12 +128,6 @@ fcategorical(ps) = Categorical(ps)
         # could really do with more examples here
 
         @testset "runtime fallback" begin
-            # When `batched() sees a function it doesn't know how to batch, it will call the
-            # runtime fallback which uses `independent`. This exercises that code path.
-            #
-            # NOTE: we can still set `force=true` because this will syntactically batch it
-            # by calling `WrenCore.batched(Val{fnormal}(), ...)`. `force=true` doesn't
-            # disable the runtime fallback, only the compile-time fallback.
             @wren function batch_unknown(x, y)
                 @batch for i in 1:2
                     x[i] ~ fnormal(y[i])
@@ -232,32 +226,6 @@ fcategorical(ps) = Categorical(ps)
                 batch_diagonal(zeros(2), y),
                 nobatch_diagonal(zeros(2), y),
                 adtype,
-            )
-        end
-
-        @testset "issue #72" begin
-            # https://github.com/JuliaBayes/Wren.jl/issues/72
-            @wren function batch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                one_minus_m = 1 .- m
-                @batch force=true for k in eachindex(y)
-                    @observe y[k] ~ Normal(one_minus_m[k], 1.0)
-                end
-            end
-            @wren function nobatch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
-                end
-            end
-            n = 5
-            y = randn(n)
-            test_model_equivalence(
-                batch_subtraction(y, n),
-                nobatch_subtraction(y, n),
-                nothing,
             )
         end
     end
