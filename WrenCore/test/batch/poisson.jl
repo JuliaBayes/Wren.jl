@@ -27,7 +27,7 @@ using WrenDists
         test_model_equivalence(log_batch(y), log_nobatch(y))
     end
 
-    @testset "batched: Poisson{Int}(exp(mu[i])) -> BatchedPoisson{Int}" begin
+    @testset "batched: Poisson{Int}(expmu[i]) -> BatchedPoisson{Int}" begin
         @wren function log_batch(y)
             mu ~ WrenCore.iid(WrenDists.Normal(), 3)
             expmu = exp.(mu)
