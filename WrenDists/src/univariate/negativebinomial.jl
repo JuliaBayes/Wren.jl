@@ -16,6 +16,8 @@ end
 NegativeBinomial(r::Number) = NegativeBinomial(r, one(r) / 2)
 NegativeBinomial() = NegativeBinomial(1.0, 0.5)
 
+Base.eltype(::Type{<:NegativeBinomial}) = Int
+
 @inline function insupport(::NegativeBinomial, x::Number)
     return isinteger(x) & (x >= zero(x))
 end

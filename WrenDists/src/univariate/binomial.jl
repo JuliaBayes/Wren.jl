@@ -15,7 +15,7 @@ end
 Binomial(n::Integer) = Binomial(n, 0.5)
 Binomial() = Binomial(1, 0.5)
 
-Base.eltype(::Type{Binomial{N,P}}) where {N,P} = float(P)
+Base.eltype(::Type{<:Binomial}) = Int
 
 @inline function insupport(d::Binomial, x::Number)
     return isinteger(x) & (x >= zero(x)) & (x <= d.n)

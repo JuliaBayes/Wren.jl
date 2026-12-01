@@ -16,7 +16,7 @@ end
 BinomialLogit(n::Integer) = BinomialLogit(n, 0.0)
 BinomialLogit() = BinomialLogit(1, 0.0)
 
-Base.eltype(::Type{BinomialLogit{N,P}}) where {N,P} = float(P)
+Base.eltype(::Type{<:BinomialLogit}) = Int
 
 @inline function insupport(d::BinomialLogit, x::Number)
     return isinteger(x) & (x >= zero(x)) & (x <= d.n)

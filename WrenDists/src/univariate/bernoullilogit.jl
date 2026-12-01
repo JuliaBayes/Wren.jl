@@ -13,7 +13,7 @@ end
 
 BernoulliLogit() = BernoulliLogit(0.0)
 
-Base.eltype(::Type{BernoulliLogit{P}}) where {P} = float(P)
+Base.eltype(::Type{<:BernoulliLogit}) = Bool
 
 # `log(logistic(η)) = -log1pexp(-η)` and `log(1 - logistic(η)) = -log1pexp(η)`.
 @inline function bernoullilogit_logmass(η::T, x::Number) where {T<:Number}

@@ -12,7 +12,7 @@ end
 
 Bernoulli() = Bernoulli(0.5)
 
-Base.eltype(::Type{Bernoulli{P}}) where {P} = float(P)
+Base.eltype(::Type{<:Bernoulli}) = Bool
 
 @inline function DensityInterface.logdensityof(d::Bernoulli, x::Number)
     T = masstype(d, x)
@@ -26,9 +26,8 @@ end
 
 # A sample changes in steps as `p` changes, so its derivative is zero almost everywhere.
 @inline function Base.rand(rng::AbstractRNG, d::Bernoulli)
-    T = eltype(d)
     u = rand(rng, noisetype(d))
-    return select(u < d.p, () -> one(T), () -> zero(T))
+    return u < d.p
 end
 
 # --- Batched Bernoulli ---
@@ -38,8 +37,11 @@ struct BatchedBernoulli{P<:AbstractArray} <: DiscreteBatchedUnivariate
 end
 Base.size(d::BatchedBernoulli) = size(d.p)
 function Base.rand(rng::AbstractRNG, d::BatchedBernoulli)
-    T = float(eltype(d.p))
-    return T.(rand(rng, noisetype(d), size(d)) .< d.p)
+    # Broadcasting a comparison into a new CPU array gives a `BitArray`. Fill a dense
+    # `Bool` array instead, to match what the unbatched `Independent` path returns.
+    x = similar(d.p, Bool)
+    x .= rand(rng, noisetype(d), size(d)) .< d.p
+    return x
 end
 function DensityInterface.logdensityof(d::BatchedBernoulli, x)
     # Benchmarks @ https://github.com/JuliaBayes/Wren.jl/issues/102

@@ -9,7 +9,7 @@ struct Categorical{V<:AbstractVector{<:Number}} <: DiscreteUnivariateDist
     p::V
 end
 
-Base.eltype(::Type{Categorical{V}}) where {V} = float(eltype(V))
+Base.eltype(::Type{<:Categorical}) = Int
 
 @inline function massat(d::Categorical, x::Number)
     T = masstype(d, x)
@@ -43,7 +43,9 @@ end
 # A sample changes in steps as the probabilities change, so its derivative is zero
 # almost everywhere.
 @inline function Base.rand(rng::AbstractRNG, d::Categorical)
-    return _categorical_quantile(d, rand(rng, noisetype(d)))
+    # The quantile is a whole number, at most `length(d.p)`, even for `NaN` weights.
+    # `trunc` rather than `unsafe_trunc`, which has no method for AD numbers like `Dual`.
+    return trunc(Int, _categorical_quantile(d, rand(rng, noisetype(d))))
 end
 
 # --- Batched Categorical ---
