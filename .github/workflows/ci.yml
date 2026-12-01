@@ -24,7 +24,8 @@ env:
 jobs:
   # Decide which subpackages need testing, to save on runners. On PRs:
   #
-  #  - Wren is always tested.
+  #  - Wren is tested only if the PR touches Wren, WrenCore, or WrenDists (Wren
+  #    depends on both).
   #  - WrenCore is tested only if the PR touches WrenCore or WrenDists (WrenCore's
   #    tests use WrenDists).
   #  - WrenDists is tested only if the PR touches WrenDists.
@@ -59,14 +60,16 @@ jobs:
 
           if [ -n "$PR" ]; then
             if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename'); then
+              wren=false
               core=false
               dists=false
               while read -r f; do
                 case "$f" in
-                  Wren/*|docs/*|bench/*) ;;
-                  WrenCore/*) core=true ;;
+                  docs/*|bench/*) ;;
+                  Wren/*) wren=true ;;
+                  WrenCore/*) wren=true; core=true ;;
                   # WrenDists/ itself, or any shared file
-                  *) core=true; dists=true ;;
+                  *) wren=true; core=true; dists=true ;;
                 esac
               done <<< "$files"
             else
