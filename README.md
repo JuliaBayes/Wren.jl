@@ -5,7 +5,7 @@
 Wren is a library for defining and evaluating probabilistic models through staged compilation.
 It is designed with performance on large models in mind, with a `@batch` macro for syntax-level vectorisation, as well as first-class support for Enzyme and Reactant.
 
-To get a taster of Wren, check out [our introductory blog post](https://juliabayes.org/news/posts/2026-12-01-announcing-wren/), or [our extensive, hand-written documentation](https://juliabayes.org/Wren.jl/).
+To get a taster of Wren, check out [our introductory blog post](https://juliabayes.org/news/posts/2026-12-01-announcing-wren/), or [our extensive (hand-written!) documentation](https://juliabayes.org/Wren.jl/).
 
 ## Quick start
 
