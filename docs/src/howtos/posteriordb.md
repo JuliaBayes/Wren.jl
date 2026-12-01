@@ -31,7 +31,7 @@ using Enzyme # Wren's default AD backend.
 nuts(model, 1000, 4)
 ```
 
-## eference posteriors
+## Reference posteriors
 
 PosteriorDB.jl also provides reference posteriors, i.e., chains sampled in Stan, for several of the models.
 FlexiChains contains an extension which lets you load these as `VNChain` objects.
