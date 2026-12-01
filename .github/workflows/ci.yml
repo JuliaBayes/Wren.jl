@@ -32,8 +32,8 @@ jobs:
   #  - Changes outside the subpackage, docs, and bench folders (e.g. the
   #    top-level Manifest.toml, or this file) cause everything to be tested.
   #
-  # On top of that, the PR labels 'CI: omit Wren', 'CI: omit WrenCore', 'CI:
-  # omit WrenDists' and 'CI: docs only' turn off testing for the given
+  # On top of that, the PR labels 'CI: skip Wren', 'CI: skip WrenCore', 'CI:
+  # skip WrenDists' and 'CI: docs only' turn off testing for the given
   # subpackage(s). Labels are fetched when this job runs (not taken from the
   # event payload), so after changing a label you can re-run all jobs to pick
   # it up.
@@ -79,9 +79,9 @@ jobs:
             labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name')
             echo "PR labels:"
             echo "$labels"
-            if grep -qxF 'CI: omit Wren' <<< "$labels"; then wren=false; fi
-            if grep -qxF 'CI: omit WrenCore' <<< "$labels"; then core=false; fi
-            if grep -qxF 'CI: omit WrenDists' <<< "$labels"; then dists=false; fi
+            if grep -qxF 'CI: skip Wren' <<< "$labels"; then wren=false; fi
+            if grep -qxF 'CI: skip WrenCore' <<< "$labels"; then core=false; fi
+            if grep -qxF 'CI: skip WrenDists' <<< "$labels"; then dists=false; fi
             if grep -qxF 'CI: docs only' <<< "$labels"; then
               wren=false
               core=false

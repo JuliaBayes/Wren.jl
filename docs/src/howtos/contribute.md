@@ -63,7 +63,12 @@ GitHub will run tests for all the packages in the repo.
     You cannot override these defaults to _increase_ the number of jobs run.
     However, you can apply further labels to _reduce_ the number of jobs run.
     For example, if you made a change in a docstring to WrenDists, the rules above would run all the tests for WrenDists, WrenCore, and Wren.
-    In such cases you can apply the `CI: docs-only` label to your PR, which will skip all the tests and run only the docs job.
+    The following labels can be applied to your PR to reduce the number of jobs run:
+
+      - `CI: docs only` will skip all the tests and run only the docs job.
+      - `CI: skip WrenDists` will skip the WrenDists tests.
+      - `CI: skip WrenCore` will skip the WrenCore tests.
+      - `CI: skip Wren` will skip the Wren tests.
 
 ## Formatting
 
