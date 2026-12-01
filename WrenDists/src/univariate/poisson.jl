@@ -103,9 +103,9 @@ end
     k = _poisson_quantile(T, d, rand(rng, T))
     return select(isnan(k), () -> R(INVALID_INT_VALUE), () -> unsafe_trunc(R, k))
 end
-@inline function Base.rand(rng::AbstractRNG, d::Poisson)
+@inline function Base.rand(rng::AbstractRNG, d::Poisson{R}) where {R}
     T = noisetype(d)
-    return _poisson_quantile(T, d, rand(rng, T))
+    return convert(R, _poisson_quantile(T, d, rand(rng, T)))
 end
 
 # --- Batched Poisson ---
