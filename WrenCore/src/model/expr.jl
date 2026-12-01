@@ -96,7 +96,7 @@ end
 ```
 
 `name` must be a single Symbol. If not specified, a gensym'd name is used. If `size` is not
-specified, it will be `nothing` (i.e. inferred from `loop_iters`. `force` controls whether
+specified, it will be `nothing` (i.e. inferred from `loop_iters`). `force` controls whether
 we want to enforce batching and disable the `independent(dists)` fallback. It defaults to
 `false`.
 """
@@ -342,6 +342,9 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
                 name_expr = _name_option(expr.args[1], arg)
             elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :force
                 force_expr = arg.args[2]
+                if !(force_expr isa Bool)
+                    error("@batch: `force` must be a boolean literal")
+                end
             elseif arg isa Expr && arg.head == :for
                 for_expr = arg
             else
@@ -357,7 +360,7 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
         loop_iters = loop_spec.args[2]
         body = lower_to_wren(for_expr.args[2], mod, true)
         plate_name = name_expr === nothing ? gensym(:batch) : name_expr
-        force = force_expr === nothing ? :(false) : force_expr
+        force = force_expr === nothing ? false : force_expr
         return Batch(plate_name, loop_idx, loop_iters, size_expr, body, force)
     end
 
@@ -443,7 +446,7 @@ function _wren_expr_to_display_expr(stmt::Batch)
     if stmt.size !== nothing
         push!(args, Expr(:(=), :size, stmt.size))
     end
-    if stmt.force !== nothing
+    if stmt.force
         push!(args, Expr(:(=), :force, stmt.force))
     end
     push!(args, for_expr)
