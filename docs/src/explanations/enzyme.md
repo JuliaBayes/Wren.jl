@@ -30,12 +30,21 @@ WrenCore.set_auto_runtime_activity!
 
 ### When exactly is runtime activity required?
 
-The easiest way to trigger a need for runtime activity is to bundle differentiable and non-differentiable data into the same struct.
-Often there is not much you can do as a user to avoid this situation, which is precisely why Wren intentionally catches the error for you.
+You usually don't need to worry about this, since Wren will enable runtime activity for you when it is needed.
+However, if you want to understand why a particular model needs it (or avoid it), read on.
 
-Differentiable data, in the context of Wren, refers to the actual parameters of the model (i.e., the things we want to know gradients with respect to).
-For example, if you have `x ~ MvNormal(...)`, then `x` contains differentiable data during model evaluation.
-Non-differentiable data usually means constants that are supplied to the model.
+To differentiate a function, Enzyme needs to know, for every piece of memory, whether it can contain differentiable data.
+If it can, Enzyme gives it a _shadow_, which is where its gradient is accumulated.
+Model arguments are passed to Enzyme as `Const`, which means that they do not have a shadow.
+
+Runtime activity is required when Enzyme cannot work out _statically_ (i.e., at compile time) whether some piece of memory needs a shadow or not.
+In Wren models, the most common way for this to happen is for a struct (usually a distribution) to contain both:
+
+  - an array that was passed in as a model argument, and
+  - another array that Enzyme cannot prove to be constant.
+
+Differentiable data, i.e., random variables in the model (or anything computed from them), obviously falls into the second category.
+However, arrays that are allocated inside the model, such as `zeros(4)`, can also fall into this category, even if their contents never depend on the model parameters.
 
 Consider, for example, the following model:
 
@@ -44,24 +53,44 @@ using Wren, Wren.Dists, Enzyme
 
 @wren function f_rta(sigma, y)
     m ~ MvNormalScale(zeros(4), I)
-    y ~ MvNormalScale(m, Diagonal(sigma))
+    @observe y ~ MvNormalScale(m, Diagonal(sigma))
 end
 ```
 
-Here, `m` is differentiable data, whereas `sigma` is non-differentiable data.
-Mixing these two things in the same struct (i.e., `MvNormalScale`) will trigger Enzyme's runtime activity requirement.
+Here, the struct `MvNormalScale(m, Diagonal(sigma))` contains both a model argument (`sigma`) and differentiable data (`m`).
 
-However, at the same time, it's clearly not possible to rewrite the model to avoid this.
-If the offending struct is only used as an observation distribution, then you can [manually write out the log-likelihood and use `@addloglikelihood`](@ref addloglike) and thus avoid making the struct, but this is less expressive and will make your model less usable.
+Perhaps more surprisingly, this model can also require runtime activity, even though none of its distributions contain differentiable data:
+
+```@example enzyme-rta
+@wren function f_fresh(sigma, y)
+    m ~ MvNormalScale(zeros(4), Diagonal(sigma))
+    @observe y ~ MvNormalScale(m, I)
+end
+```
+
+The culprit here is `MvNormalScale(zeros(4), Diagonal(sigma))`, because `zeros(4)` is freshly allocated.
+
+On the other hand, `MvNormalScale(sigma, I)` does not cause any issues, because `I` is not an array, so `sigma` is the only array in the struct.
+Likewise, replacing `zeros(4)` with an array that does not allocate, such as `Zeros(4)` from [FillArrays.jl](https://github.com/JuliaArrays/FillArrays.jl) or an `SVector` from [StaticArrays.jl](https://github.com/JuliaArrays/StaticArrays.jl), will avoid the problem.
+If the offending struct is only used as an observation distribution, then you can also [manually write out the log-likelihood and use `@addloglikelihood`](@ref addloglike) and thus avoid making the struct, but this is less expressive and will make your model less usable.
+
+### Runtime activity and copies of model arguments
+
+Whether a model _actually_ needs runtime activity also depends on whether Wren [copies the model arguments](@ref enzyme-copyargs) when evaluating it.
+A copy is a freshly allocated array, so Enzyme can give it a shadow, and a copied `sigma` thus cannot cause any of the problems above.
+Wren's dataflow analysis is fairly conservative, so `sigma` is initially marked for copying.
+However, Wren will then [try to remove as many copies as possible](@ref enzyme-copy-elision), and removing the copy of `sigma` is precisely what leaves a `Const` array next to `m` (or `zeros(4)`).
+Wren does this because runtime activity is usually cheaper than copying (see the benchmark below).
 
 ### Avoiding runtime activity by copying
 
-The need for runtime activity in the above case can also be overcome by creating a copy of `sigma` inside the model.
+If you want to avoid runtime activity, you can instead copy `sigma` yourself inside the model.
+Wren only removes its own copies, so this copy is always made.
 
 ```@example enzyme-rta
 @wren function f_copy(sigma, y)
     m ~ MvNormalScale(zeros(4), I)
-    y ~ MvNormalScale(m, Diagonal(copy(sigma)))
+    @observe y ~ MvNormalScale(m, Diagonal(copy(sigma)))
 end
 ```
 
@@ -180,7 +209,7 @@ To see which model arguments will be copied when using Enzyme, you can call the 
 WrenCore._copied_args(model)
 ```
 
-### Eliding copies
+### [Eliding copies](@id enzyme-copy-elision)
 
 Wren attempts to save you from this performance cost by eliding copies where possible.
 
