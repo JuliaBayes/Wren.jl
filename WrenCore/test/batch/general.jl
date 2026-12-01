@@ -86,6 +86,16 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
+    @testset "@batch force=true" begin
+        @test_throws LoadError eval(quote
+            @wren function cannot_be_batched(x)
+                @batch force=true for i in 1:3
+                    x[i] ~ g(i + i)
+                end
+            end
+        end)
+    end
+
     @testset "keyword arguments" begin
         @wren function batch_kwargs(y, p)
             @batch force=true for i in eachindex(y)
