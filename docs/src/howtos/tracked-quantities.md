@@ -37,13 +37,13 @@ The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but w
 ```@example tracked-quantities
 using HiddenMarkovModels
 
-struct LengthAwareHMM
-    hmm::AbstractHMM
+struct LengthAwareHMM{H<:AbstractHMM}
+    hmm::H
     seq_length::Int
 end
 
-rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length)
-logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
+Base.rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length)
+Wren.logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
 ```
 
 And now we're ready to setup up the model with `viterbi` as our tracked quantity:
