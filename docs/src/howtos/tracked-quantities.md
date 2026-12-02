@@ -31,10 +31,12 @@ The additional capabilities that `@track` offers over `return_value` are best il
 Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
 
 But first, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
-The problem is that `rand` itself doesn't work out of the box! 
+The problem is that `rand` itself doesn't work out of the box!
 The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but we can easily get around that with a wrapper struct:
 
 ```@example tracked-quantities
+using HiddenMarkovModels
+
 struct LengthAwareHMM
     hmm::AbstractHMM
     seq_length::Int
@@ -47,8 +49,6 @@ logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
 And now we're ready to setup up the model with `viterbi` as our tracked quantity:
 
 ```@example tracked-quantities
-using HiddenMarkovModels
-
 @wren function model_track_viterbi(obs_seq, K)
     seq_length = length(obs_seq)
     init ~ Dirichlet(ones(K))
@@ -159,7 +159,7 @@ Using `return_value` entails that
   - we cannot control which variables to skip for a given function call.
   - the respective quantities are calculated during each gradient evaluation when running NUTS.
   - we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
-In summary, `return` statements should generally be seen purely as a way to induce control flow in the model (e.g. by returning early if a condition is not met), instead of a way to extract information from a model.
+    In summary, `return` statements should generally be seen purely as a way to induce control flow in the model (e.g. by returning early if a condition is not met), instead of a way to extract information from a model.
 
 !!! note "Submodel return values"
 
