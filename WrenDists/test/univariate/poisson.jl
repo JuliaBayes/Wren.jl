@@ -29,11 +29,31 @@ test_dist(
 )
 
 test_dist(
+    "Poisson{Int}",
+    WrenDists.Poisson{Int}(7.0),
+    Distributions.Poisson(7.0);
+    plaice_zero_allocs=(from_vec, from_unconstrained_vec),
+    other_ad_testcases=(let f(x) = logdensityof(WrenDists.Poisson{Int}(x[1]), 7)
+        ADTestCase(f, [7.0], (), ())
+    end,),
+)
+
+test_dist(
     "PoissonLog",
     WrenDists.PoissonLog(log(7.0)),
     Distributions.Poisson(7.0);
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
     other_ad_testcases=(let f(x) = logdensityof(WrenDists.PoissonLog(x[1]), 7)
+        ADTestCase(f, [log(7.0)], (), ())
+    end,),
+)
+
+test_dist(
+    "PoissonLog{Int}",
+    WrenDists.PoissonLog{Int}(log(7.0)),
+    Distributions.Poisson(7.0);
+    plaice_zero_allocs=(from_vec, from_unconstrained_vec),
+    other_ad_testcases=(let f(x) = logdensityof(WrenDists.PoissonLog{Int}(x[1]), 7)
         ADTestCase(f, [log(7.0)], (), ())
     end,),
 )
@@ -70,14 +90,73 @@ test_dist(
     ),
 )
 
+@testset "(Batched)Poisson(Log) rand output type" begin
+    for (dist, elt) in (
+        # Basic cases
+        (WrenDists.Poisson(7.0), Float64),
+        (WrenDists.Poisson{Int}(7.0), Int),
+        (WrenDists.PoissonLog(log(7.0)), Float64),
+        (WrenDists.PoissonLog{Int}(log(7.0)), Int),
+        # Check that if unspecified, int params are promoted to float return values
+        (WrenDists.Poisson(7), Float64),
+        (WrenDists.PoissonLog(7), Float64),
+        # F32
+        (WrenDists.Poisson(7.0f0), Float32),
+        (WrenDists.Poisson{Float32}(7.0f0), Float32),
+        (WrenDists.Poisson{Int}(7.0f0), Int),
+        (WrenDists.PoissonLog(log(7.0f0)), Float32),
+        (WrenDists.PoissonLog{Float32}(log(7.0f0)), Float32),
+        (WrenDists.PoissonLog{Int}(log(7.0f0)), Int),
+    )
+        @test eltype(dist) == elt
+        @test rand(dist) isa elt
+    end
+    for (batched_dist, elt) in (
+        (WrenDists.BatchedPoisson([7.0]), Float64),
+        (WrenDists.BatchedPoisson{Int}([7.0]), Int),
+        (WrenDists.BatchedPoissonLog([log(7.0)]), Float64),
+        (WrenDists.BatchedPoissonLog{Int}([log(7.0)]), Int),
+        (WrenDists.BatchedPoisson([7]), Float64),
+        (WrenDists.BatchedPoissonLog([7]), Float64),
+        (WrenDists.BatchedPoisson([7.0f0]), Float32),
+        (WrenDists.BatchedPoissonLog([7.0f0]), Float32),
+        (WrenDists.BatchedPoisson{Int}([7.0f0]), Int),
+        (WrenDists.BatchedPoissonLog{Int}([7.0f0]), Int),
+        (WrenDists.BatchedPoisson{Float32}([7.0f0]), Float32),
+        (WrenDists.BatchedPoissonLog{Float32}([7.0f0]), Float32),
+    )
+        @test rand(batched_dist) isa Vector{elt}
+    end
+end
+
 @testset "Poisson sampling beyond maxintfloat" begin
     # Counts this large cannot step by one in their float type, which used to hang `rand`.
-    for λ in (1.0f8, 1.0f12, 1.0e17)
-        d = WrenDists.Poisson(λ)
+    for λ in (1.0f8, 1.0f12, 1.0e17),
+        d in (
+            WrenDists.Poisson(λ),
+            WrenDists.Poisson{Int}(λ),
+            WrenDists.PoissonLog(log(λ)),
+            WrenDists.PoissonLog{Int}(log(λ)),
+        )
+
         xs = [rand(Xoshiro(i), d) for i in 1:1_000]
-        @test eltype(xs) == typeof(λ)
+        @test eltype(xs) == eltype(d)
         @test all(x -> isinteger(x) && x >= 0, xs)
         @test isapprox(mean(xs), λ; rtol=1e-3)
+    end
+end
+
+@testset "Poisson integer draws saturate at typemax" begin
+    for d in (
+        WrenDists.Poisson{Int32}(1e10),
+        WrenDists.Poisson{Int32}(1.0f10),
+        WrenDists.PoissonLog{Int32}(log(1e10)),
+        WrenDists.Poisson{Int16}(1e6),
+    )
+        R = eltype(d)
+        xs = [rand(Xoshiro(i), d) for i in 1:100]
+        @test eltype(xs) == R
+        @test all(==(typemax(R)), xs)
     end
 end
 
