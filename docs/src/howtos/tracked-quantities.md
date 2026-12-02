@@ -46,7 +46,7 @@ Base.rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length)
 Wren.logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
 ```
 
-And now we're ready to setup up the model with `viterbi` as our tracked quantity:
+And now we're ready to set up the model with `viterbi` as our tracked quantity:
 
 ```@example tracked-quantities
 @wren function model_track_viterbi(obs_seq, K)
