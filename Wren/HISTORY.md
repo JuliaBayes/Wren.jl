@@ -1,3 +1,7 @@
+# 0.2.2
+
+Docs improvements only.
+
 # 0.2.1
 
 Docs improvements only.
