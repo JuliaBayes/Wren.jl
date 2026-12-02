@@ -28,12 +28,29 @@ So far so good, but what's so special about this?
 What's wrong with having `return mu` in the model and then using `return_value`?
 
 The additional capabilities that `@track` offers over `return_value` are best illustrated when the tracked quantity is expensive to calculate.
-Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) for this purpose with the result of `viterbi` being our tracked quantity:
+Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
+
+But first, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
+The problem is that `rand` itself doesn't work out of the box! 
+The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but we can easily get around that with a wrapper struct:
+
+```@example tracked-quantities
+struct LengthAwareHMM
+    hmm::AbstractHMM
+    seq_length::Int
+end
+
+rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length)
+logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
+```
+
+And now we're ready to setup up the model with `viterbi` as our tracked quantity:
 
 ```@example tracked-quantities
 using HiddenMarkovModels
 
 @wren function model_track_viterbi(obs_seq, K)
+    seq_length = length(obs_seq)
     init ~ Dirichlet(ones(K))
     @iid theta ~ Dirichlet(ones(K)) size=K
     @iid mu ~ Normal(0, 1) size=K
@@ -42,15 +59,9 @@ using HiddenMarkovModels
     dists = Normal.(mu, sigma)
     hmm = HMM(init, trans, dists)
     @track viterbi_seq = first(viterbi(hmm, obs_seq))
-    obs_seq ~ hmm
+    obs_seq ~ LengthAwareHMM(hmm, seq_length)
 end
 ```
-
-!!! note
-
-    The above HMM is only for illustration and not ready for serious modelling work, because it's prone to label switching.
-    In addition, drawing from the prior of this model does not work because our likelihood does not specify the sequence length required for `rand(hmm, seq_length)`.
-    We could make this work by defining a wrapper struct similar to how we'd approach implementing a [custom distribution](@ref custom-distributions).
 
 Before we can demo how tracked quantities work, we first have to simulate some data to condition our model on.
 
