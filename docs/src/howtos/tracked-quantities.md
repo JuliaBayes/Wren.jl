@@ -42,8 +42,8 @@ struct LengthAwareHMM{H<:AbstractHMM}
     seq_length::Int
 end
 
-Base.rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length)
-Wren.logdensityof(x::LengthAwareHMM) = logdensityof(x.hmm)
+Base.rand(x::LengthAwareHMM) = rand(x.hmm, x.seq_length).obs_seq
+Wren.logdensityof(x::LengthAwareHMM, obs_seq) = logdensityof(x.hmm, obs_seq)
 ```
 
 And now we're ready to set up the model with `viterbi` as our tracked quantity:
