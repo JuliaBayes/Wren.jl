@@ -17,11 +17,18 @@ using Wren, Wren.Dists
 end
 ```
 
-The quantity marked with `@track` will now be returned by `nuts`, `prior`, `simulate`, and `tracked_quantities`:
+The quantity marked with `@track` will now be part of the `ModelResult` returned by `simulate`, and `tracked_quantities`:
 
 ```@example tracked-quantities
 model = linear_regression(rand(3), rand(3))
 simulate(model)
+```
+
+The same is the case for the `FlexiChain` returned by `nuts` and `prior`:
+
+```@example tracked-quantities
+y = rand(3)
+nuts(model | (; y), 1000, 4)
 ```
 
 So far so good, but what's so special about this?
@@ -32,7 +39,7 @@ Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_mo
 
 But first, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
 The problem is that `rand` itself doesn't work out of the box!
-The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but we can easily get around that with a wrapper struct:
+The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but we can easily get around that with a wrapper struct (for a more detailed explanation, see the docs on [custom distributions](@ref custom-distributions)):
 
 ```@example tracked-quantities
 using HiddenMarkovModels
