@@ -83,12 +83,13 @@ model = model_track_viterbi(obs_seq, 2) | (; obs_seq=obs_seq)
 nothing # hide
 ```
 
-By default, calling `simulate`, `prior`, and `nuts` on this model will now include our tracked quantity `viterbi_seq` in the result:
+Just as before, calling `simulate`, `prior`, and `nuts` on this model will now include our tracked quantity `viterbi_seq` in the result by default:
 
 ```@example tracked-quantities
 simulate(model)
 ```
 
+However, this differs from the previous example in one important regard.
 When running NUTS, Wren makes sure that a tracked quantity not needed during the log-density and gradient evaluation—such as `viterbi_seq` in our example—is only calculated once per MCMC iteration, instead of during each gradient evaluation.
 For expensive calculations such as the Viterbi algorithm, this can save _a lot_ of time!
 
