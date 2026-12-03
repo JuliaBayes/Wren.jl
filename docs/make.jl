@@ -53,6 +53,7 @@ makedocs(;
             "tutorials/submodels.md",
             "tutorials/mcmc.md",
             "tutorials/workflow.md",
+            "tutorials/bayesian_hierarchical_linear_regression.md",
         ],
         "How-tos" => [
             "howtos/vecmodel.md"
