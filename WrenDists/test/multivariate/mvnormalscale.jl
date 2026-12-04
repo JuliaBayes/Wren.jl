@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenarios
+import DifferentiationInterface as DI, DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -28,13 +28,12 @@ test_dist(
     plaice_zero_allocs=(to_vec, from_vec, to_unconstrained_vec, from_unconstrained_vec),
     # https://github.com/EnzymeAD/Enzyme.jl/issues/1991
     skipped_adtypes=["EnzymeFwd"],
-    other_ad_testcases=(
-        let f(x) = logdensityof(
-                WrenDists.MvNormalScale(x[1:2], [x[3] 0.0; x[4] x[5]]),
-                [0.5, 0.5],
-            )
-            ADTestCase(f, [1.0, 2.0, 1.0, 0.5, 1.0], (), ("EnzymeFwd",))
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(
+            WrenDists.MvNormalScale(x[1:2], [x[3] 0.0; x[4] x[5]]),
+            [0.5, 0.5],
+        ),
+        [1.0, 2.0, 1.0, 0.5, 1.0],
     ),
 )
 σ = [1.0, 2.0]
@@ -43,11 +42,9 @@ test_dist(
     WrenDists.MvNormalScale(μ, Diagonal(σ)),
     Distributions.MvNormal(μ, Diagonal(σ .^ 2));
     plaice_zero_allocs=(to_vec, from_vec, to_unconstrained_vec, from_unconstrained_vec),
-    other_ad_testcases=(
-        let f(x) =
-                logdensityof(WrenDists.MvNormalScale(x[1:2], Diagonal(x[3:4])), [0.5, 0.5])
-            ADTestCase(f, [1.0, 2.0, 1.0, 2.0], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.MvNormalScale(x[1:2], Diagonal(x[3:4])), [0.5, 0.5]),
+        [1.0, 2.0, 1.0, 2.0],
     ),
 )
 test_dist(
@@ -55,10 +52,9 @@ test_dist(
     WrenDists.MvNormalScale(μ, 2.0 * I),
     Distributions.MvNormal(μ, 4.0 * I);
     plaice_zero_allocs=(to_vec, from_vec, to_unconstrained_vec, from_unconstrained_vec),
-    other_ad_testcases=(
-        let f(x) = logdensityof(WrenDists.MvNormalScale(x[1:2], x[3] * I), [0.5, 0.5])
-            ADTestCase(f, [1.0, 2.0, 2.0], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.MvNormalScale(x[1:2], x[3] * I), [0.5, 0.5]),
+        [1.0, 2.0, 2.0],
     ),
 )
 

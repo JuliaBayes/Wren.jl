@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenarios
+import DifferentiationInterface as DI, DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -70,9 +70,10 @@ test_dist(
     WrenDists.Binomial(20, 0.4),
     Distributions.Binomial(20, 0.4);
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-    other_ad_testcases=(let f(x) = logdensityof(WrenDists.Binomial(20, x[1]), 8)
-        ADTestCase(f, [0.4], (), ())
-    end,),
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.Binomial(20, x[1]), 8),
+        [0.4],
+    ),
 )
 
 test_dist(
@@ -80,9 +81,10 @@ test_dist(
     WrenDists.BinomialLogit(20, -0.4),
     Distributions.Binomial(20, inv(1 + exp(0.4)));
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-    other_ad_testcases=(let f(x) = logdensityof(WrenDists.BinomialLogit(20, x[1]), 8)
-        ADTestCase(f, [-0.4], (), ())
-    end,),
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BinomialLogit(20, x[1]), 8),
+        [-0.4],
+    ),
 )
 
 test_dist(
@@ -91,12 +93,9 @@ test_dist(
     Distributions.product_distribution(
         Distributions.Binomial.([5, 10, 20], [0.2, 0.5, 0.8]),
     );
-    other_ad_testcases=(
-        let
-            f(x) =
-                logdensityof(WrenDists.BatchedBinomial([5, 10, 20], x), [1.0, 4.0, 15.0])
-            ADTestCase(f, [0.2, 0.5, 0.8], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BatchedBinomial([5, 10, 20], x), [1.0, 4.0, 15.0]),
+        [0.2, 0.5, 0.8],
     ),
 )
 
@@ -106,13 +105,8 @@ test_dist(
     Distributions.product_distribution(
         Distributions.Binomial.([5, 10, 20], inv.(1 .+ exp.(-[-1.4, 0.0, 1.4]))),
     );
-    other_ad_testcases=(
-        let
-            f(x) = logdensityof(
-                WrenDists.BatchedBinomialLogit([5, 10, 20], x),
-                [1.0, 4.0, 15.0],
-            )
-            ADTestCase(f, [-1.4, 0.0, 1.4], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BatchedBinomialLogit([5, 10, 20], x), [1.0, 4.0, 15.0]),
+        [-1.4, 0.0, 1.4],
     ),
 )

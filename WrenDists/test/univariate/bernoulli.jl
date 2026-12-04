@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenarios
+import DifferentiationInterface as DI, DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -43,9 +43,10 @@ test_dist(
     WrenDists.Bernoulli(0.3),
     Distributions.Bernoulli(0.3);
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-    other_ad_testcases=(let f(x) = logdensityof(WrenDists.Bernoulli(x[1]), 1)
-        ADTestCase(f, [0.3], (), ())
-    end,),
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.Bernoulli(x[1]), 1),
+        [0.3],
+    ),
 )
 
 test_dist(
@@ -53,9 +54,10 @@ test_dist(
     WrenDists.BernoulliLogit(-0.4),
     Distributions.BernoulliLogit(-0.4);
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-    other_ad_testcases=(let f(x) = logdensityof(WrenDists.BernoulliLogit(x[1]), 1)
-        ADTestCase(f, [-0.4], (), ())
-    end,),
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BernoulliLogit(x[1]), 1),
+        [-0.4],
+    ),
 )
 
 test_dist(
@@ -63,11 +65,9 @@ test_dist(
     WrenDists.BatchedBernoulli([0.2, 0.5, 0.8]),
     Distributions.product_distribution(Distributions.Bernoulli.([0.2, 0.5, 0.8]));
     test_reactant=false, # https://github.com/EnzymeAD/Reactant.jl/issues/3281
-    other_ad_testcases=(
-        let
-            f(x) = logdensityof(WrenDists.BatchedBernoulli(x), [1.0, 0.0, 1.0])
-            ADTestCase(f, [0.2, 0.5, 0.8], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BatchedBernoulli(x), [1.0, 0.0, 1.0]),
+        [0.2, 0.5, 0.8],
     ),
 )
 
@@ -75,11 +75,9 @@ test_dist(
     "BatchedBernoulliLogit",
     WrenDists.BatchedBernoulliLogit([-1.4, 0.0, 1.4]),
     Distributions.product_distribution(Distributions.BernoulliLogit.([-1.4, 0.0, 1.4]));
-    other_ad_testcases=(
-        let
-            f(x) = logdensityof(WrenDists.BatchedBernoulliLogit(x), [1.0, 0.0, 1.0])
-            ADTestCase(f, [-1.4, 0.0, 1.4], (), ())
-        end,
+    other_ad_scenarios=gradient_scenarios(
+        x -> logdensityof(WrenDists.BatchedBernoulliLogit(x), [1.0, 0.0, 1.0]),
+        [-1.4, 0.0, 1.4],
     ),
 )
 
