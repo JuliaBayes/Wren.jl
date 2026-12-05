@@ -2,6 +2,7 @@ using Random: Random
 using MCMCProgress:
     MCMCProgress, TermBackend, ProgressLoggingBackend, PlainTextBackend, AbstractBackend
 using ProgressLogging: ProgressLogging
+using TerminalLoggers: TerminalLoggers
 using Term: Term
 
 const ProgressSpec = Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}}
