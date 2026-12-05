@@ -24,7 +24,7 @@ using WrenDists
     @testset "iid: Normal(consts...) -> iid(Normal)" begin
         # x[i] ~ Normal() with no indexed args => iid path
         @wren function iid_batch(x)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal()
             end
         end
@@ -38,7 +38,7 @@ using WrenDists
 
     @testset "batched: Normal(mu[i]) -> BatchedNormal" begin
         @wren function mu_only_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal(mu[i])
             end
         end
@@ -53,7 +53,7 @@ using WrenDists
 
     @testset "batched: Normal(mu[i], const_sigma) -> BatchedNormal" begin
         @wren function iso_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal(mu[i], 2.0)
             end
         end
@@ -68,7 +68,7 @@ using WrenDists
 
     @testset "batched: Normal(const_mu, sigma[i]) -> BatchedNormal" begin
         @wren function sigma_indexed_batch(x, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal(0.0, sigma[i])
             end
         end
@@ -86,7 +86,7 @@ using WrenDists
 
     @testset "batched: Normal(mu[i], sigma[i]) -> BatchedNormal" begin
         @wren function diag_batch(x, mu, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal(mu[i], sigma[i])
             end
         end
@@ -106,7 +106,7 @@ using WrenDists
     @testset "observe with batched Normal" begin
         @wren function obs_batch(x)
             a ~ WrenDists.Normal()
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe x[i] ~ WrenDists.Normal(a, 1.0)
             end
         end
@@ -121,7 +121,7 @@ using WrenDists
 
     @testset "sample + observe with batched Normal" begin
         @wren function sample_obs_batch(x, y)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.Normal()
                 @observe y[i] ~ WrenDists.Normal(x[i], 0.5)
             end

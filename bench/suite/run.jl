@@ -153,6 +153,7 @@ const MODELS = (
     "GLMMPoisson" => "GLMM_Poisson_data-GLMM_Poisson_model",
     "GPRegr" => "gp_pois_regr-gp_regr",
     "KidscoreInteraction" => "kidiq-kidscore_interaction",
+    "LDAThreeMen1" => "three_men1-ldaK2",
     "Mh" => "Mh_data-Mh_model",
     "Rate1" => "Rate_1_data-Rate_1_model",
     "Rats" => "rats_data-rats_model",

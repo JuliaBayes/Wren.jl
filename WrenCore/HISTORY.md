@@ -1,6 +1,22 @@
+# 0.2.7
+
+Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
+
+# 0.2.6
+
+Implement LDA PosteriorDB models. (#405)
+
+# 0.2.5
+
+Implement radon PosteriorDB models. (#193, #197)
+
+# 0.2.4
+
+Changed the way that model evaluation functions are cached in order to make Wren models usable in Pluto notebooks. (#366, #393)
+
 # 0.2.3
 
-Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do.
+Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do. (#365, #391)
 
 # 0.2.2
 

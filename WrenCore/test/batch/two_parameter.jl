@@ -9,7 +9,7 @@ import Enzyme
 @wren function paired_batch(D, y)
     a ~ WrenCore.iid(WrenDists.LogNormal(), 3)
     b ~ WrenCore.iid(WrenDists.Beta(2.0, 2.0), 3)
-    @batch for i in 1:3
+    @batch force=true for i in 1:3
         @observe y[i] ~ D(a[i], b[i])
         @observe y[i] ~ D(a[i], b[1])
         @observe y[i] ~ D(a[1], b[i])
@@ -28,7 +28,7 @@ end
 
 @wren function default_batch(D, y)
     a ~ WrenCore.iid(WrenDists.LogNormal(), 3)
-    @batch for i in 1:3
+    @batch force=true for i in 1:3
         @observe y[i] ~ D(a[i])
     end
 end
