@@ -714,11 +714,8 @@ function vectorise_batch_stmt(
 end
 
 function _maybe_view(v::AbstractArray, idxs...)
-    return if ndims(view(v, idxs...)) == 0
-        v[idxs...]
-    else
-        view(v, idxs...)
-    end
+    slice = view(v, idxs...)
+    return ndims(slice) == 0 ? v[idxs...] : slice
 end
 
 function emit_model_expr(
