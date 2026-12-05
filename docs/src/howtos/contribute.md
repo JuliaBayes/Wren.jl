@@ -54,6 +54,22 @@ You can do this the traditional way with `]test` from the Julia REPL in each pac
 When you are happy with your changes, you can push to your fork and open a pull request on GitHub.
 GitHub will run tests for all the packages in the repo.
 
+!!! note "Save GitHub runners by running targeted tests"
+
+    By default, if your PR makes no changes to WrenDists, then WrenDists CI will not run.
+    Likewise, if your PR makes no changes to WrenCore _or_ WrenDists, then WrenCore CI will not run.
+    Finally, if your PR makes no changes to WrenCore, WrenDists, or Wren, then Wren CI will not run.
+
+    You cannot override these defaults to _increase_ the number of jobs run.
+    However, you can apply further labels to _reduce_ the number of jobs run.
+    For example, if you made a change in a docstring to WrenDists, the rules above would run all the tests for WrenDists, WrenCore, and Wren.
+    The following labels can be applied to your PR to reduce the number of jobs run:
+
+      - `CI: docs only` will skip all the tests and run only the docs job.
+      - `CI: skip WrenDists` will skip the WrenDists tests.
+      - `CI: skip WrenCore` will skip the WrenCore tests.
+      - `CI: skip Wren` will skip the Wren tests.
+
 ## Formatting
 
 Wren uses JuliaFormatter across the entire repository.

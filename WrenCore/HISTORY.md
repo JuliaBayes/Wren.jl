@@ -1,0 +1,54 @@
+# 0.2.7
+
+Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
+
+# 0.2.6
+
+Implement LDA PosteriorDB models. (#405)
+
+# 0.2.5
+
+Implement radon PosteriorDB models. (#193, #197)
+
+# 0.2.4
+
+Changed the way that model evaluation functions are cached in order to make Wren models usable in Pluto notebooks. (#366, #393)
+
+# 0.2.3
+
+Fixed a bug where `@batch`ed `for` loops would evaluate to the last batched statement, rather than `nothing` as normal `for` loops do. (#365, #391)
+
+# 0.2.2
+
+Compat bump for DocStringExtensions@0.10.
+
+# 0.2.1
+
+Compat bump for DensityInterface@1.
+
+# 0.2.0
+
+## Breaking changes
+
+### Benchmarking interface
+
+`benchmark_model` and `@bmodel` by default now only benchmark `lp` and `lp_and_grad`.
+To also benchmark `parameters` and `logjoint`, pass the keyword argument `extras=true`. (#373)
+
+The `verbose` keyword argument, which used to print the benchmark result, has been removed.
+If you want to print it, you should now use `display(benchmark_model(...))` or `display(@bmodel ...)`.
+This mimics the behaviour of e.g. Chairmarks' `@be` macro. (#373)
+
+`@bmodel` now accepts the `seconds` and `extras` keyword arguments, which are passed on to `benchmark_model`, e.g. `@bmodel model adtype seconds=5` to use 5 seconds for benchmarking. (#373)
+
+# 0.1.1
+
+Convert conditioned values in models using `Reactant.to_rarray` (just like model arguments).
+This avoids unexpectedly slow code paths where Reactant would iterate over each element of a conditioned value one by one. (#371)
+
+Fixed a bug where `@addloglikelihood` nodes evaluated to a `WrenCore.AccumulatorTuple`, which caused internal details to leak through to the user.
+They now evaluate to `nothing`. (#372)
+
+# 0.1.0
+
+Initial release.

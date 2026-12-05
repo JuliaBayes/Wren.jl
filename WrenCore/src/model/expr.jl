@@ -9,7 +9,7 @@ function get_top_level_symbol(expr::Expr)
     elseif Meta.isexpr(expr, :.)
         get_top_level_symbol(expr.args[1])
     else
-        WrenCore._issue_error("get_top_level_symbol: unhandled expression $(expr)")
+        WrenCore.@_issue_error("get_top_level_symbol: unhandled expression $(expr)")
     end
 end
 
@@ -90,13 +90,15 @@ end
 Representation of
 
 ```julia
-@batch [name=NAME] [size=SIZE] for LOOP_IDX in LOOP_ITERS
+@batch [name=NAME] [size=SIZE] [force=FORCE] for LOOP_IDX in LOOP_ITERS
     BODY
 end
 ```
 
-`name` must be a single Symbol. If not specified, a gensym'd name is used.
-If `size` is not specified, it will be `nothing`.
+`name` must be a single Symbol. If not specified, a gensym'd name is used. If `size` is not
+specified, it will be `nothing` (i.e. inferred from `loop_iters`). `force` controls whether
+we want to enforce batching and disable the `independent(dists)` fallback. It defaults to
+`false`.
 """
 struct Batch{I,S,B} <: AbstractWrenExpr
     name::Symbol
@@ -104,6 +106,7 @@ struct Batch{I,S,B} <: AbstractWrenExpr
     loop_iters::I
     size::S
     body::B
+    force::Bool
 end
 
 """
@@ -330,12 +333,18 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
         plate_args = filter(a -> !(a isa LineNumberNode), expr.args[2:end])
         size_expr = nothing
         name_expr = nothing
+        force_expr = nothing
         for_expr = nothing
         for arg in plate_args
             if arg isa Expr && arg.head == :(=) && arg.args[1] == :size
                 size_expr = arg.args[2]
             elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :name
                 name_expr = _name_option(expr.args[1], arg)
+            elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :force
+                force_expr = arg.args[2]
+                if !(force_expr isa Bool)
+                    error("@batch: `force` must be a boolean literal")
+                end
             elseif arg isa Expr && arg.head == :for
                 for_expr = arg
             else
@@ -351,7 +360,8 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
         loop_iters = loop_spec.args[2]
         body = lower_to_wren(for_expr.args[2], mod, true)
         plate_name = name_expr === nothing ? gensym(:batch) : name_expr
-        return Batch(plate_name, loop_idx, loop_iters, size_expr, body)
+        force = force_expr === nothing ? false : force_expr
+        return Batch(plate_name, loop_idx, loop_iters, size_expr, body, force)
     end
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@addloglikelihood")
@@ -435,6 +445,9 @@ function _wren_expr_to_display_expr(stmt::Batch)
     push!(args, Expr(:(=), :name, QuoteNode(stmt.name)))
     if stmt.size !== nothing
         push!(args, Expr(:(=), :size, stmt.size))
+    end
+    if stmt.force
+        push!(args, Expr(:(=), :force, stmt.force))
     end
     push!(args, for_expr)
     return Expr(:macrocall, args...)

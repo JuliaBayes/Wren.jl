@@ -1,6 +1,6 @@
 name = "Wren"
 uuid = "bcabdda7-19af-429b-97ac-a6b557ca0f6c"
-version = "0.1.0"
+version = "0.2.3"
 authors = ["Penelope Yong <penelopeysm@gmail.com> and contributors"]
 
 [deps]
@@ -32,7 +32,7 @@ WrenPathfinderExt = ["Accessors", "Pathfinder"]
 [compat]
 ADTypes = "1.19"
 Accessors = "0.1"
-DensityInterface = "0.4"
+DensityInterface = "0.4, 1"
 DifferentiationInterface = "0.7"
 DynamicHMC = "3"
 EnzymeCore = "0.6 - 0.8"
@@ -47,6 +47,6 @@ StatsAPI = "1"
 Term = "2"
 TerminalLoggers = "0.1"
 VarNames = "0.1"
-WrenCore = "0.1"
+WrenCore = "0.1, 0.2"
 WrenDists = "0.1"
 julia = "1.10"

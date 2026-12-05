@@ -1,0 +1,23 @@
+# 0.1.5
+
+Allow users to specify the return type of `rand(::Poisson)` and `rand(::PoissonLog)` via a type parameter. (#360, #386)
+
+# 0.1.4
+
+Fix `BatchedTDist` sampling with multi-dimensional parameters, and `BatchedLogNormal` sampling under ReverseDiff and ForwardDiff. (#236)
+
+# 0.1.3
+
+Compat bump for DensityInterface@1.
+
+# 0.1.2
+
+Fix performance of IID normal distributions under Reactant. (#368, #369)
+
+# 0.1.1
+
+Fixed `BatchedBernoulliLogit` losing precision at large logits when compiled with Reactant, and made it return `-Inf` for outcomes other than 0 or 1, as `BernoulliLogit` does. (#205, #206)
+
+# 0.1.0
+
+Initial release.

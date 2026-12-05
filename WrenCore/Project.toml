@@ -1,6 +1,6 @@
 name = "WrenCore"
 uuid = "008b59e7-bbda-4991-901b-b08f5cfc584d"
-version = "0.1.0"
+version = "0.2.6"
 authors = ["Penelope Yong <penelopeysm@gmail.com> and contributors"]
 
 [deps]
@@ -49,10 +49,10 @@ WrenCoreWrenDistsExt = ["WrenDists"]
 ADTypes = "1"
 Accessors = "0.1"
 Chairmarks = "1"
-DensityInterface = "0.4"
+DensityInterface = "0.4, 1"
 DifferentiationInterface = "0.7"
 Distributions = "0.25"
-DocStringExtensions = "0.9"
+DocStringExtensions = "0.9, 0.10"
 Enzyme = "0.13"
 EnzymeCore = "0.6 - 0.8"
 FillArrays = "1"

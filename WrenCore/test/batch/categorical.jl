@@ -27,7 +27,7 @@ using LinearAlgebra: I
     @testset "batched: Categorical(p[:, i]) -> BatchedCategorical" begin
         @wren function p_batch(y)
             p ~ iid(WrenDists.Dirichlet(ones(5)), 3)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Categorical(p[:, i])
             end
         end
@@ -50,7 +50,7 @@ using LinearAlgebra: I
             for i in 1:3
                 p[i, :] ~ WrenDists.Dirichlet(ones(5))
             end
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Categorical(p[i, :])
             end
         end
@@ -73,7 +73,7 @@ using LinearAlgebra: I
             for i in 1:3
                 p[i] ~ WrenDists.Dirichlet(ones(5))
             end
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Categorical(p[i])
             end
         end
@@ -82,7 +82,7 @@ using LinearAlgebra: I
             for i in 1:3
                 p[i] ~ WrenDists.Dirichlet(ones(5))
             end
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe y[i] ~ WrenDists.Categorical(p[i])
             end
         end

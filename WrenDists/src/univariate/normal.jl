@@ -37,7 +37,13 @@ function _iid_logdensityof(dist::Normal, x::AbstractArray)
     μ = dist.μ
     _, _, σ = promote(zero(eltype(x)), μ, dist.σ)
     inv_σ = inv(float(σ))
-    z2 = _sum_or_zero(xi -> abs2((xi - μ) * inv_σ), x, zero(inv_σ))
+    z2 = if within_compile()
+        # See https://github.com/JuliaBayes/Wren.jl/pull/369
+        _sum_or_zero(abs2, x .- μ, zero(inv_σ)) * abs2(inv_σ)
+    else
+        # Outside of Reactant this is better as we avoid allocating `x .- μ`
+        _sum_or_zero(xi -> abs2((xi - μ) * inv_σ), x, zero(inv_σ))
+    end
     lognorm = logdensityof(dist, oftype(z2, μ))
     return length(x) * lognorm - z2 / 2
 end
