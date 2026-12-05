@@ -1,6 +1,6 @@
 name = "Wren"
 uuid = "bcabdda7-19af-429b-97ac-a6b557ca0f6c"
-version = "0.2.3"
+version = "0.2.2"
 authors = ["Penelope Yong <penelopeysm@gmail.com> and contributors"]
 
 [deps]
