@@ -117,7 +117,7 @@ function nuts(
     dynamichmc_kwargs...,
 )
     backends = progress_backends(progress)
-    show_progress = !isempty(backends)
+    print_progress_statements = !isempty(backends)
 
     haskey(dynamichmc_kwargs, :initialization) && throw(
         ArgumentError(
@@ -129,13 +129,13 @@ function nuts(
     init = init === nothing ? nothing : WrenCore.to_initialization(init)
     source = init === nothing ? WrenCore.FromPrior() : WrenCore._initial_source(init)
     # AD preparation
-    if show_progress
+    if print_progress_statements
         t = time()
-        print("Doing AD preparation... ")
+        print(stderr, "Doing AD preparation... ")
     end
     vm_single = WrenCore.VecModel(model, adtype; reduce_copies, latent_source=source)
-    if show_progress
-        println("done in $(round(time() - t, digits=2)) seconds.")
+    if print_progress_statements
+        println(stderr, "done in $(round(time() - t, digits=2)) seconds.")
         t = time()
     end
 
@@ -164,16 +164,16 @@ function nuts(
         fetch.(tasks)
     end
 
-    if show_progress
-        println("Sampling done in $(round(time() - t, digits=2)) seconds.")
+    if print_progress_statements
+        println(stderr, "Sampling done in $(round(time() - t, digits=2)) seconds.")
         t = time()
-        print("Constructing chain... ")
+        print(stderr, "Constructing chain... ")
     end
     model_results = stack(first.(outputs))
     stats = stack(last.(outputs))
     chn = WrenCore.to_flexichain(model_results, stats)
-    if show_progress
-        println("took $(round(time() - t, digits=2)) seconds")
+    if print_progress_statements
+        println(stderr, "took $(round(time() - t, digits=2)) seconds")
     end
     return chn
 end

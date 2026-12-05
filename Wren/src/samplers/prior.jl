@@ -42,7 +42,7 @@ function prior(
     copy!(Random.TaskLocalRNG(), rng)
     tq_spec = WrenCore.to_tq_spec(track)
     backends = progress_backends(progress)
-    show_progress = !isempty(backends)
+    print_progress_statements = !isempty(backends)
 
     t = time()
     label = "Sampling $(model.name) from the prior"
@@ -53,14 +53,14 @@ function prior(
         stack(fetch.(tasks))
     end
 
-    if show_progress
-        println("Sampling done in $(round(time() - t, digits=2)) seconds.")
+    if print_progress_statements
+        println(stderr, "Sampling done in $(round(time() - t, digits=2)) seconds.")
         t = time()
-        print("Constructing chain... ")
+        print(stderr, "Constructing chain... ")
     end
     chn = WrenCore.to_flexichain(results)
-    if show_progress
-        println("took $(round(time() - t, digits=2)) seconds")
+    if print_progress_statements
+        println(stderr, "took $(round(time() - t, digits=2)) seconds")
     end
     return chn
 end
