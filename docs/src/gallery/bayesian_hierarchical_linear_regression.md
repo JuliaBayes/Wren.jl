@@ -53,8 +53,8 @@ for a group of patients. Each patient has an image taken at Week = 0, and they u
 numerous follow-up visits over approximately 1-2 years, during which their Forced Vital
 Capacity (FVC) is measured. For the purpose of this tutorial, we will only consider the
 Patient ID, the weeks, and the FVC measurements, discarding all other information.
-Restricting our analysis to these specific columns allowed our team to achieve a
-competitive score, highlighting the effectiveness of Bayesian hierarchical linear
+Restricting the analysis to these specific columns allowed the original authors to achieve a
+competitive score in the competition, highlighting the effectiveness of Bayesian hierarchical linear
 regression models, especially when dealing with uncertainty, which is a crucial aspect
 of the problem.
 
@@ -119,10 +119,10 @@ $133$:
 )
 ```
 
-The competition asked us to predict every patient's FVC measurement for every possible
-week in $[-12, 133]$, along with a confidence for each prediction. In other words: we were
-given a matrix with a handful of entries filled in for each patient, and we had to fill in
-the rest together with a measure of how sure we were about each value.
+The competition asked participants to predict every patient's FVC measurement for every
+possible week in $[-12, 133]$, along with a confidence for each prediction. In other words:
+participants were given a matrix with a handful of entries filled in for each patient, and
+had to fill in the rest together with a measure of how certain they were about each value.
 
 The problem is well suited to Bayesian inference. Most of the public solutions on Kaggle
 used discriminative machine learning models, which give point predictions and no natural
