@@ -603,7 +603,7 @@ the population.
 
 ### Modified Laplace Log Likelihood and RMSE for model with Smoking Status Level
 
-Finally, we compute the metrics for the model with smoking status:
+We calculate the metrics for the updated model and compare to the original model.
 
 ```@example hbr
 draws_smoking =
@@ -614,12 +614,13 @@ draws_smoking =
 )
 ```
 
-Both metrics are essentially the same as for the first model: adding the smoking status
-level to the hierarchy did not noticeably improve the model's performance. Since every
-patient already has their own intercept and slope, which are informed by their own
-measurements, the extra group level has little left to explain. To improve the model
-further, we could try more informative priors, or add other levels to the hierarchy, such
-as sex.
+Both the Laplace Log Likelihood and RMSE show slightly worse performance for the smoking
+status model. We've learned that adding this hierarchy level as-is did not improve model
+performance, but we did find some interesting results from the smoking status level that
+might be worth investigating. In addition, we might try to adjust priors or try a different
+level (e.g. gender) to improve model performance. Since every patient already has their
+own intercept and slope, which are informed by their own measurements, the extra group
+level has little left to explain.
 
 ## References
 
