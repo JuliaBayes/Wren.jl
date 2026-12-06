@@ -142,6 +142,11 @@ model = model_track_viterbi_hmm(obs_seq, 2) | (; obs_seq=obs_seq)
 ```
 
 This model tracks both the result of the Viterbi algorithm and the HMM object itself; tracking the latter could be very useful for all sorts of post-processing.
+When we pass `track=false`, we can see that neither `hmm` nor `viterbi_seq` are included in the result:
+
+```@example tracked-quantities
+simulate(model; track=false)
+```
 
 Let's once again benchmark this model with and without tracked quantities:
 
@@ -149,17 +154,22 @@ Let's once again benchmark this model with and without tracked quantities:
 @b simulate(model)
 ```
 
-And without:
-
 ```@example tracked-quantities
 @b simulate(model; track=false)
 ```
 
+We can still see here that skipping the tracked quantities saves us time (because `viterbi_seq` is not evaluated).
+However, the model still runs successfully, which demonstrates that even though `hmm` is not _saved_, it is still being _calculated_.
 Thanks to dataflow analysis, even though we turned off tracking, the model doesn't just skip the line entirely because it can tell that `hmm` is still needed later on.
-So in a case like this, `track=false` simply means that `hmm` won't be collected and thus not included in our chain.
+So in a case like this, `track=false` simply means that `hmm` won't be collected.
 
-Wren can figure out that it's not allowed to skip the `hmm` tracked quantity!
-Likewise, it also cannot avoid constructing `hmm` on each log-density evaluation of NUTS because it's part of our likelihood.
+Finally, to return to the question of how NUTS avoids calculating tracked quantities: it essentially amounts to using `track=false` for log-density and gradient evaluations.
+However, at the end of each MCMC iteration, Wren does reevaluate the model once with `track=true` to collect the tracked quantities for that iteration.
+That's why tracked quantities end up in the chain without slowing down the actual inference.
+
+If you want to disable the tracking of quantities for _all_ model evaluations, you can pass `track=false` to `nuts` (and `prior`) as well.
+
+## Tracking only some quantities
 
 When working with several tracked quantities, we may find ourselves in a situation where we want to skip only _some_ of them.
 To include only a selection of tracked quantities, you can pass their names as a tuple of symbols (or a single symbol) to track:
@@ -177,8 +187,9 @@ Using `return_value` entails that
 
   - we cannot control which variables to skip for a given function call.
   - the respective quantities are calculated during each gradient evaluation when running NUTS.
-  - we have to work with `Extra(:return_value)`, where several returned values may be stored as a NamedTuple at best, making these results much more tedious to process further.
-    In summary, `return` statements should generally be seen purely as a way to induce control flow in the model (e.g. by returning early if a condition is not met), instead of a way to extract information from a model.
+  - if we want to track several different values, we have to bundle all of them into `Extra(:return_value)`, making these results more tedious to process further.
+
+In summary, `return` statements should generally be seen purely as a way to induce control flow in the model (e.g. by returning early if a condition is not met), instead of a way to extract information from a model.
 
 !!! note "Submodel return values"
 
@@ -187,7 +198,8 @@ Using `return_value` entails that
 
 ## Performance considerations
 
-The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this comes with type-stability issues because they have to be converted to a `TrackedQuantitySpec` under the hood.
-A more performant way to get the same results would be to use `NoQuantities()`, `SomeQuantities(:viterbi_seq)`, and `AllQuantities()` in place of `false`, `:viterbi_seq`, and `true`, respectively.
+The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this in fact leads to type instability because they have to be converted to a `TrackedQuantitySpec` under the hood.
+This is not a problem for functions like `nuts` because the type instability is only incurred once before sampling even begins, and thus the cost is negligible.
 
+The type-stable way to get the same results would be to use `NoQuantities()`, `SomeQuantities{:viterbi_seq}()`, and `AllQuantities()` in place of `false`, `:viterbi_seq`, and `true`, respectively.
 While the associated dynamic dispatch will not impact single evaluations as in the examples above, you may want to use the type-stable version if you run, for example, `simulate` in a performance-sensitive loop.
