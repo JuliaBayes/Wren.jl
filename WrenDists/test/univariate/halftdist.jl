@@ -14,8 +14,6 @@ using WrenDists: test_halft_quantile_reactant
 const RUN_REACTANT = !Sys.iswindows()
 
 if RUN_REACTANT
-    using Pkg
-    Pkg.add("Reactant")
     using Reactant
 end
 
