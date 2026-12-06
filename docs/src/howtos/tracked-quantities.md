@@ -226,6 +226,7 @@ In summary, `return` statements should generally be seen purely as a way to indu
 ## Performance considerations
 
 The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this in fact leads to type instability because they have to be converted to a `TrackedQuantitySpec` under the hood.
+The type-stable way to get the same results would be to directly use [`NoQuantities()`](@ref WrenCore.NoQuantities), [`SomeQuantities{:viterbi_seq}()`](@ref WrenCore.SomeQuantities), and [`AllQuantities()`](@ref WrenCore.AllQuantities) in place of `false`, `:viterbi_seq`, and `true`, respectively.
 
 ```@example tracked-quantities
 using Test: @inferred
@@ -241,7 +242,7 @@ end
 
 # All of these are type stable.
 y1 = simulate_is_type_stable(NoQuantities())
-y2 = simulate_is_type_stable(SomeQuantities{:viterbi_seq}())
+y2 = simulate_is_type_stable(SomeQuantities{(:viterbi_seq,)}())
 y3 = simulate_is_type_stable(AllQuantities())
 (y1, y2, y3)
 ```
@@ -254,7 +255,7 @@ n3 = simulate_is_type_stable(true)
 (n1, n2, n3)
 ```
 
-This is not a problem for functions like `nuts` because the type instability is only incurred once before sampling even begins, and thus the cost is negligible.
+While the associated dynamic dispatch will only have a small impact on single evaluations as in the examples above, you may want to use the type-stable version if you run, for example, `simulate` in a performance-sensitive loop.
 
-The type-stable way to get the same results would be to use [`NoQuantities()`](@ref WrenCore.NoQuantities), [`SomeQuantities{:viterbi_seq}()`](@ref WrenCore.SomeQuantities), and [`AllQuantities()`](@ref WrenCore.AllQuantities) in place of `false`, `:viterbi_seq`, and `true`, respectively.
-While the associated dynamic dispatch will not impact single evaluations as in the examples above, you may want to use the type-stable version if you run, for example, `simulate` in a performance-sensitive loop.
+Note that this is not a problem for functions like `nuts` because the type instability is only incurred once before sampling even begins.
+The cost is therefore negligible, and using the shorter forms makes for code that is easier to read and write.
