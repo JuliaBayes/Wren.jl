@@ -121,13 +121,22 @@ $133$:
 
 The competition asked participants to predict every patient's FVC measurement for every
 possible week in $[-12, 133]$, along with a confidence for each prediction. In other words:
-participants were given a matrix with a handful of entries filled in for each patient, and
-had to fill in the rest together with a measure of how certain they were about each value.
+participants were asked to fill a matrix like the one below, and provide a confidence score
+for each prediction:
 
-The problem is well suited to Bayesian inference. Most of the public solutions on Kaggle
-used discriminative machine learning models, which give point predictions and no natural
-measure of uncertainty. A Bayesian model, on the other hand, gives us a full posterior
-distribution for each prediction, from which a confidence follows directly.
+![Matrix of FVC measurements per patient and week](../assets/hierarchical_linear_regression_matrix.png)
+
+_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+
+The task was perfect to apply Bayesian inference. However, the vast majority of solutions
+shared by the Kaggle community used discriminative machine learning models, disregarding
+the fact that most discriminative methods are very poor at providing realistic uncertainty
+estimates. Because they are typically trained in a manner that optimizes the parameters to
+minimize some loss criterion (e.g. the predictive error), they do not, in general, encode
+any uncertainty in either their parameters or the subsequent predictions. Though many
+methods can produce uncertainty estimates either as a by-product or from a post-processing
+step, these are typically heuristic based, rather than stemming naturally from a
+statistically principled estimate of the target uncertainty distribution [2].
 
 ## Modelling: Bayesian Hierarchical Linear Regression with Partial Pooling
 
@@ -138,7 +147,7 @@ gets their own intercept and slope that are completely independent of the other
 patients'. With only a handful of measurements per patient, that model is free to overfit,
 and it has no way of saying anything about a patient that has few or no measurements.
 
-The middle ground is _partial pooling_ [2]. Every patient $i$ still gets their own
+The middle ground is _partial pooling_. Every patient $i$ still gets their own
 intercept $\alpha_i$ and slope $\beta_i$, but these are drawn from a shared population
 distribution, whose parameters are learned from the data as well. Patients thus borrow
 strength from each other: an individual line is pulled towards the population average, and
