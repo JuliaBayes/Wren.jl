@@ -127,17 +127,8 @@ jobs:
         with:
           version: ${{ matrix.runner.version }}
 
-      # Print the runner's CPU. This is useful for checking whether cached package
-      # images were built on a different CPU (see JULIA_CPU_TARGET below).
-      - name: Print CPU
-        shell: bash
-        run: |
-          julia --startup-file=no -e 'println("CPU name: ", Sys.CPU_NAME); println("CPU model: ", Sys.cpu_info()[1].model)'
-
-      # GitHub's x86-64 runners are a mix of Intel and AMD CPUs, so build package images
-      # that work on all of them (this is the target used for the official Julia
-      # binaries). It is set in a step because job-level `env` cannot see
-      # `runner.arch`, and the macOS runners are ARM, where this target is wrong.
+      # Make caches reusable across runners with different CPUs. See
+      # https://github.com/JuliaBayes/Wren.jl/pull/421
       - name: Set JULIA_CPU_TARGET
         if: runner.arch == 'X64'
         shell: bash
@@ -146,12 +137,7 @@ jobs:
 
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
         with:
-          # All of our caches (including those saved by PRs) share a 10 GB limit, and
-          # GitHub deletes the least recently used ones beyond that, which are often
-          # main's. Artifacts are about 2 GB of each depot (mostly Reactant's binary)
-          # and are quick to download again, so don't cache them, to fit more caches
-          # in. Because the set of cached folders changes, caches saved before this
-          # change are not restored.
+          # Reduce cache size to reduce premature evictions.
           cache-artifacts: false
 
       - uses: julia-actions/julia-runtest@e89ac6c957d7c4d7e0cb3162f12d8290a008f9d1 # 1.13.0
