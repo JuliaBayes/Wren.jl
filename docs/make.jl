@@ -5,6 +5,7 @@ using Wren
 using WrenCore
 using WrenDists
 using Documenter
+using DocumenterCitations
 using DocumenterCodeBlocks
 using DocumenterInterLinks
 using DocumenterMermaid
@@ -22,6 +23,8 @@ links = InterLinks(
 )
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
+
+bib = CitationBibliography(joinpath(@__DIR__, "src", "references.bib"); style=:alpha)
 
 makedocs(;
     sitename="Wren.jl",
@@ -54,6 +57,7 @@ makedocs(;
             "tutorials/mcmc.md",
             "tutorials/workflow.md",
         ],
+        "Gallery" => ["gallery/bayesian_hierarchical_linear_regression.md"],
         "How-tos" => [
             "howtos/vecmodel.md",
             "howtos/benchmarking.md",
@@ -72,11 +76,12 @@ makedocs(;
         ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
+        "Literature" => "references.md",
     ],
     checkdocs=:exports,
     warnonly=false,
     doctest=false,
-    plugins=[CodeBlocks(), links],
+    plugins=[bib, CodeBlocks(), links],
 )
 
 Documenter.deploydocs(;
