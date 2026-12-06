@@ -1,3 +1,7 @@
+# 0.2.8
+
+Add a type-stable constructor `SomeQuantities{syms}()` (previously only `SomeQuantities(syms)` was available, but this was type-unstable). (#381)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
