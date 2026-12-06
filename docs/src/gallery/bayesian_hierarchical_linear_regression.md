@@ -460,9 +460,12 @@ draws = posterior_predictive(make_model(dataset.PatientCode, weeks), chain)
 )
 ```
 
-These numbers compare favourably with most of the public solutions to the competition,
-with a very simple model and only a few lines of code. (Of course, we are evaluating on the data we trained
-on here, whereas the competition evaluated on held-out measurements.)
+What do these numbers mean? It means if you adopted this approach, you would **outperform
+most of the public solutions** in the competition. Curiously, the vast majority of public
+solutions adopt a standard deterministic Neural Network, modelling uncertainty through a
+quantile loss. **Most of the people still adopt a frequentist approach**. (Of course, we
+are evaluating on the data we trained on here, whereas the competition evaluated on
+held-out measurements.)
 
 ## Add layer to model hierarchy: Smoking Status
 
