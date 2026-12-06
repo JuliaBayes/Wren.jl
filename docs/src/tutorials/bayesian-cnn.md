@@ -64,8 +64,7 @@ We use the training means and standard deviations to standardise both sets of im
 
 ## Define the model
 
-The network has two convolutional layers, global mean pooling, and a dense layer that outputs ten logits per image.
-Global mean pooling has no weights, so it escapes the priors.
+The network has two convolutional layers, global mean pooling, and a dense layer that outputs ten logits per image (cutting edge, I know).
 Lux takes the parameters and layer state as separate arguments.
 We keep the state from `Lux.setup` and supply the parameters from our Wren model.
 
