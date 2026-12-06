@@ -101,7 +101,8 @@ init = [0.6, 0.4]
 trans = [0.7 0.3; 0.2 0.8]
 dists = [Normal(-1.0), Normal(1.0)]
 hmm = HMM(init, trans, dists)
-state_seq, obs_seq = rand(hmm, 20)
+obs_length = 500
+state_seq, obs_seq = rand(hmm, obs_length)
 
 model = model_track_viterbi(obs_seq, 2) | (; obs_seq=obs_seq)
 nothing # hide
@@ -186,7 +187,6 @@ Let's once again benchmark this model with and without tracked quantities:
 We can still see here that skipping the tracked quantities saves us time (because `viterbi_seq` is not evaluated).
 However, the model still runs successfully, which demonstrates that even though `hmm` is not _saved_, it is still being _calculated_.
 Thanks to dataflow analysis, even though we turned off tracking, the model doesn't just skip the line entirely because it can tell that `hmm` is still needed later on.
-So in a case like this, `track=false` simply means that `hmm` won't be collected.
 
 Finally, to return to the question of how NUTS avoids calculating tracked quantities: it essentially amounts to using `track=false` for log-density and gradient evaluations.
 However, at the end of each MCMC iteration, Wren does reevaluate the model once with `track=true` to collect the tracked quantities for that iteration.
@@ -232,17 +232,25 @@ using Test: @inferred
 function simulate_is_type_stable(track)
     return try
         @inferred simulate(model; track=track)
-        true
+        true # Yes, it's type stable
     catch e
-        false
+        false # No, it isn't
     end
 end
 
-simulate_is_type_stable(NoQuantities())
+# All of these are type stable.
+y1 = simulate_is_type_stable(NoQuantities())
+y2 = simulate_is_type_stable(SomeQuantities{:viterbi_seq}())
+y3 = simulate_is_type_stable(AllQuantities())
+(y1, y2, y3)
 ```
 
 ```@example tracked-quantities
-simulate_is_type_stable(false)
+# None of these are.
+n1 = simulate_is_type_stable(false)
+n2 = simulate_is_type_stable(:viterbi_seq)
+n3 = simulate_is_type_stable(true)
+(n1, n2, n3)
 ```
 
 This is not a problem for functions like `nuts` because the type instability is only incurred once before sampling even begins, and thus the cost is negligible.
