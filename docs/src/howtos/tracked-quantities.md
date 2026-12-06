@@ -17,14 +17,14 @@ using Wren, Wren.Dists
 end
 ```
 
-The quantity marked with `@track` will now be part of the `ModelResult` returned by `simulate`, and `tracked_quantities`:
+The quantity marked with `@track` will now be part of the `ModelResult` returned by [`simulate`](@ref) (and also [`tracked_quantities`](@ref)):
 
 ```@example tracked-quantities
 model = linear_regression(rand(3), rand(3))
 simulate(model)
 ```
 
-The same is the case for the `FlexiChain` returned by `nuts` and `prior`:
+The same is true for the `FlexiChain` returned by MCMC samplers, like [`nuts`](@ref):
 
 ```@example tracked-quantities
 y = rand(3)
@@ -35,7 +35,30 @@ So far so good, but what's so special about this?
 What's wrong with having `return mu` in the model and then using [`return_value`](@ref)?
 
 The additional capabilities that `@track` offers over `return_value` are best illustrated when the tracked quantity is expensive to calculate.
-Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
+Let's use a hidden Markov model (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
+The HMMs we use here are from the [HiddenMarkovModels.jl](https://github.com/JuliaStats/HiddenMarkovModels.jl) package.
+
+!!! details "Hidden Markov models: the basics"
+
+    A [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) is a model that has a sequence of hidden states which we can't observe (the `z`'s), plus a sequence of observations which are generated from the hidden states (the `y`'s).
+    The first hidden state `z1`is drawn from `init`, each next one from `trans`, and each observation from `dists`.
+
+    ```mermaid
+    flowchart LR
+        init(["init"]) --> z1
+        z1((z₁)) -- trans --> z2((z₂)) -- trans --> z3((z₃)) -- trans --> zd((…)) -- trans --> zT((z_T))
+        z1 -- dists --> y1[y₁]
+        z2 -- dists --> y2[y₂]
+        z3 -- dists --> y3[y₃]
+        zT -- dists --> yT[y_T]
+    ```
+
+    Calling `rand` on our wrapper here performs a forward simulation of the model, returning the observations (you can see this from the fact that the wrapper retains only the `obs_seq` field).
+    `logdensityof` computes the log-density of the observations given the HMM's parameters, summing over all possible hidden state sequences.
+
+    When we later perform inference on our model, we condition on the observed states, and so we aren't calling `rand` on the HMM anymore.
+    The [Viterbi algorithm](https://en.wikipedia.org/wiki/Viterbi_algorithm) is used to find, given a sequence of observed states, the most likely sequence of hidden states that could have generated them.
+    This allows us to recover information about the hidden states even though we don't have direct access to them.
 
 Before we can define our model, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
 The problem is that `rand(::HiddenMarkovModel)` itself doesn't work out of the box!
@@ -107,6 +130,8 @@ This is useful as at some stages of our modelling workflow, we may want to avoid
 Let's see how much this saved us by comparing to the default of `track=true`:
 
 ```@example tracked-quantities
+using Chairmarks
+
 @b simulate(model)
 ```
 
@@ -166,7 +191,6 @@ So in a case like this, `track=false` simply means that `hmm` won't be collected
 Finally, to return to the question of how NUTS avoids calculating tracked quantities: it essentially amounts to using `track=false` for log-density and gradient evaluations.
 However, at the end of each MCMC iteration, Wren does reevaluate the model once with `track=true` to collect the tracked quantities for that iteration.
 That's why tracked quantities end up in the chain without slowing down the actual inference.
-
 If you want to disable the tracking of quantities for _all_ model evaluations, you can pass `track=false` to `nuts` (and `prior`) as well.
 
 ## Tracking only some quantities
@@ -177,6 +201,8 @@ To include only a selection of tracked quantities, you can pass their names as a
 ```@example tracked-quantities
 @b simulate(model; track=:hmm)
 ```
+
+This also works for the MCMC samplers.
 
 ## And what about `return_value`?
 
@@ -199,7 +225,27 @@ In summary, `return` statements should generally be seen purely as a way to indu
 ## Performance considerations
 
 The examples above showed how to use `Bool`s and `Symbol`s to specify which tracked quantities to return, but this in fact leads to type instability because they have to be converted to a `TrackedQuantitySpec` under the hood.
+
+```@example tracked-quantities
+using Test: @inferred
+
+function simulate_is_type_stable(track)
+    return try
+        @inferred simulate(model; track=track)
+        true
+    catch e
+        false
+    end
+end
+
+simulate_is_type_stable(NoQuantities())
+```
+
+```@example tracked-quantities
+simulate_is_type_stable(false)
+```
+
 This is not a problem for functions like `nuts` because the type instability is only incurred once before sampling even begins, and thus the cost is negligible.
 
-The type-stable way to get the same results would be to use `NoQuantities()`, `SomeQuantities{:viterbi_seq}()`, and `AllQuantities()` in place of `false`, `:viterbi_seq`, and `true`, respectively.
+The type-stable way to get the same results would be to use [`NoQuantities()`](@ref WrenCore.NoQuantities), [`SomeQuantities{:viterbi_seq}()`](@ref WrenCore.SomeQuantities), and [`AllQuantities()`](@ref WrenCore.AllQuantities) in place of `false`, `:viterbi_seq`, and `true`, respectively.
 While the associated dynamic dispatch will not impact single evaluations as in the examples above, you may want to use the type-stable version if you run, for example, `simulate` in a performance-sensitive loop.
