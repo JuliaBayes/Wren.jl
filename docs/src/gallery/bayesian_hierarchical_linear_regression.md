@@ -159,6 +159,10 @@ where $t_{ij}$ is the week of the $j$-th measurement of patient $i$, the second 
 $\mathcal{N}$ is the standard deviation, and $\mathcal{N}^+$ is the half-normal
 distribution.
 
+![Plate diagram of the partially pooled model](../assets/hierarchical_linear_regression_plate.png)
+
+_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+
 !!! note "Differences from the RxInfer.jl example"
 
     RxInfer.jl performs variational message passing, and therefore puts conjugate `Gamma`
