@@ -32,14 +32,15 @@ nuts(model | (; y), 1000, 4)
 ```
 
 So far so good, but what's so special about this?
-What's wrong with having `return mu` in the model and then using `return_value`?
+What's wrong with having `return mu` in the model and then using [`return_value`](@ref)?
 
 The additional capabilities that `@track` offers over `return_value` are best illustrated when the tracked quantity is expensive to calculate.
 Let's use a [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
 
-But first, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
-The problem is that `rand` itself doesn't work out of the box!
-The method defined in HiddenMarkovModels.jl needs `rand(hmm, seq_length)`, but we can easily get around that with a wrapper struct (for a more detailed explanation, see the docs on [custom distributions](@ref custom-distributions)):
+Before we can define our model, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
+The problem is that `rand(::HiddenMarkovModel)` itself doesn't work out of the box!
+The method defined in HiddenMarkovModels.jl needs a second argument, i.e. `rand(hmm, seq_length)`.
+However, we can get around that with a wrapper struct (for a more detailed explanation, see the docs on [custom distributions](@ref custom-distributions)):
 
 ```@example tracked-quantities
 using HiddenMarkovModels
@@ -93,26 +94,36 @@ However, this differs from the previous example in one important regard.
 When running NUTS, Wren makes sure that a tracked quantity not needed during the log-density and gradient evaluation—such as `viterbi_seq` in our example—is only calculated once per MCMC iteration, instead of during each gradient evaluation.
 For expensive calculations such as the Viterbi algorithm, this can save _a lot_ of time!
 
-However, at some stages of our modelling workflow, we may even want to avoid the tracked quantity being computed on each iteration: after all, skipping it still leaves the core machinery of our model fully intact.
+## How does this work?
 
-You can do so by passing `track=false`.
-We demonstrate this with `simulate` here, but the samplers `nuts` and `prior` also accept this argument:
+Whenever a Wren model is evaluated, you can choose which quantities marked with `@track` you actually want to collect.
+By default, `simulate` will collect all tracked quantities, but you can disable this with `track=false`:
 
 ```@example tracked-quantities
-using Chairmarks
-@b simulate(model; track=false)
+simulate(model; track=false)
 ```
 
-Let's see how much this saved us by comparing to the default, which is `track=true`:
+This is useful as at some stages of our modelling workflow, we may want to avoid the tracked quantity being computed on each model evaluation.
+Let's see how much this saved us by comparing to the default of `track=true`:
 
 ```@example tracked-quantities
 @b simulate(model)
 ```
 
+```@example tracked-quantities
+@b simulate(model; track=false)
+```
+
 Cool! That's a noticeable speed-up.
 
+This happens because Wren can skip the calculation entirely whenever the tracked quantity is not needed for the rest of the model.
+In the HMM example, `viterbi_seq` is not used anywhere else in the model (if we were to treat the model as a graph, it would be a 'leaf' of the graph), and thus skipping it leaves the rest of the model completely intact.
+
 But what happens when skipping a tracked quantity would _not_ leave the model intact?
-Skipping `mu` in the very first `linear_regression` example model represents such a case, but we can also imagine this in the context of our HMM:
+Our very first `linear_regression` example model has such a case: the quantity `mu` is needed for the likelihood calculation.
+In such a case, passing `track=false` will stop Wren from saving the tracked quantity, but it will still be calculated on each model evaluation.
+
+For a more complicated example, we can add the HMM object itself as a tracked quantity to our HMM model:
 
 ```@example tracked-quantities
 @wren function model_track_viterbi_hmm(obs_seq, K)
@@ -130,7 +141,7 @@ end
 model = model_track_viterbi_hmm(obs_seq, 2) | (; obs_seq=obs_seq)
 ```
 
-This model tracks both the result of the Viterbi algorithm and the HMM object itself; tracking it could be very useful for all sorts of post-processing.
+This model tracks both the result of the Viterbi algorithm and the HMM object itself; tracking the latter could be very useful for all sorts of post-processing.
 
 Let's once again benchmark this model with and without tracked quantities:
 
