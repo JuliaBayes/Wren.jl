@@ -15,7 +15,7 @@ large amount of data, but there is still a relatively **small amount of data for
 patient**. To customize predictions for each person it becomes necessary to **build a model
 for each person** — with its inherent **uncertainties** — and to couple these models
 together in a **hierarchy** so that information can be borrowed from other **similar
-people** [1].
+people** [Ghahramani:2015](@cite).
 
 The purpose of this tutorial is to demonstrate how to **implement a Bayesian Hierarchical
 Linear Regression model using [Wren.jl](https://github.com/JuliaBayes/Wren.jl)**. To
@@ -125,7 +125,7 @@ for each prediction:
 
 ![Matrix of FVC measurements per patient and week](../assets/hierarchical_linear_regression_matrix.png)
 
-_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+*Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html).*
 
 The task was perfect to apply Bayesian inference. However, the vast majority of solutions
 shared by the Kaggle community used discriminative machine learning models, disregarding
@@ -135,7 +135,7 @@ minimize some loss criterion (e.g. the predictive error), they do not, in genera
 any uncertainty in either their parameters or the subsequent predictions. Though many
 methods can produce uncertainty estimates either as a by-product or from a post-processing
 step, these are typically heuristic based, rather than stemming naturally from a
-statistically principled estimate of the target uncertainty distribution [2].
+statistically principled estimate of the target uncertainty distribution [Rainforth:2017](@cite).
 
 ## Modelling: Bayesian Hierarchical Linear Regression with Partial Pooling
 
@@ -153,7 +153,7 @@ this model graphically:
 
 ![Plate diagram of the partially pooled model](../assets/hierarchical_linear_regression_plate.png)
 
-_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+*Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html).*
 
 With only a handful of measurements per patient, the unpooled model is free to overfit, and
 it has no way of saying anything about a patient that has few or no measurements. With
@@ -645,8 +645,9 @@ level (e.g. gender) to improve model performance. Since every patient already ha
 own intercept and slope, which are informed by their own measurements, the extra group
 level has little left to explain.
 
-## References
+## Literature
 
-[1] Ghahramani, Z. Probabilistic machine learning and artificial intelligence. Nature 521, 452–459 (2015). https://doi.org/10.1038/nature14541
-
-[2] Rainforth, Thomas William Gamlen. Automating Inference, Learning, and Design Using Probabilistic Programming. University of Oxford, 2017.
+```@bibliography
+Pages = ["bayesian_hierarchical_linear_regression.md"]
+Canonical=false
+```
