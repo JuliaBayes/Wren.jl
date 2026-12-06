@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenario
+import DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -36,7 +36,7 @@ test_dist(
     WrenDists.Categorical([0.2, 0.3, 0.5]),
     Distributions.Categorical([0.2, 0.3, 0.5]);
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-    other_ad_testcases=(let f(x) = logdensityof(WrenDists.Categorical(x), 2)
-        ADTestCase(f, [0.2, 0.3, 0.5], (), ())
-    end,),
+    other_ad_scenarios=[
+        gradient_scenario(x -> logdensityof(WrenDists.Categorical(x), 2), [0.2, 0.3, 0.5]),
+    ],
 )
