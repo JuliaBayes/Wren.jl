@@ -9,33 +9,32 @@
     of the same name. The original author of the NumPyro tutorial was Carlos Souza, with
     updates from Chris Stoafer. The code in this tutorial has been rewritten to use Wren.
 
-Probabilistic Machine Learning models can not only make predictions about future data
-but also model uncertainty. In areas such as personalized medicine, there might be a
-large amount of data, but there is still a relatively small amount available for each
-patient. To customize predictions for each person, it becomes necessary to build a model
-for each individual — considering its inherent uncertainties — and then couple these
-models together in a hierarchy so that information can be borrowed from other similar
-individuals [1].
+Probabilistic Machine Learning models can not only make predictions about future data, but
+also **model uncertainty**. In areas such as **personalized medicine**, there might be a
+large amount of data, but there is still a relatively **small amount of data for each
+patient**. To customize predictions for each person it becomes necessary to **build a model
+for each person** — with its inherent **uncertainties** — and to couple these models
+together in a **hierarchy** so that information can be borrowed from other **similar
+people** [1].
 
-The purpose of this tutorial is to demonstrate how to implement a Bayesian Hierarchical
-Linear Regression model using [Wren.jl](https://github.com/JuliaBayes/Wren.jl). To
-provide motivation for the tutorial, we will use the [OSIC Pulmonary Fibrosis Progression](https://www.kaggle.com/c/osic-pulmonary-fibrosis-progression)
-competition, hosted on Kaggle.
+The purpose of this tutorial is to demonstrate how to **implement a Bayesian Hierarchical
+Linear Regression model using [Wren.jl](https://github.com/JuliaBayes/Wren.jl)**. To
+motivate the tutorial, we will use the [OSIC Pulmonary Fibrosis Progression](https://www.kaggle.com/c/osic-pulmonary-fibrosis-progression)
+competition, hosted at Kaggle.
 
 ## Understanding the Task
 
-Pulmonary fibrosis is a disorder characterized by scarring of the lungs, and its cause
-and cure are currently unknown. In this competition, the objective was to predict the
-severity of decline in lung function for patients. Lung function is assessed based on
-the output from a spirometer, which measures the forced vital capacity (FVC),
-representing the volume of air exhaled.
+Pulmonary fibrosis is a disorder with no known cause and no known cure, created by scarring
+of the lungs. In this competition, participants were asked to predict a patient’s severity
+of decline in lung function. Lung function is assessed based on output from a spirometer,
+which measures the forced vital capacity (FVC), i.e. the volume of air exhaled.
 
-In medical applications, it is valuable to evaluate a model's confidence in its
-decisions. As a result, the metric used to rank the teams was designed to reflect both
-the accuracy and certainty of each prediction. This metric is a modified version of the
-Laplace Log Likelihood (further details will be provided later).
+In medical applications, it is useful to **evaluate a model's confidence in its
+decisions**. Accordingly, the metric used to rank the teams was designed to reflect **both
+the accuracy and certainty of each prediction**. It's a modified version of the Laplace Log
+Likelihood (more details on that later).
 
-Now, let's explore the data and dig deeper into the problem involved.
+Let's explore the data and see what that's all about:
 
 ```@example hbr
 using CSV, DataFrames
@@ -48,15 +47,14 @@ describe(dataset)
 first(dataset, 5)
 ```
 
-The dataset provided us with a baseline chest CT scan and relevant clinical information
-for a group of patients. Each patient has an image taken at Week = 0, and they undergo
-numerous follow-up visits over approximately 1-2 years, during which their Forced Vital
-Capacity (FVC) is measured. For the purpose of this tutorial, we will only consider the
-Patient ID, the weeks, and the FVC measurements, discarding all other information.
-Restricting the analysis to these specific columns allowed the original authors to achieve a
-competitive score in the competition, highlighting the effectiveness of Bayesian hierarchical linear
-regression models, especially when dealing with uncertainty, which is a crucial aspect
-of the problem.
+In the dataset, participants were provided with a baseline chest CT scan and associated
+clinical information for a set of patients. A patient has an image acquired at time Week =
+0 and has numerous follow up visits over the course of approximately 1-2 years, at which
+time their FVC is measured. For this tutorial, we will use only the Patient ID, the weeks
+and the FVC measurements, discarding all the rest. Using only these columns enabled the
+original authors to achieve a competitive score, which shows the power of Bayesian
+hierarchical linear regression models especially when gauging uncertainty is an important
+part of the problem.
 
 Since this is real medical data, the relative timing of FVC measurements varies widely, as shown in the 3 sample patients below:
 
@@ -108,8 +106,9 @@ end
 fig
 ```
 
-On average, each patient had about nine visits, spread over weeks ranging from $-5$ to
-$133$:
+On average, each of the 176 provided patients made 9 visits, when FVC was measured. The
+visits happened in specific weeks in the $[-5, 133]$ interval. The decline in lung capacity
+is very clear. We see, though, they are very different from patient to patient.
 
 ```@example hbr
 (
@@ -119,8 +118,8 @@ $133$:
 )
 ```
 
-The competition asked participants to predict every patient's FVC measurement for every
-possible week in $[-12, 133]$, along with a confidence for each prediction. In other words:
+Participants were asked to predict every patient's FVC measurement for every possible week
+in the $[-12, 133]$ interval, and the confidence for each prediction. In other words:
 participants were asked to fill a matrix like the one below, and provide a confidence score
 for each prediction:
 
@@ -140,20 +139,29 @@ statistically principled estimate of the target uncertainty distribution [2].
 
 ## Modelling: Bayesian Hierarchical Linear Regression with Partial Pooling
 
-The simplest possible model is a linear regression with a single intercept and slope for
-all patients (a _pooled_ model). It ignores the fact that patients differ from each other,
-and is too restrictive. The opposite extreme is an _unpooled_ model, where every patient
-gets their own intercept and slope that are completely independent of the other
-patients'. With only a handful of measurements per patient, that model is free to overfit,
-and it has no way of saying anything about a patient that has few or no measurements.
+The simplest possible linear regression, not hierarchical, would assume all FVC decline
+curves have the same $\alpha$ and $\beta$. That's the **pooled model**. In the other
+extreme, we could assume a model where each patient has a personalized FVC decline curve,
+and **these curves are completely unrelated**. That's the **unpooled model**, where each
+patient has completely separate regressions.
 
-The middle ground is _partial pooling_. Every patient $i$ still gets their own
-intercept $\alpha_i$ and slope $\beta_i$, but these are drawn from a shared population
-distribution, whose parameters are learned from the data as well. Patients thus borrow
-strength from each other: an individual line is pulled towards the population average, and
-more strongly so when that patient's data are sparse or noisy.
+Here, we'll use the middle ground: **Partial pooling**. Specifically, we'll assume that
+while $\alpha$'s and $\beta$'s are different for each patient as in the unpooled case,
+**the coefficients all share similarity**. We can model this by assuming that each
+individual coefficient comes from a common group distribution. The image below represents
+this model graphically:
 
-Using the same (weakly informative) priors as the NumPyro tutorial, the model is:
+![Plate diagram of the partially pooled model](../assets/hierarchical_linear_regression_plate.png)
+
+_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+
+With only a handful of measurements per patient, the unpooled model is free to overfit, and
+it has no way of saying anything about a patient that has few or no measurements. With
+partial pooling, patients borrow strength from each other: an individual line is pulled
+towards the population average, and more strongly so when that patient's data are sparse
+or noisy.
+
+Mathematically, the model is described by the following equations:
 
 ```math
 \begin{aligned}
@@ -164,13 +172,9 @@ Using the same (weakly informative) priors as the NumPyro tutorial, the model is
 \end{aligned}
 ```
 
-where $t_{ij}$ is the week of the $j$-th measurement of patient $i$, the second argument of
-$\mathcal{N}$ is the standard deviation, and $\mathcal{N}^+$ is the half-normal
-distribution.
-
-![Plate diagram of the partially pooled model](../assets/hierarchical_linear_regression_plate.png)
-
-_Figure from the [NumPyro tutorial](https://num.pyro.ai/en/latest/tutorials/bayesian_hierarchical_linear_regression.html)._
+where $t_{ij}$ is the time in weeks. Those are very uninformative priors, but that's ok:
+our model will converge! Here, the second argument of $\mathcal{N}$ is the standard
+deviation, and $\mathcal{N}^+$ is the half-normal distribution.
 
 !!! note "Differences from the RxInfer.jl example"
 
@@ -421,9 +425,11 @@ The results are exactly what we expected to see! Highlight observations:
 
 As mentioned earlier, the competition was evaluated on a modified version of the Laplace
 Log Likelihood. In medical applications, it is useful to evaluate a model's confidence in
-its decisions, and this metric reflects both the accuracy and the certainty of each
-prediction. For each true FVC measurement, a predicted FVC and a confidence measure (a
-standard deviation $\sigma$) are required. The metric is computed as:
+its decisions. Accordingly, the metric is designed to reflect both the accuracy and
+certainty of each prediction.
+
+For each true FVC measurement, we predicted both an FVC and a confidence measure (standard
+deviation $\sigma$). The metric was computed as:
 
 ```math
 \begin{aligned}
@@ -433,12 +439,12 @@ standard deviation $\sigma$) are required. The metric is computed as:
 \end{aligned}
 ```
 
-The error is thresholded at 1000 ml to avoid large errors dominating the metric, and the
-confidence is clipped at 70 ml to reflect the approximate measurement uncertainty in FVC.
-The final score is the mean of the metric over all test set patient-week pairs. Note that
-the metric is always negative, and higher is better.
+The error was thresholded at 1000 ml to avoid large errors adversely penalizing results,
+while the confidence values were clipped at 70 ml to reflect the approximate measurement
+uncertainty in FVC. The final score was calculated by averaging the metric across all
+(Patient, Week) pairs. Note that metric values will be negative and higher is better.
 
-We compute the predictions for all measurements in the dataset with the same
+Next, we calculate the metric and RMSE. We compute the predictions for all measurements in the dataset with the same
 `posterior_predictive` function as before, and use their mean and standard deviation as the
 predicted FVC and confidence, respectively:
 
@@ -469,10 +475,15 @@ held-out measurements.)
 
 ## Add layer to model hierarchy: Smoking Status
 
-Let's extend the model by adding another level to the hierarchy: smoking status. Patients
-with the same smoking status may share similarities in how their lung function evolves,
-so we let the population-level parameters be specific to each smoking status. Each
-patient's intercept and slope are then drawn around the means of their smoking group:
+We can extend the model by including the column `SmokingStatus` as a pooling level, where
+model parameters will be partially pooled by the groups "Never smoked", "Ex-smoker", and
+"Currently smokes". To do this, we need to:
+
+ 1. Encode the `SmokingStatus` column
+ 2. Map patient encoding to smoking status encodings
+ 3. Refine and retrain the model with the additional hierarchy
+
+Each patient's intercept and slope are then drawn around the means of their smoking group:
 
 ```math
 \begin{aligned}
@@ -556,8 +567,11 @@ fig
 
 ### Interpret smoking status model parameters
 
-The model learned a separate mean slope (the weekly change in FVC) for each smoking
-status:
+The model parameters for each smoking status show interesting results, especially for
+trend, `μ_β_smoking`. In the density plots above and table below the trend for current
+smokers, `μ_β_smoking[1]`, has a positive mean, whereas the trend for patients that are
+ex-smokers and those that have never smoked are negative, `μ_β_smoking[2]` and
+`μ_β_smoking[3]`.
 
 ```@example hbr
 DataFrame(
@@ -566,11 +580,11 @@ DataFrame(
 )
 ```
 
-Patients that currently smoke have a markedly different trend from ex-smokers and
-patients that never smoked: on average, their FVC declines more slowly, or even _increases_
-over time. Before drawing conclusions from that, it is worth remembering that this group is
-very small: it contains only a handful of patients, which is also why the posterior of its
-mean slope is much wider than those of the other two groups.
+Before drawing conclusions from that, it is worth remembering that the group of current
+smokers is very small: it contains only a handful of patients, which is also why the
+posterior of its mean slope is much wider than those of the other two groups.
+
+Let's look at these curves for individual patients to help interpret these model results.
 
 ### Review patients that currently smoke
 
@@ -592,14 +606,23 @@ end
 fig
 ```
 
-The trends vary quite a lot between these patients. Partial pooling makes the model less
-prone to overfitting than fitting an independent line for each patient, but with so few
-patients the group-level estimate for current smokers is still uncertain. If we were using
-this model to gain insight, we might formulate the hypothesis that the FVC of patients
-that currently smoke declines more slowly, and collect more data to test it. If we were
-using it to make predictions, we might prefer to merge the "Currently smokes" group with
-the "Ex-smoker" group, or put a stronger prior on how far the group means can deviate from
-the population.
+By plotting each patient with the smoking status "Currently smokes", we see some patients
+with a clear positive trend and others without a clear trend or negative trend. The trend
+lines are less overfit than the unpooled trend lines and show relatively large uncertainty
+in the slope and intercept. Depending on the model use case, we could proceed in different
+ways:
+
+  - If we just wanted to get an understanding of different attributes as they relate to
+    patient's FVC over time, we could stop here with an understanding that current smokers
+    might have an increase in FVC over time when being monitored for Pulmonary Fibrosis. We
+    might hypothesize causes for this observation to design a new experiment to test that
+    hypothesis.
+  - If we wanted to develop a model that generates predictions used to treat patients, then
+    we will want to make sure we are not overfitting so that we can trust the model with
+    new patients. We might adjust model parameters to shrink the "Currently smokes" group
+    model parameters to be closer to global parameters or even combine the group with
+    "Ex-smokers". We could look into collecting more data for current smokers to help
+    ensure the model is not overfitting.
 
 ### Modified Laplace Log Likelihood and RMSE for model with Smoking Status Level
 
