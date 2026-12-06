@@ -135,6 +135,27 @@ jobs:
         run: |
           echo 'JULIA_CPU_TARGET=generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)' >> "$GITHUB_ENV"
 
+      - name: Set JULIA_CPU_TARGET (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo 'JULIA_CPU_TARGET=apple-m1' >> "$GITHUB_ENV"
+
+      # See https://github.com/JuliaBayes/Wren.jl/pull/422. This only
+      # affects ParallelTestRunner and hence WrenDists -- WrenCore and Wren
+      # are unaffected.
+      - name: Use a single test worker on small macOS runners
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          memsize=$(sysctl -n hw.memsize)
+          echo "Memory: $memsize bytes"
+          if [ "$memsize" -le $((8 * 1024 * 1024 * 1024)) ]; then
+            echo "memory < 8 GB detected; using a single test worker"
+            echo 'PTR_NUM_JOBS=1' >> "$GITHUB_ENV"
+            echo 'JULIA_TEST_MAXRSS_MB=100000' >> "$GITHUB_ENV"
+          fi
+
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
         with:
           # Reduce cache size to reduce premature evictions.
