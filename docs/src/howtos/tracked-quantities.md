@@ -38,26 +38,27 @@ The additional capabilities that `@track` offers over `return_value` are best il
 Let's use a hidden Markov model (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
 The HMMs we use here are from the [HiddenMarkovModels.jl](https://github.com/JuliaStats/HiddenMarkovModels.jl) package.
 
+<!-- In the below a Mermaid diagram would have been preferable, but it doesn't work inside a details block -->
+
 !!! details "Hidden Markov models: the basics"
 
-    A [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) is a model that has a sequence of hidden states which we can't observe (the `z`'s), plus a sequence of observations which are generated from the hidden states (the `y`'s).
-    The first hidden state `z1`is drawn from `init`, each next one from `trans`, and each observation from `dists`.
+    A [hidden Markov model](https://en.wikipedia.org/wiki/Hidden_Markov_model) is a model that has a sequence of hidden states which we can't observe (the `z`'s), plus a sequence of observations (the `y`'s) which are generated from the hidden states.
+    The first hidden state `z1` is drawn from `init`, each next one from `trans`, and each observation from `dists`.
 
-    ```mermaid
-    flowchart LR
-        init(["init"]) --> z1
-        z1((z₁)) -- trans --> z2((z₂)) -- trans --> z3((z₃)) -- trans --> zd((…)) -- trans --> zT((z_T))
-        z1 -- dists --> y1[y₁]
-        z2 -- dists --> y2[y₂]
-        z3 -- dists --> y3[y₃]
-        zT -- dists --> yT[y_T]
+    ```text
+                 trans      trans      trans       trans
+    init --> z1 ------> z2 ------> z3 ------> ... ------> zT
+             |          |          |                      |
+       dists |          |          |                      |
+             v          v          v                      v
+             y1         y2         y3                     yT
     ```
 
-    Calling `rand` on our wrapper here performs a forward simulation of the model, returning the observations (you can see this from the fact that the wrapper retains only the `obs_seq` field).
+    Calling `rand` on our wrapper here performs a forward simulation of the model, returning only the observations (you can see this from the fact that the wrapper retains only the `obs_seq` field).
     `logdensityof` computes the log-density of the observations given the HMM's parameters, summing over all possible hidden state sequences.
 
-    When we later perform inference on our model, we condition on the observed states, and so we aren't calling `rand` on the HMM anymore.
-    The [Viterbi algorithm](https://en.wikipedia.org/wiki/Viterbi_algorithm) is used to find, given a sequence of observed states, the most likely sequence of hidden states that could have generated them.
+    When we later perform inference on our model, we only have the observations (the `y`'s) to work with: we'll condition the model on them.
+    The [Viterbi algorithm](https://en.wikipedia.org/wiki/Viterbi_algorithm) is used to find, given a sequence of observations, the most likely sequence of hidden states that could have generated them.
     This allows us to recover information about the hidden states even though we don't have direct access to them.
 
 Before we can define our model, in order to enable all of Wren's workflow tools (like simulating from the prior), we need to be able to call `rand` on the HMM object.
