@@ -392,17 +392,21 @@ patientcharts_bayesian(dataset, chain, make_model, patient_ids)
 
 The results are exactly what we expected to see! Highlight observations:
 
-  - The model adequately learned the Bayesian linear regressions! The mean of the
-    predictions (the green line) closely follows the least-squares line, but on top of
-    that, the model gives us an uncertainty band for each prediction. (The small wiggles in
-    the mean are Monte Carlo noise from the finite number of posterior predictive draws.)
-  - Where the patient's slope is well constrained by their own measurements (the second
-    patient), the predicted line follows the least-squares fit closely. Where it is not,
-    the slope is shrunk towards the population mean.
-  - The further away from the measurements we predict, the larger the uncertainty: the
-    band is narrowest around the weeks in which the patient was measured, and widens as we
-    extrapolate. Close to the data, the width of the band is dominated by the measurement
-    noise $\sigma$, which is shared between all patients.
+  - The model adequately learned Bayesian Linear Regressions! The green line (learned
+    predicted FVC mean) is very in line with the red line (deterministic linear regression).
+    But most important: it learned to predict uncertainty, shown in the light green region
+    (one sigma above and below the mean FVC line).
+  - The model predicts a higher uncertainty where the data points are more dispersed (1st
+    and 3rd patients). Conversely, where the points are closely grouped together (2nd
+    patient), the model predicts a higher confidence (narrower light green region).
+  - Finally, in all patients, we can see that the uncertainty grows as we look further
+    into the future: the light green region widens as the number of weeks grows!
+  - Where a patient's slope is not well constrained by their own measurements, it is shrunk
+    towards the population mean slope. This is the partial pooling at work.
+  - Close to the data, the width of the band is dominated by the measurement noise
+    $\sigma$, which is shared between all patients.
+  - The small wiggles in the mean are Monte Carlo noise from the finite number of posterior
+    predictive draws.
 
 ## Computing the modified Laplace Log Likelihood and RMSE
 
