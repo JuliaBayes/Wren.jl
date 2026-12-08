@@ -1,6 +1,6 @@
 # 0.1.6
 
-Speed up `logdensityof` for scalar `Categorical`, which now indexes the probability vector directly instead of scanning every category. (#404)
+Speed up `logdensityof` for scalar `Categorical`, which now indexes the probability vector directly instead of scanning every category. (#404, #427)
 
 # 0.1.5
 
