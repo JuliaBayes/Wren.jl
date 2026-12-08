@@ -17,7 +17,7 @@ Base.eltype(::Type{Categorical{V}}) where {V} = float(eltype(V))
         convert(T, sum(d.p .* ((1:length(d.p)) .== x)))
     else
         valid = isinteger(x) & (1 <= x) & (x <= length(d.p))
-        select(valid, () -> convert(T, d.p[firstindex(d.p) + (Int(x) - 1)]), () -> zero(T))
+        select(valid, () -> convert(T, d.p[firstindex(d.p)+(Int(x)-1)]), () -> zero(T))
     end
 end
 
