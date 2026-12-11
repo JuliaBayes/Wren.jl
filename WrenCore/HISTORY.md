@@ -1,3 +1,11 @@
+# 0.2.8
+
+Implement 17 more PosteriorDB models: capture-recapture, dogs, item-response, occupancy and neural-network models, among others. (#198)
+
+Implement 15 more PosteriorDB models, including time series, mixtures, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)
+
+Implement 17 more PosteriorDB models, including latent regression item-response models, an input-output hidden Markov model, Gaussian processes, and the Imperial COVID-19 model. (#TBD)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)

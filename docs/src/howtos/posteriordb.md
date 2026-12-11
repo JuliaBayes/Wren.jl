@@ -73,13 +73,30 @@ There are a few differences which we note here:
     For example, where Stan uses a flat constrained prior Wren sometimes uses `Uniform`, which adds a constant log-density of `-log(upper - lower)`.
     Wren's `HalfNormal` and `HalfCauchy` distributions also include a constant normalisation term which Stan drops.
 
- 3. `Mh` is somewhat rewritten in order to make use of the batching in Wren; it has the same log-density but is expressed quite differently.
+ 3. The capture-recapture models (`Mh`, `M0`, `Mb`, `Mt`, `Mth` and `Mtbh`) and the butterfly occupancy model are somewhat rewritten in order to make use of the batching in Wren: the observations of detected individuals are batched, and only the mixture likelihood of undetected individuals is added manually.
+    They have the same log-density but are expressed quite differently.
 
  4. In the `Rates` models we replace `Beta(1, 1)` with `Uniform(0, 1)` which is the same distribution but has a cheaper log-density evaluation.
 
  5. In the LDA models (`ldaK2` and `ldaK5`), the Stan model has a manual likelihood which loops over words and topics with `log_sum_exp`.
     Wren uses a more 'idiomatic' approach where each observation is a `Categorical`, which is also a lot faster.
     The log-density is the same.
+
+ 6. In the `bones` model, Stan adds the log-probability of each grade to the target manually.
+    Wren observes each grade as a `Categorical` instead, in the same way as the LDA models.
+    The log-density is the same.
+
+ 7. The Prophet model (`prophet`) only implements the linear trend, since that is what the PosteriorDB dataset uses.
+
+ 8. Stan's `lkj_corr_cholesky(eta)` prior on a 2×2 correlation matrix is equivalent to `(rho + 1) / 2 ~ Beta(eta, eta)` on its correlation `rho`, and Wren uses the latter (in `dogs_nonhierarchical` and `sat-hier_2pl`).
+    The rating scale and partial credit item-response models (`grsm_latent_reg_irt` and `gpcm_latent_reg_irt`) also observe their responses as `Categorical`, in the same way as the LDA models.
+
+ 9. In the soil incubation model (`soil_incubation`), Stan solves the two-pool ODE numerically with `integrate_ode_rk45`.
+    The ODE is linear with constant coefficients, so Wren uses its exact closed-form solution instead.
+
+10. In the Imperial COVID-19 models (`covid19imperial_v2` and `covid19imperial_v3`), `mu` is constrained to be positive and has a `normal(3.28, kappa)` prior in Stan.
+    Stan doesn't normalise this prior for the truncation at zero, but Wren's `HalfNormal(3.28, kappa)` does, so the log-densities differ by `M * log(Φ(3.28 / kappa))`.
+    This depends on `kappa`, but is tiny unless `kappa` is large (it is smaller than `1e-9` for `kappa < 0.5`).
 
 ## Docstrings
 
