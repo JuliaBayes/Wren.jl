@@ -139,13 +139,18 @@ end
         @test shared == [0.0]
     end
 
-    @testset "compiled prior draws advance the supplied RNG" begin
+    @testset "compiled prior draws" begin
         @wren function normal_prior()
             x ~ Normal()
             return x
         end
 
-        model = Reactant.to_rarray(normal_prior())
+        native = normal_prior()
+        model = Reactant.to_rarray(native)
+        draw_default = Reactant.@compile simulate(Reactant.to_rarray(native))
+        default_draws = ntuple(_ -> Float64(return_value(draw_default(model))), 2)
+        @test default_draws[1] != default_draws[2]
+
         make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
         rng = make_rng()
         draw = Reactant.@compile simulate(model, rng)

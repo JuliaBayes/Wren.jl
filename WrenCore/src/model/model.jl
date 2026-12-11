@@ -32,6 +32,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     evaluated with. That struct allows us to differentiate code being run with Enzyme (where
     the copy is needed) from other code (where the copy is not needed)."
     enzyme_copy_argnames::CA
+    _reactant_evaluation_fn::Base.RefValue{Union{Nothing,Function}}
 
     function Model(
         name::Symbol,
@@ -64,6 +65,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
             conditioned,
             evaluation_fn,
             enzyme_copy_argnames,
+            Ref{Union{Nothing,Function}}(nothing),
         )
     end
 end
