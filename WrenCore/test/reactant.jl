@@ -128,12 +128,32 @@ end
             expected = logjoint(simulate(model, VarNamedTuple(x=x)))
             @test Float64(compiled_joint(converted, Reactant.to_rarray([x]))) ≈ expected
         end
+    end
+
+    @testset "eager simulation preserves aliases" begin
         shared = [0.0]
         native = aliased_argument((shared, shared), [0.0])
         @test Float64(return_value(simulate(Reactant.to_rarray(native)))) == 1.0
         conditioned = native | (pair=(shared, shared), extra=shared)
         @test Float64(return_value(simulate(Reactant.to_rarray(conditioned)))) == 2.0
         @test shared == [0.0]
+    end
+
+    @testset "compiled prior draws advance the supplied RNG" begin
+        @wren function normal_prior()
+            x ~ Normal()
+            return x
+        end
+
+        model = Reactant.to_rarray(normal_prior())
+        make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
+        rng = make_rng()
+        draw = Reactant.@compile simulate(model, rng)
+        draw_pair(rng) = ntuple(_ -> Float64(return_value(draw(model, rng))), 2)
+
+        draws = draw_pair(rng)
+        @test draws[1] != draws[2]
+        @test draws == draw_pair(make_rng())
     end
 
     @testset "parameter-dependent bounds" begin
