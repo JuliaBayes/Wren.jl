@@ -64,7 +64,11 @@ We use the training means and standard deviations to standardise both sets of im
 
 The network has two convolutional layers, global mean pooling, and a dense layer that outputs ten logits per image (cutting edge, I know).
 Lux takes the parameters and layer state as separate arguments.
-[`destructure`](https://fluxml.ai/Optimisers.jl/stable/) flattens the parameters from `Lux.setup` and gives us a function to rebuild them from a new vector.
+After `Lux.setup`, we switch the state to test mode.
+We convert the parameter template to `Float64` to match the images and the coordinates used by NUTS.
+[`destructure`](https://fluxml.ai/Optimisers.jl/stable/) returns `flat`, a vector of the weights and biases, and `rebuild`.
+Pass a vector to `rebuild` to restore the shapes Lux expects.
+With `alias=true`, those arrays are views of the vector passed to `rebuild`.
 
 ```julia
 net = Lux.Chain(;
@@ -79,10 +83,10 @@ state = Lux.testmode(state)
 flat, rebuild = destructure(Lux.f64(ps); alias=true)
 ```
 
-We use [`@iid`](@ref iid) to give each entry of the flat parameter vector a normal prior.
-With `alias=true`, the rebuilt arrays are views of that vector.
-We convert the parameter template to `Float64` once so it matches the images and the coordinates used by NUTS.
-We apply a softmax to each column of logits and pass the probabilities to `Categorical` in a [`@batch`](@ref batched) loop.
+In the Wren model, `theta` takes the place of `flat`.
+[`@iid`](@ref iid) gives each entry of `theta` an independent normal prior, and `rebuild(theta)` puts the parameters into the shapes Lux expects.
+The network returns one column of logits per image.
+We apply a softmax to each column and use `Categorical` in a [`@batch`](@ref batched) loop to score the observed labels.
 
 ```julia
 @wren function bayesian_cnn(x, y, x_test, net, state, rebuild, nparams)
@@ -120,9 +124,7 @@ end
 
 ## Sample from the posterior
 
-With `AutoReactant`, Wren uses `Reactant.@compile` for the log density and its gradient, including the calls to Lux.
-The sampler calls these compiled functions at each step.
-The first call compiles the model, so this is a perfectly respectable time to put the kettle on.
+We use `AutoReactant` to compile the log density and its gradient.
 Use `"gpu"` for a CUDA GPU, or set the backend to `"cpu"` to compile for the CPU.
 See [Working with Reactant](@ref reactant) for more about this backend.
 
@@ -141,7 +143,10 @@ chain = nuts(rng, model, 1000, 2; adtype, warmup_stages, progress=false)
 (; divergences=sum(chain[:is_divergent]), max_depth_hits=sum(chain[:is_max_depth]))
 ```
 
-Wren stores the sampler diagnostics in the chain alongside the draws.
+Divergences flag trajectories with large integration error.
+A max-depth hit means NUTS reached its trajectory length limit before finding a U-turn.
+Investigate divergences before relying on the predictions below.
+Frequent max-depth hits can explain why sampling takes longer than expected.
 
 ## Predict on the test set
 
