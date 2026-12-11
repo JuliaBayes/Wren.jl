@@ -1,6 +1,6 @@
 name = "Wren"
 uuid = "bcabdda7-19af-429b-97ac-a6b557ca0f6c"
-version = "0.2.2"
+version = "0.2.3"
 authors = ["Penelope Yong <penelopeysm@gmail.com> and contributors"]
 
 [deps]
@@ -24,9 +24,11 @@ WrenDists = "2ad4af40-d7c9-42b2-92b0-e09d37d1e75a"
 
 [weakdeps]
 Accessors = "7d9f7c33-5ae7-4f3b-8dc6-eff91059b697"
+ParallelMCMC = "1a970f40-4406-51c9-a967-cb3143c111e8"
 Pathfinder = "b1d3bc72-d0e7-4279-b92f-7fa5d6d2d454"
 
 [extensions]
+WrenParallelMCMCExt = "ParallelMCMC"
 WrenPathfinderExt = ["Accessors", "Pathfinder"]
 
 [compat]
@@ -39,6 +41,7 @@ EnzymeCore = "0.6 - 0.8"
 FlexiChains = "0.7"
 LinearAlgebra = "1"
 MCMCProgress = "0.2"
+ParallelMCMC = "0.3"
 Pathfinder = "0.10.3"
 ProgressLogging = "0.1"
 Random = "1"

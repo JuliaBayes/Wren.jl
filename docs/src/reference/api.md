@@ -12,4 +12,5 @@ loglikelihood
 logprior
 Pathfinder.pathfinder(::Model)
 Pathfinder.multipathfinder(::Model, ::Integer)
+ParallelMCMC.sample(::Random.AbstractRNG, ::Model, ::ParallelMALASampler, ::Integer)
 ```

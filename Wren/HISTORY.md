@@ -1,3 +1,7 @@
+# 0.2.3
+
+Wren models can now be sampled with the MALA samplers of [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/).
+
 # 0.2.2
 
 Wren now re-exports `TermBackend`, `ProgressLoggingBackend`, and `PlainTextBackend` from MCMCProgress.jl. (#328)

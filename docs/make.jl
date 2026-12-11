@@ -12,6 +12,9 @@ using DocumenterMermaid
 # To get docstrings from extensions, we need to load their triggers.
 import Pathfinder
 import PosteriorDB
+using ParallelMCMC: ParallelMCMC, ParallelMALASampler
+# For the signature of `ParallelMCMC.sample` in the API reference.
+import Random
 
 links = InterLinks(
     "DynamicHMC" => "https://www.tamaspapp.eu/DynamicHMC.jl/dev/",
@@ -39,6 +42,7 @@ makedocs(;
         Wren,
         WrenCore,
         WrenDists,
+        Base.get_extension(Wren, :WrenParallelMCMCExt),
         Base.get_extension(Wren, :WrenPathfinderExt),
         Base.get_extension(WrenCore, :WrenCoreFlexiChainsExt),
         Base.get_extension(WrenCore, :WrenCorePosteriorDBExt),
@@ -61,6 +65,7 @@ makedocs(;
             "howtos/tracked-quantities.md",
             "howtos/optimization.md",
             "howtos/pathfinder.md",
+            "howtos/parallelmcmc.md",
             "howtos/posteriordb.md",
             "howtos/custom-distributions.md",
             "howtos/contribute.md",

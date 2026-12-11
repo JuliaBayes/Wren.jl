@@ -6,5 +6,6 @@ using Wren
     include("sampling.jl")
     include("tracked_quantities.jl")
     include("pathfinder.jl")
+    include("parallelmcmc.jl")
     include("posteriordb.jl")
 end
