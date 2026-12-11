@@ -140,10 +140,17 @@ warmup_stages = default_warmup_stages(;
     terminating_steps=150,
 )
 chain = nuts(rng, model, 1000, 2; adtype, warmup_stages, progress=false)
-(; divergences=sum(chain[:is_divergent]), max_depth_hits=sum(chain[:is_max_depth]))
+nothing # hide
 ```
 
-Divergences flag trajectories with large integration error.
+A really useful part about HMC (and thus NUTS) is that it screams at us when something goes obviously wrong during the computation.
+We can listen to these screams by checking a few diagnostics; these are thankfully already stored in the chain we just created:
+
+- The divergences flag trajectories with large integration error and usually indicate difficult posterior geometry.
+- A max-depth hit means NUTS reached its trajectory length limit before finding a U-turn.
+
+As a general rule, we should always investigate divergences before relying on model results or predictions.
+When sampling takes unexpectedly long, NUTS frequently hitting its max-depth might be to blame.
 A max-depth hit means NUTS reached its trajectory length limit before finding a U-turn.
 Investigate divergences before relying on the predictions below.
 Frequent max-depth hits can explain why sampling takes longer than expected.
