@@ -12,6 +12,9 @@ using WrenDists
 @wren function reactant_submodel(inner)
     x ~ inner
 end
+@wren function reactant_wrapped_submodel(wrapper)
+    x ~ only(wrapper)
+end
 @wren function aliased_argument(pair, extra)
     pair[1][1] += 1
     return pair[2][1] + extra[1]
@@ -82,6 +85,11 @@ end
             adtype;
             latent_source=FromValues(@vnt x.x := 1.0),
         )
+        wrapped = VecModel(
+            reactant_wrapped_submodel((branch_model(y),)),
+            adtype;
+            latent_source=FromValues(@vnt x.x := 1.0),
+        )
         for x in (-0.5, 0.5)
             mu = x > 0 ? shift(x) : 2x - 1
             expected = logdensityof(Normal(), x) + logdensityof(Normal(mu, 2.0), last(y))
@@ -92,7 +100,7 @@ end
             end
             @test lp(branches, [x]) ≈ expected
             @test logjoint(simulate(branches, [x])) ≈ expected
-            for vm in (branches, native_branches, nested)
+            for vm in (branches, native_branches, nested, wrapped)
                 value, gradient = lp_and_grad(vm, [x])
                 @test value ≈ expected
                 @test gradient ≈ [expected_gradient]

@@ -22,6 +22,14 @@ function _reactant_evaluation_fn(model::WrenCore.Model)
     end
 end
 
+Reactant.@reactant_overlay function WrenCore._model_evaluation_fn(
+    model::WrenCore.Model{A,C,F},
+) where {A,C,F<:WrenCore.RuntimeGeneratedFunctions.RuntimeGeneratedFunction}
+    # Reactant converts fields inside containers without calling to_rarray on each Model.
+    # Rebuild their native evaluators when Reactant traces the model.
+    return Reactant.call_with_native(_reactant_evaluation_fn, model)
+end
+
 # Model arguments should be constant data, with only parameters traced. However,
 # untraced arrays make some matmuls very slow, so we convert all model arguments.
 # https://github.com/EnzymeAD/Reactant.jl/issues/3167
