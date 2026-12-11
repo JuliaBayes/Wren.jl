@@ -146,8 +146,8 @@ nothing # hide
 A really useful part about HMC (and thus NUTS) is that it screams at us when something goes obviously wrong during the computation.
 We can listen to these screams by checking a few diagnostics; these are thankfully already stored in the chain we just created:
 
-- The divergences flag trajectories with large integration error and usually indicate difficult posterior geometry.
-- A max-depth hit means NUTS reached its trajectory length limit before finding a U-turn.
+  - The divergences flag trajectories with large integration error and usually indicate difficult posterior geometry.
+  - A max-depth hit means NUTS reached its trajectory length limit before finding a U-turn.
 
 As a general rule, we should always investigate divergences before relying on model results or predictions!
 When sampling takes unexpectedly long, NUTS frequently hitting its max-depth might be to blame.
