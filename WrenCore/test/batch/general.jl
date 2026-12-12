@@ -86,6 +86,50 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
+    @testset "loop-carried dependencies (#433)" begin
+        @wren function fixed_index()
+            x = zeros(2)
+            @batch for i in 1:2
+                x[i] ~ Normal(x[1], 1.0)
+            end
+        end
+        x = [2.0, 2.0]
+        expected = logdensityof(Normal(), x[1]) + logdensityof(Normal(x[1]), x[2])
+        @test logjoint(fixed_index(), VarNamedTuple(; x)) ≈ expected
+        @test logjoint(fixed_index() | (; x), VarNamedTuple()) ≈ expected
+
+        @test_throws WrenCore.CannotBatch @macroexpand @wren function forced()
+            x = zeros(2)
+            @batch force=true for i in 1:2
+                x[i] ~ Normal(x[1], 1.0)
+            end
+        end
+
+        @wren function observe_then_sample(y)
+            x = zeros(2)
+            @batch for i in 1:2
+                @observe y[i] ~ Normal(x[1])
+                x[i] ~ Normal()
+            end
+        end
+        @test loglikelihood(observe_then_sample(x), VarNamedTuple(; x)) ≈ expected
+
+        @wren function walk(n)
+            sigma ~ Exponential(1.0)
+            x = zeros(n)
+            x[1] ~ Normal(0.0, sigma)
+            @batch for t in 2:n
+                x[t] ~ Normal(x[t-1], sigma)
+            end
+        end
+        sigma = 0.5
+        x = [0.1, 0.4, 0.0, -1.0, -1.2]
+        expected =
+            logdensityof(Exponential(1.0), sigma) +
+            sum(logdensityof(Normal(0.0, sigma), dx) for dx in diff([0.0; x]))
+        @test logjoint(walk(length(x)), VarNamedTuple(; sigma, x)) ≈ expected
+    end
+
     @testset "@batch force=true" begin
         # This one fails (and must be run inside eval()) because it would hit the
         # compile-time fallback

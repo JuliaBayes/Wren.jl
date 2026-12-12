@@ -1,3 +1,7 @@
+# 0.2.8
+
+Fixed incorrect log densities when `@batch` loops read samples from earlier iterations. (#433)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)

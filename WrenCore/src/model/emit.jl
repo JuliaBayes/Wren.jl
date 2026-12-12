@@ -347,8 +347,11 @@ function batched(
     end
 end
 
-# This returns `WrenCore.independent([$rhs for $loop_idx in $loop_iters])`.
 abstract type BatchFallbackReason end
+struct LoopDependency <: BatchFallbackReason
+    sym::Symbol
+end
+batch_info(r::LoopDependency) = "`$(r.sym)` may depend on another iteration"
 struct FunctionHasKwargs <: BatchFallbackReason
     fname::Symbol
 end
@@ -384,7 +387,7 @@ end
 function Base.showerror(io::IO, c::CannotBatch)
     print(
         io,
-        "`@batch` could not vectorise the statement $(c.rhs) because $(batch_info(c.reason)).\n\nSince `force=true` was set, this is an error. If you want to fall back to a product of independent distributions, remove `force=true`.\n",
+        "`@batch` could not vectorise the statement $(c.rhs) because $(batch_info(c.reason)).\n\nSince `force=true` was set, this is an error. To allow a fallback, remove `force=true`.\n",
     )
 end
 
