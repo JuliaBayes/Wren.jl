@@ -101,6 +101,7 @@ function emit_model_expr(
     latent_source,
     parameter_space,
     ctx,
+    scale=nothing,
 )
     @gensym rhs val tval init_tval logjac vn child_accs child_params scoped_args
     rhs_expr =
@@ -109,6 +110,8 @@ function emit_model_expr(
     template = get_top_level_symbol(stmt.lhs)
     collect_submodel_params =
         stmt.lhs_is_reused ? CollectSubmodelParams() : DiscardSubmodelParams()
+    observe, observe_args = _accumulator_call(accumulate_observe!!, scale)
+    assume, assume_args = _accumulator_call(accumulate_assume!!, scale)
     assign_child_params = assign_or_set!!(stmt.lhs, child_params, vn)
     if stmt.lhs isa Expr
         # This generator only has a symbol for `conditioned`: the cached evaluation
@@ -176,7 +179,8 @@ function emit_model_expr(
                     stmt.lhs_is_reused || stmt.lhs isa Symbol ?
                     assign_or_set!!(stmt.lhs, val, vn) : nothing
                 )
-                $accs = $(accumulate_observe!!)(
+                $accs = $(observe)(
+                    $(observe_args...),
                     $accs,
                     $val,
                     $vn,
@@ -189,7 +193,8 @@ function emit_model_expr(
                 $val, $tval, $logjac =
                     $(apply_parameter_space)($parameter_space, $init_tval, $vn, $rhs)
                 $(assign_or_set!!(stmt.lhs, val, vn))
-                $accs = $(accumulate_assume!!)(
+                $accs = $(assume)(
+                    $(assume_args...),
                     $accs,
                     $val,
                     $tval,
@@ -205,6 +210,9 @@ function emit_model_expr(
         $val
     end
 end
+
+_accumulator_call(f, ::Nothing) = (f, ())
+_accumulator_call(f, scale) = (_scaled_accumulate!!, (f, scale))
 
 function emit_model_expr(stmt::IID, accs, conditioned, latent_source, parameter_space, ctx)
     tilde = stmt.tilde
@@ -225,6 +233,19 @@ _with_rhs(stmt::Sample, rhs) =
     Sample(stmt.name, stmt.lhs, rhs, stmt.lhs_top_level_symbol, stmt.lhs_is_reused)
 _with_rhs(stmt::Observe, rhs) = Observe(stmt.name, stmt.lhs, rhs)
 
+function _batch_scale(full_size, iters, sampled, conditioned)
+    full_size isa Real && isfinite(full_size) && full_size > 0 || throw(
+        ArgumentError(
+            "`@batch size=` must be a finite positive real number, got $(repr(full_size))",
+        ),
+    )
+    if isempty(iters)
+        issubset(sampled, keys(conditioned)) && return nothing
+        throw(ArgumentError("a scaled batch with local latent variables must be nonempty"))
+    end
+    return full_size / length(iters)
+end
+
 function emit_model_expr(
     stmt::Batch,
     accs,
@@ -234,9 +255,8 @@ function emit_model_expr(
     ctx,
 )
     # stmt.body isa block expr
-    @gensym loop_iters loop_iters_size
-    initialise_iter_expr = :($loop_iters = $(stmt.loop_iters))
-    initialise_size_expr = :($loop_iters_size = $(Base.size)($loop_iters))
+    @gensym loop_iters loop_iters_size scale
+    scale_expr = ifelse(stmt.size === nothing, nothing, scale)
     body_exprs = [
         vectorise_batch_stmt(
             s,
@@ -249,16 +269,30 @@ function emit_model_expr(
             parameter_space,
             ctx,
             stmt.force,
+            scale_expr,
         ) for s in stmt.body.args
     ]
-    return_value = :(nothing)
-    return Expr(
-        :block,
-        initialise_iter_expr,
-        initialise_size_expr,
-        body_exprs...,
-        return_value,
-    )
+    body = Expr(:block, body_exprs...)
+    if stmt.size !== nothing
+        sampled = Tuple(s.lhs_top_level_symbol for s in stmt.body.args if s isa Sample)
+        body = quote
+            $scale = $(_batch_scale)(
+                $(stmt.size),
+                $loop_iters,
+                $(QuoteNode(sampled)),
+                $conditioned,
+            )
+            if $scale !== nothing
+                $body
+            end
+        end
+    end
+    return quote
+        $loop_iters = $(stmt.loop_iters)
+        $loop_iters_size = $(Base.size)($loop_iters)
+        $body
+        nothing
+    end
 end
 
 """
@@ -641,24 +675,15 @@ function replace_loop_idx_with_iters(
     end
 end
 
-vectorise_batch_stmt(lnn::LineNumberNode, idx, iters, size, ax, cond, ls, ps, ctx, force) =
-    lnn
-function vectorise_batch_stmt(::IID, idx, iters, size, ax, cond, ls, ps, ctx, force)
+vectorise_batch_stmt(lnn::LineNumberNode, args...) = lnn
+function vectorise_batch_stmt(::IID, args...)
     return error("@iid is not supported inside @batch")
 end
-function vectorise_batch_stmt(
-    ::TrackedQuantity,
-    idx,
-    iters,
-    size,
-    ax,
-    cond,
-    ls,
-    ps,
-    ctx,
-    force,
-)
+function vectorise_batch_stmt(::TrackedQuantity, args...)
     return error("@track is not supported inside @batch")
+end
+function vectorise_batch_stmt(stmt::WrenExpr, args...)
+    throw(ArgumentError("use a plain for loop for `$(stmt.head)` statements inside @batch"))
 end
 
 function vectorise_batch_stmt(
@@ -672,6 +697,7 @@ function vectorise_batch_stmt(
     parameter_space,
     ctx,
     force,
+    scale,
 )
     new_lhs = replace_loop_idx_with_iters(stmt.lhs, loop_idx, loop_iters, false).new_expr
     rhs_expr =
@@ -684,6 +710,7 @@ function vectorise_batch_stmt(
         latent_source,
         parameter_space,
         ctx,
+        scale,
     )
 end
 
@@ -698,6 +725,7 @@ function vectorise_batch_stmt(
     parameter_space,
     ctx,
     force,
+    scale,
 )
     new_lhs = replace_loop_idx_with_iters(stmt.lhs, loop_idx, loop_iters, false).new_expr
     rhs_expr =
@@ -710,6 +738,7 @@ function vectorise_batch_stmt(
         latent_source,
         parameter_space,
         ctx,
+        scale,
     )
 end
 
@@ -721,6 +750,24 @@ function _maybe_view(v::AbstractArray, idxs...)
     end
 end
 
+function vectorise_batch_stmt(
+    stmt::AddLogLikelihood,
+    loop_idx,
+    loop_iters,
+    loop_iters_size,
+    accs,
+    conditioned,
+    latent_source,
+    parameter_space,
+    ctx,
+    force,
+    scale,
+)
+    term =
+        emit_model_expr(stmt, accs, conditioned, latent_source, parameter_space, ctx, scale)
+    return Expr(:for, Expr(:(=), loop_idx, loop_iters), term)
+end
+
 function emit_model_expr(
     stmt::AddLogLikelihood,
     accs,
@@ -728,14 +775,16 @@ function emit_model_expr(
     latent_source,
     parameter_space,
     ctx,
+    scale=nothing,
 )
     @gensym value
     value_expr =
         emit_model_expr(stmt.expr, accs, conditioned, latent_source, parameter_space, ctx)
+    add, add_args = _accumulator_call(accumulate_addloglikelihood!!, scale)
     return quote
         if $(hasacc)($accs, $(Val{LOG_LIKELIHOOD_ACCNAME}()))
             $value = $value_expr
-            $accs = $(accumulate_addloglikelihood!!)($accs, $value, $(Val{stmt.name}()))
+            $accs = $(add)($(add_args...), $accs, $value, $(Val{stmt.name}()))
             nothing
         end
     end
@@ -802,6 +851,7 @@ function emit_model_expr(
     latent_source,
     parameter_space,
     ctx,
+    scale=nothing,
 )
     @gensym rhs val vn
     rhs_expr =
@@ -813,12 +863,20 @@ function emit_model_expr(
     else
         stmt.lhs
     end
+    observe, observe_args = _accumulator_call(accumulate_observe!!, scale)
     return quote
         $val = $(lhs_val)
         $rhs = $rhs_expr
         $vn = $vn_expr
-        $accs =
-            $(accumulate_observe!!)($accs, $val, $vn, $rhs, $template, $(Val{stmt.name}()))
+        $accs = $(observe)(
+            $(observe_args...),
+            $accs,
+            $val,
+            $vn,
+            $rhs,
+            $template,
+            $(Val{stmt.name}()),
+        )
         $val
     end
 end
