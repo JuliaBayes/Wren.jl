@@ -107,6 +107,7 @@ struct Batch{I,S,B} <: AbstractWrenExpr
     size::S
     body::B
     force::Bool
+    has_explicit_name::Bool
 end
 
 """
@@ -359,9 +360,10 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
         loop_idx isa Symbol || error("@batch: loop variable must be a single identifier")
         loop_iters = loop_spec.args[2]
         body = lower_to_wren(for_expr.args[2], mod, true)
-        plate_name = name_expr === nothing ? gensym(:batch) : name_expr
+        has_explicit_name = name_expr !== nothing
+        name = has_explicit_name ? name_expr : gensym(:batch)
         force = force_expr === nothing ? false : force_expr
-        return Batch(plate_name, loop_idx, loop_iters, size_expr, body, force)
+        return Batch(name, loop_idx, loop_iters, size_expr, body, force, has_explicit_name)
     end
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@addloglikelihood")
@@ -442,7 +444,9 @@ function _wren_expr_to_display_expr(stmt::Batch)
     body = _wren_expr_to_display_expr(stmt.body)
     for_expr = Expr(:for, Expr(:(=), stmt.loop_idx, stmt.loop_iters), body)
     args = Any[Symbol("@batch"), nothing]
-    push!(args, Expr(:(=), :name, QuoteNode(stmt.name)))
+    if stmt.has_explicit_name
+        push!(args, Expr(:(=), :name, QuoteNode(stmt.name)))
+    end
     if stmt.size !== nothing
         push!(args, Expr(:(=), :size, stmt.size))
     end
@@ -524,6 +528,13 @@ end
 function _show_wren_expr(io::IO, stmt::AbstractWrenExpr, indent::Int=0)
     expr = deepcopy(_wren_expr_to_display_expr(stmt))
     expr isa Expr && Base.remove_linenums!(expr)
+    if stmt isa Batch
+        # Print the loop separately so its `end` aligns with `@batch`.
+        loop = pop!(expr.args)
+        Base.show_unquoted(io, expr, indent, -1)
+        print(io, ' ')
+        return Base.show_unquoted(io, loop, indent, 0)
+    end
     return Base.show_unquoted(io, expr, indent, 0)
 end
 
