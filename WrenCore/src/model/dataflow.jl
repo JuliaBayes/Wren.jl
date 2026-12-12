@@ -5,29 +5,59 @@ using Accessors: Accessors
 get_used_symbols(::Any) = Set{Symbol}() # literals etc
 get_used_symbols(::QuoteNode) = Set{Symbol}()
 get_used_symbols(symbol::Symbol) = Set([symbol])
-function get_used_symbols(expr::Union{Expr,WrenExpr})
+get_used_symbols(x, _) = get_used_symbols(x)
+function get_used_symbols(expr::Union{Expr,WrenExpr}, local_refs=())
+    if expr.head === :ref &&
+       !isempty(local_refs) &&
+       _wren_expr_to_display_expr(expr) in local_refs
+        return Set{Symbol}()
+    end
     # Skip names of keyword arguments and names of macros
     args_to_check = if expr.head === :kw || expr.head === :macrocall
         expr.args[2:end]
     else
         expr.args
     end
-    return union(Set{Symbol}(), get_used_symbols.(args_to_check)...)
+    return union(Set{Symbol}(), get_used_symbols.(args_to_check, Ref(local_refs))...)
 end
 get_used_symbols(stmt::OtherStatement) = get_used_symbols(stmt.expr)
 function get_used_symbols(::AbstractWrenExpr)
     @_issue_error("unhandled node in get_used_symbols")
 end
 
-get_lhs_index_symbols(::Symbol) = Set{Symbol}()
-function get_lhs_index_symbols(expr::Expr)
+get_lhs_index_symbols(::Symbol, local_refs=()) = Set{Symbol}()
+function get_lhs_index_symbols(expr::Expr, local_refs=())
     return if Meta.isexpr(expr, :ref)
-        union(get_lhs_index_symbols(expr.args[1]), get_used_symbols.(expr.args[2:end])...)
+        union(
+            get_lhs_index_symbols(expr.args[1], local_refs),
+            get_used_symbols.(expr.args[2:end], Ref(local_refs))...,
+        )
     elseif Meta.isexpr(expr, :.)
-        get_lhs_index_symbols(expr.args[1])
+        get_lhs_index_symbols(expr.args[1], local_refs)
     else
-        get_used_symbols(expr)
+        get_used_symbols(expr, local_refs)
     end
+end
+
+# Batching evaluates each statement for all iterations before the next statement.
+# A read of x[i] is safe after x[i] has been sampled in the same iteration.
+function batch_dependency(body, idx)
+    sampled = Set(s.lhs_top_level_symbol for s in body.args if s isa Sample)
+    isempty(sampled) && return nothing
+    local_refs = Set{Expr}()
+    for stmt in body.args
+        stmt isa Union{Sample,Observe} || continue
+        reads = get_used_symbols(stmt.rhs, local_refs)
+        lhs_symbols = stmt isa Sample ? get_lhs_index_symbols : get_used_symbols
+        union!(reads, lhs_symbols(stmt.lhs, local_refs))
+        for sym in reads
+            sym in sampled && return sym
+        end
+        if stmt isa Sample && Meta.isexpr(stmt.lhs, :ref) && idx in stmt.lhs.args[2:end]
+            push!(local_refs, stmt.lhs)
+        end
+    end
+    return nothing
 end
 
 struct DataflowAnalysisState

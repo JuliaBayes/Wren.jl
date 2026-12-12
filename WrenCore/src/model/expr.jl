@@ -96,9 +96,9 @@ end
 ```
 
 `name` must be a single Symbol. If not specified, a gensym'd name is used. If `size` is not
-specified, it will be `nothing` (i.e. inferred from `loop_iters`). `force` controls whether
-we want to enforce batching and disable the `independent(dists)` fallback. It defaults to
-`false`.
+specified, it will be `nothing` (i.e. inferred from `loop_iters`). If a sample may depend
+on another iteration, Wren keeps the original loop. `force=true` disables this and the
+`independent(dists)` fallback.
 """
 struct Batch{I,S,B} <: AbstractWrenExpr
     name::Symbol
@@ -358,9 +358,17 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
         loop_idx = loop_spec.args[1]
         loop_idx isa Symbol || error("@batch: loop variable must be a single identifier")
         loop_iters = loop_spec.args[2]
-        body = lower_to_wren(for_expr.args[2], mod, true)
-        plate_name = name_expr === nothing ? gensym(:batch) : name_expr
+        loop = lower_to_wren(for_expr, mod, true)
+        body = loop.args[2]
         force = force_expr === nothing ? false : force_expr
+        dep = WrenCore.batch_dependency(body, loop_idx)
+        if dep !== nothing
+            reason = WrenCore.LoopDependency(dep)
+            force && throw(WrenCore.CannotBatch(for_expr, reason))
+            @info "`@batch` kept the original loop because $(WrenCore.batch_info(reason))."
+            return loop
+        end
+        plate_name = name_expr === nothing ? gensym(:batch) : name_expr
         return Batch(plate_name, loop_idx, loop_iters, size_expr, body, force)
     end
 
