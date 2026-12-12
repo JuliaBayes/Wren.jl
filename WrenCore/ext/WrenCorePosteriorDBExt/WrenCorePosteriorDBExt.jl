@@ -3,8 +3,11 @@ module WrenCorePosteriorDBExt
 using WrenCore: WrenCore
 
 include("models/ark.jl")
+include("models/arma.jl")
+include("models/diamonds.jl")
 include("models/earnings.jl")
 include("models/eight_schools.jl")
+include("models/garch.jl")
 include("models/glm_binomial.jl")
 include("models/glm_poisson.jl")
 include("models/glmm_poisson.jl")
@@ -12,19 +15,28 @@ include("models/gp_regr.jl")
 include("models/kidscore.jl")
 include("models/kilpisjarvi.jl")
 include("models/lda.jl")
+include("models/logistic_rhs.jl")
+include("models/losscurve.jl")
 include("models/mesquite.jl")
 include("models/mh.jl")
+include("models/mixtures.jl")
 include("models/nes.jl")
 include("models/pilots.jl")
+include("models/presidential_gp.jl")
+include("models/prophet.jl")
 include("models/radon.jl")
 include("models/rates.jl")
 include("models/rats_model.jl")
 include("models/sblri_blr.jl")
+include("models/seeds.jl")
+include("models/sesame.jl")
 include("models/wells.jl")
 
 # Maps PosteriorDB posterior names to the Wren models.
 const MODELS = Dict(
     "arK-arK" => ArK.model,
+    "arma-arma11" => ARMA.model,
+    "diamonds-diamonds" => Diamonds.model,
     "earnings-earn_height" => Earnings.earn_height,
     "earnings-log10earn_height" => Earnings.log10earn_height,
     "earnings-logearn_height" => Earnings.logearn_height,
@@ -34,6 +46,7 @@ const MODELS = Dict(
     "earnings-logearn_logheight_male" => Earnings.logearn_logheight_male,
     "eight_schools-eight_schools_centered" => EightSchools.centered,
     "eight_schools-eight_schools_noncentered" => EightSchools.noncentered,
+    "garch-garch11" => Garch.model,
     "GLM_Binomial_data-GLM_Binomial_model" => GLMBinomial.model,
     "GLM_Poisson_Data-GLM_Poisson_model" => GLMPoisson.model,
     "GLMM_Poisson_data-GLMM_Poisson_model" => GLMMPoisson.model,
@@ -53,6 +66,9 @@ const MODELS = Dict(
     "three_men1-ldaK2" => LDA.three_men1,
     "three_men2-ldaK2" => LDA.three_men2,
     "three_men3-ldaK2" => LDA.three_men3,
+    "ovarian-logistic_regression_rhs" => LogisticRHS.ovarian,
+    "prostate-logistic_regression_rhs" => LogisticRHS.prostate,
+    "loss_curves-losscurve_sislob" => LossCurve.model,
     "mesquite-logmesquite" => Mesquite.logmesquite,
     "mesquite-logmesquite_logva" => Mesquite.logmesquite_logva,
     "mesquite-logmesquite_logvas" => Mesquite.logmesquite_logvas,
@@ -60,6 +76,10 @@ const MODELS = Dict(
     "mesquite-logmesquite_logvolume" => Mesquite.logmesquite_logvolume,
     "mesquite-mesquite" => Mesquite.mesquite,
     "Mh_data-Mh_model" => Mh.model,
+    "low_dim_gauss_mix_collapse-low_dim_gauss_mix_collapse" =>
+        Mixtures.low_dim_gauss_mix_collapse,
+    "normal_2-normal_mixture" => Mixtures.normal_2,
+    "normal_5-normal_mixture_k" => Mixtures.normal_5,
     "nes1972-nes" => NES.nes1972,
     "nes1976-nes" => NES.nes1976,
     "nes1980-nes" => NES.nes1980,
@@ -69,6 +89,8 @@ const MODELS = Dict(
     "nes1996-nes" => NES.nes1996,
     "nes2000-nes" => NES.nes2000,
     "pilots-pilots" => Pilots.model,
+    "state_wide_presidential_votes-hierarchical_gp" => PresidentialGP.model,
+    "rstan_downloads-prophet" => Prophet.model,
     "radon_all-radon_county_intercept" => Radon.All.county_intercept,
     "radon_all-radon_hierarchical_intercept_centered" =>
         Radon.All.hierarchical_intercept_centered,
@@ -116,6 +138,10 @@ const MODELS = Dict(
     "Rate_5_data-Rate_5_model" => Rates.rate5,
     "rats_data-rats_model" => RatsModel.model,
     "sblri-blr" => SblriBLR.model,
+    "seeds_data-seeds_centered_model" => Seeds.seeds_centered,
+    "seeds_data-seeds_model" => Seeds.seeds,
+    "seeds_data-seeds_stanified_model" => Seeds.seeds_stanified,
+    "sesame_data-sesame_one_pred_a" => Sesame.model,
     "wells_data-wells_daae_c_model" => Wells.daae_c_model,
     "wells_data-wells_dae_c_model" => Wells.dae_c_model,
     "wells_data-wells_dae_inter_model" => Wells.dae_inter_model,

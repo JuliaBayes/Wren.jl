@@ -1,3 +1,7 @@
+# 0.2.8
+
+Implement 15 more PosteriorDB models, including time series, mixtures, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
