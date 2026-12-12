@@ -5,6 +5,8 @@ using Enzyme: Enzyme
 using Reactant: Reactant
 using WrenCore: WrenCore
 
+include("reactant_evaluation.jl")
+
 """
     ReactantPrep
 
@@ -38,6 +40,7 @@ function WrenCore.VecModel(
     reduce_copies::Bool=true,
 )
     vecinfo, sample = WrenCore._prepare_vecmodel_info(model, latent_source, parameter_space)
+    device_model = Reactant.to_rarray(model)
 
     accs = WrenCore.AccumulatorTuple(
         WrenCore.LogPriorAccumulator(),
@@ -45,23 +48,11 @@ function WrenCore.VecModel(
         WrenCore.LogLikelihoodAccumulator(),
     )
 
-    # TODO(penelopeysm): This **shouldn't** be necessary, in an ideal world. The model
-    # arguments should be 'constant' data that Reactant doesn't need to trace -- only
-    # the parameters should be traced.
-    # However, Reactant gets incredibly slow when doing some matmuls with untraced arrays.
-    # See e.g.
-    #  - https://github.com/EnzymeAD/Reactant.jl/issues/3167
-    #  - https://github.com/EnzymeAD/Reactant.jl/issues/3195
-    # and there are probably more examples which we haven't found. So we just blanket-trace
-    # the model args here.
-    model_args = Reactant.to_rarray(model.args)
-    conditioned = Reactant.to_rarray(model.conditioned)
-
     lp_func = WrenCore._VecModelLP(
-        model.evaluation_fn,
-        model_args,
-        conditioned,
-        model.enzyme_copy_argnames,
+        device_model.evaluation_fn,
+        device_model.args,
+        device_model.conditioned,
+        device_model.enzyme_copy_argnames,
         # TODO(penelopeysm): We'll conservatively copy the model args here just like we do
         # with Enzyme. However, I'm unsure if Enzyme-MLIR requires it.
         WrenCore.EvalContext{true}(),
