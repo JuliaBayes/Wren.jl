@@ -1,3 +1,13 @@
+# 0.2.3
+
+Allow globally setting the progress backend by passing either `true` (default), `false` (none), an `AbstractBackend` or a tuple thereof to `set_backend!`.
+
+The default varies depending on the environment Julia is running in. 
+
+- Pluto and VSCode `ProgressLoggingBackend`
+- IJulia and non-terminal stdout `PlainTextBackend`
+- otherwise `TermBackend`.
+
 # 0.2.2
 
 Wren now re-exports `TermBackend`, `ProgressLoggingBackend`, and `PlainTextBackend` from MCMCProgress.jl. (#328)

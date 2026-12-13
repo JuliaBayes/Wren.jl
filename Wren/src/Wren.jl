@@ -138,7 +138,7 @@ using LinearAlgebra: I, Diagonal, Symmetric
 export I, Diagonal, Symmetric
 
 using MCMCProgress: TermBackend, ProgressLoggingBackend, PlainTextBackend
-export TermBackend, ProgressLoggingBackend, PlainTextBackend
+export TermBackend, ProgressLoggingBackend, PlainTextBackend, set_backend!
 
 using FlexiChains:
     Wide,

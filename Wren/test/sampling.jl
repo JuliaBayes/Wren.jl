@@ -122,6 +122,24 @@ end
         end
         @test sibling_finished[]
     end
+
+    @testset "set_backend!" begin
+        try
+            set_backend!(false)
+            @test Wren.progress_backends(true) == ()
+            set_backend!(PlainTextBackend())
+            @test only(Wren.progress_backends(true)) isa PlainTextBackend
+            set_backend!((TermBackend(), PlainTextBackend()))
+            @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
+            @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
+                  ProgressLoggingBackend
+            @test Wren.progress_backends(false) == ()
+            set_backend!(true)
+            @test length(Wren.progress_backends(true)) == 1
+        finally
+            set_backend!(true)
+        end
+    end
 end
 
 end # module WrenSamplingTests
