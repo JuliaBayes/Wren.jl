@@ -2,11 +2,11 @@
 
 Allow globally setting the progress backend by passing either `true` (default), `false` (none), an `AbstractBackend` or a tuple thereof to `set_backend!`.
 
-The default varies depending on the environment Julia is running in. 
+The default varies depending on the environment Julia is running in.
 
-- Pluto and VSCode `ProgressLoggingBackend`
-- IJulia and non-terminal stdout `PlainTextBackend`
-- otherwise `TermBackend`.
+  - Pluto and VSCode `ProgressLoggingBackend`
+  - IJulia and non-terminal stdout `PlainTextBackend`
+  - otherwise `TermBackend`.
 
 # 0.2.2
 
