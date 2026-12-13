@@ -93,11 +93,14 @@ end
 
 const ReactantWrenModel = WrenCore.VecModel{M,A} where {M<:WrenCore.Model,A<:AutoReactant}
 _to_host(x::Reactant.ConcreteRNumber{T}) where {T} = T(x)
+function _prepare_params(vecmodel::ReactantWrenModel, params::AbstractVector)
+    return Reactant.to_rarray(convert(typeof(vecmodel.sample), params))
+end
 function WrenCore.lp(vecmodel::ReactantWrenModel, params::AbstractVector)
-    return _to_host(vecmodel.adprep.primal(Reactant.to_rarray(params)))
+    return _to_host(vecmodel.adprep.primal(_prepare_params(vecmodel, params)))
 end
 function WrenCore.lp_and_grad(vecmodel::ReactantWrenModel, params::AbstractVector)
-    value, grad = vecmodel.adprep.value_and_gradient(Reactant.to_rarray(params))
+    value, grad = vecmodel.adprep.value_and_gradient(_prepare_params(vecmodel, params))
     return _to_host(value), Array(grad)
 end
 function WrenCore.lp_and_grad!(
