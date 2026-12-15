@@ -1,6 +1,6 @@
 # 0.2.8
 
-Prevent `@batch` from vectorising loops where iterations were not provablyindependent. (#433, #435)
+Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
 
 # 0.2.7
 
