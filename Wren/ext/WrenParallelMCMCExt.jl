@@ -106,11 +106,6 @@ function _check_hvp_backend(adtype::DI.AbstractADType, sampler::WrenMALASampler)
     return nothing
 end
 
-#=
-With `AutoReactant()`, ParallelMCMC traces the log density and differentiates it itself, so
-the `VecModel` needs no AD preparation. Its arguments stay ordinary arrays, which Reactant
-compiles into the program as constants.
-=#
 _vecmodel_adtype(adtype::DI.AbstractADType) = adtype
 _vecmodel_adtype(::AutoReactant) = nothing
 
@@ -153,11 +148,6 @@ struct WrenGradient{V<:VecModel}
 end
 (f::WrenGradient)(x::AbstractVector) = last(lp_and_grad(f.vecmodel, x))
 
-#=
-Hessian-vector products of the same function that `lp_and_grad` differentiates, prepared
-once. Differentiating `_vecmodel_lp` with its constant arguments, rather than the gradient
-function, means that Wren copies the model arguments exactly as it does for gradients.
-=#
 struct WrenHVP{V<:VecModel,B<:DI.AbstractADType,C<:WrenCore.EvalContext,P}
     vecmodel::V
     backend::B

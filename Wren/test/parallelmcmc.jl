@@ -8,8 +8,7 @@ using StableRNGs: StableRNG
 using Test
 import Enzyme, ForwardDiff, Reactant
 
-# Check that the mean and variance of `samples` (an iter × chain matrix) agree with the
-# expected values, to within a tolerance derived from the Monte Carlo standard error.
+# test moments are within MC error
 function test_moments(samples, expected_mean, expected_var; nmcse=5)
     @test abs(mean(samples) - expected_mean) < nmcse * mcse(samples)
     @test abs(var(samples) - expected_var) < nmcse * mcse(samples; kind=var)
