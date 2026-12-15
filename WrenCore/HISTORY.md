@@ -1,6 +1,6 @@
 # 0.2.8
 
-Fixed incorrect log densities when `@batch` loops read samples from earlier iterations. (#433)
+Prevent `@batch` from vectorising loops where iterations were not provablyindependent. (#433, #435)
 
 # 0.2.7
 
