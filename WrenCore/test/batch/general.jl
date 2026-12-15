@@ -86,7 +86,8 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
-    @testset "loop-carried dependencies (#433)" begin
+    @testset "loop-carried dependencies" begin
+        # https://github.com/JuliaBayes/Wren.jl/issues/433
         @wren function fixed_index()
             x = zeros(2)
             @batch for i in 1:2
@@ -98,10 +99,95 @@ fcategorical(ps) = Categorical(ps)
         @test logjoint(fixed_index(), VarNamedTuple(; x)) ≈ expected
         @test logjoint(fixed_index() | (; x), VarNamedTuple()) ≈ expected
 
-        @test_throws WrenCore.CannotBatch @macroexpand @wren function forced()
-            x = zeros(2)
-            @batch force=true for i in 1:2
-                x[i] ~ Normal(x[1], 1.0)
+        @testset "detection with force=true" begin
+            # Batching is decided when the macro is expanded, so there's no need to run
+            # the models.
+            function expand_forced(loop)
+                return macroexpand(@__MODULE__, :(@wren function f()
+                    @batch force=true $loop
+                end))
+            end
+            LoopDependencyError = WrenCore.CannotBatch{WrenCore.LoopDependency}
+
+            # Independent iterations
+            for loop in (
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe y[i] ~ Normal(x[i], x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[i]] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i][j] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe x[i] ~ Normal()
+                    end
+                ),
+            )
+                @test expand_forced(loop) isa Expr
+            end
+
+            # Dependent iterations
+            for loop in (
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal(x[i-1])
+                    end
+                ),
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal()
+                        y[i] ~ Normal(x[i], x[i-1])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[1])
+                    end
+                ),
+                # read before being sampled in the same iteration
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        @observe y[i] ~ Normal(x[i])
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[1]] ~ Normal()
+                    end
+                ),
+            )
+                @test_throws LoopDependencyError expand_forced(loop)
             end
         end
 

@@ -5,56 +5,162 @@ using Accessors: Accessors
 get_used_symbols(::Any) = Set{Symbol}() # literals etc
 get_used_symbols(::QuoteNode) = Set{Symbol}()
 get_used_symbols(symbol::Symbol) = Set([symbol])
-get_used_symbols(x, _) = get_used_symbols(x)
-function get_used_symbols(expr::Union{Expr,WrenExpr}, local_refs=())
-    if expr.head === :ref &&
-       !isempty(local_refs) &&
-       _wren_expr_to_display_expr(expr) in local_refs
-        return Set{Symbol}()
-    end
+function get_used_symbols(expr::Union{Expr,WrenExpr})
     # Skip names of keyword arguments and names of macros
     args_to_check = if expr.head === :kw || expr.head === :macrocall
         expr.args[2:end]
     else
         expr.args
     end
-    return union(Set{Symbol}(), get_used_symbols.(args_to_check, Ref(local_refs))...)
+    return union(Set{Symbol}(), get_used_symbols.(args_to_check)...)
 end
 get_used_symbols(stmt::OtherStatement) = get_used_symbols(stmt.expr)
 function get_used_symbols(::AbstractWrenExpr)
     @_issue_error("unhandled node in get_used_symbols")
 end
 
-get_lhs_index_symbols(::Symbol, local_refs=()) = Set{Symbol}()
-function get_lhs_index_symbols(expr::Expr, local_refs=())
+get_lhs_index_symbols(::Symbol) = Set{Symbol}()
+# For a lhs (or part of one) erased by `erase_subexprs`
+get_lhs_index_symbols(::Nothing) = Set{Symbol}()
+function get_lhs_index_symbols(expr::Expr)
     return if Meta.isexpr(expr, :ref)
-        union(
-            get_lhs_index_symbols(expr.args[1], local_refs),
-            get_used_symbols.(expr.args[2:end], Ref(local_refs))...,
-        )
+        union(get_lhs_index_symbols(expr.args[1]), get_used_symbols.(expr.args[2:end])...)
     elseif Meta.isexpr(expr, :.)
-        get_lhs_index_symbols(expr.args[1], local_refs)
+        get_lhs_index_symbols(expr.args[1])
     else
-        get_used_symbols(expr, local_refs)
+        get_used_symbols(expr)
     end
 end
 
-# Batching evaluates each statement for all iterations before the next statement.
-# A read of x[i] is safe after x[i] has been sampled in the same iteration.
-function batch_dependency(body, idx)
-    sampled = Set(s.lhs_top_level_symbol for s in body.args if s isa Sample)
-    isempty(sampled) && return nothing
-    local_refs = Set{Expr}()
-    for stmt in body.args
-        stmt isa Union{Sample,Observe} || continue
-        reads = get_used_symbols(stmt.rhs, local_refs)
-        lhs_symbols = stmt isa Sample ? get_lhs_index_symbols : get_used_symbols
-        union!(reads, lhs_symbols(stmt.lhs, local_refs))
-        for sym in reads
-            sym in sampled && return sym
+"""
+    same_expr(a, b)
+
+Check whether `a` and `b` are structurally equal, treating `Expr` and `WrenExpr` nodes
+with the same head and arguments as equal. This allows a raw `Expr` (e.g. the lhs of a
+`Sample`) to be compared with a lowered `WrenExpr` (e.g. part of its rhs).
+"""
+same_expr(a, b) = isequal(a, b)
+function same_expr(a::Union{Expr,WrenExpr}, b::Union{Expr,WrenExpr})
+    return a.head === b.head &&
+           length(a.args) == length(b.args) &&
+           all(splat(same_expr), zip(a.args, b.args))
+end
+
+"""
+    erase_subexprs(expr, targets)
+
+Replace every subexpression of `expr` that is structurally equal (as defined by `same_expr`)
+to one of `targets` with `nothing`.
+
+```julia
+julia> erase_subexprs(:(x[i] + y[i]), [:(x[i])])
+:(nothing + y[i])
+
+julia> erase_subexprs(:(f(x[i], x[j]) * x[i - 1]), [:(x[i]), :(x[j])])
+:(f(nothing, nothing) * x[i - 1])
+
+julia> erase_subexprs(:(x[i]), [:(x[i])])  # can erase the whole expression
+
+```
+"""
+erase_subexprs(x, _) = x
+function erase_subexprs(expr::Expr, targets)
+    any(target -> same_expr(expr, target), targets) && return nothing
+    return Expr(expr.head, map(arg -> erase_subexprs(arg, targets), expr.args)...)
+end
+function erase_subexprs(expr::WrenExpr, targets)
+    any(target -> same_expr(expr, target), targets) && return nothing
+    return WrenExpr(expr.head, map(arg -> erase_subexprs(arg, targets), expr.args))
+end
+
+"""
+    find_loop_carried_symbol(body, idx)
+
+Attempt to prove that iterations of a batched for loop are independent.
+
+In the following example:
+
+```julia
+@batch for i in 1:N
+    stmt1
+    stmt2
+end
+```
+
+`body_stmts` is `[stmt1, stmt2]` (possibly with some `LineNumberNode`s, which we ignore),
+and `idx` is `:i`.
+
+If a symbol `sym` is sampled in one iteration and used in a later iteration, then the
+iterations are not (provably) independent. In such cases this function will return that
+symbol. For example, in
+
+```julia
+@batch for i in 2:N
+    x[i] ~ Normal(x[i - 1])
+end
+```
+
+this function will return `:x`.
+
+If no such symbol can be found, then the iterations must be independent and this function
+will return `nothing`.
+
+!!! warning "Syntactic analysis does not handle aliasing"
+
+    This function operates on a purely syntactic level and thus cannot detect, for example,
+when different symbols refer to the same underlying memory.
+
+!!! warning "Syntactic analysis can be conservative"
+
+    This function may return a `Symbol` even if the iterations are actually independent.
+This is because at the syntax level we don't have the ability to prove independence of
+different indices (for example, `x[i]` and `x[i - 1]` are independent for different values
+of `i`, but this function will not prove that).
+"""
+function find_loop_carried_symbol(body_stmts::Vector, idx::Symbol)
+    sampled_syms = Set(s.lhs_top_level_symbol for s in body_stmts if s isa Sample)
+    isempty(sampled_syms) && return nothing
+
+    # This accumulates indexing expressions which were sampled earlier in the same
+    # iteration, e.g. `x[i] ~ dist`.
+    sampled_exprs = Expr[]
+
+    for stmt in body_stmts
+        if stmt isa LineNumberNode
+            continue
+        elseif !(stmt isa Union{Sample,Observe})
+            # Should have been checked previously.
+            @_issue_error("unexpected statement in batched for loop body: $stmt")
+        end
+
+        # Determine which symbols are read from in this statement. This includes all rhs
+        # symbols, as well as all lhs symbols except for the top-level lhs symbol (e.g. `x`
+        # in `x[i] ~ Normal()`), which is only written to.
+        # 
+        # Note that we discount subexpressions corresponding to LHS's of previous Sample
+        # statements, because it's safe to read them again. e.g. in
+        #
+        #     x[i] ~ Normal(...)
+        #     y[i] ~ Normal(x[i])
+        #
+        # `x[i]` will be added to `sampled_exprs`, and when we process the second statement
+        # we ignore the fact that it shows up again.
+        rhs_symbols = get_used_symbols(erase_subexprs(stmt.rhs, sampled_exprs))
+        lhs_symbols = if stmt isa Sample
+            # TODO(penelopeysm): in practice, `Sample` statements can still be observes if
+            # they are conditioned on, so this is again too conservative. The problem is
+            # that the model can't determine this until runtime, so the codegen becomes a
+            # lot uglier as we have to introduce a branch.
+            get_lhs_index_symbols(erase_subexprs(stmt.lhs, sampled_exprs))
+        else
+            get_used_symbols(erase_subexprs(stmt.lhs, sampled_exprs))
+        end
+        read_symbols = union(rhs_symbols, lhs_symbols)
+        for sym in read_symbols
+            sym in sampled_syms && return sym
         end
         if stmt isa Sample && Meta.isexpr(stmt.lhs, :ref) && idx in stmt.lhs.args[2:end]
-            push!(local_refs, stmt.lhs)
+            push!(sampled_exprs, stmt.lhs)
         end
     end
     return nothing
