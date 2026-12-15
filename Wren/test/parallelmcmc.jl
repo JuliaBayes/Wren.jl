@@ -4,9 +4,12 @@ using Wren
 using Wren.Dists
 using ParallelMCMC:
     ParallelMCMC, sample, MALASampler, AdaptiveMALASampler, ParallelMALASampler
+using LinearAlgebra: cholesky
+using PosteriorDB: PosteriorDB
 using StableRNGs: StableRNG
+using Statistics: cov
 using Test
-import Enzyme, ForwardDiff, Reactant
+import Enzyme, FlexiChains, ForwardDiff, Reactant
 
 # test moments are within MC error
 function test_moments(samples, expected_mean, expected_var; nmcse=5)
@@ -33,6 +36,28 @@ end
         @observe y[i] ~ Normal(buf[1], σ)
     end
     @track μ2 = μ^2
+end
+
+# Tunes a step size and a preconditioner. MALA mixes badly without one if the parameters have
+# very different scales. Each pilot run is preconditioned with the covariance of the last.
+function tune(rng, model; rounds=4)
+    vecmodel = VecModel(model, nothing)
+    cholM, init = nothing, nothing
+    for round in 1:rounds
+        pilot = sample(
+            rng,
+            model,
+            AdaptiveMALASampler(1e-3; cholM),
+            2000;
+            num_warmup=2000,
+            init,
+            progress=false,
+        )
+        draws = vec(FlexiChains.parameters_at(pilot))
+        init = last(draws)
+        round == rounds && return last(pilot[:step_size]), cholM, init
+        cholM = cholesky(cov(stack(x -> vector_parameters(vecmodel, x), draws); dims=2))
+    end
 end
 
 @testset "ParallelMCMC" begin
@@ -108,6 +133,30 @@ end
         )
         test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
         @test chain[:log_density] ≈ chain[:logjoint] .+ log.(chain[@vn(λ)])
+    end
+
+    @testset "$name matches its PosteriorDB reference" for name in (
+        "eight_schools-eight_schools_noncentered",
+        "sblri-blr",
+        "arK-arK",
+    )
+        rng = StableRNG(1)
+        pdb_model = posteriordb_model(name)
+        reference = FlexiChains.from_posteriordb(name)
+        epsilon, cholM, init = tune(rng, pdb_model)
+        chain = sample(
+            rng,
+            pdb_model,
+            ParallelMALASampler(epsilon; cholM),
+            10_000;
+            adtype=AutoReactant(),
+            init,
+            progress=false,
+        )
+        for vn in FlexiChains.parameters(reference), i in eachindex(first(reference[vn]))
+            expected = getindex.(reference[vn], i)
+            test_moments(getindex.(chain[vn], i), mean(expected), var(expected))
+        end
     end
 
     @testset "models that write into their arguments" begin
