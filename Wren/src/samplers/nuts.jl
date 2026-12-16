@@ -11,10 +11,8 @@ mutable struct ChainReporter
     const chain_index::Int
     phase::Union{MCMCProgress.Phase,Nothing}
     warmup_phase_counter::Int
+    ChainReporter(run, chain_index) = new(run, chain_index, nothing, 0)
 end
-
-ChainReporter(run::RunProgress, chain_index::Integer) =
-    ChainReporter(run, chain_index, nothing, 0)
 
 function DynamicHMC.make_mcmc_reporter(
     reporter::ChainReporter,
