@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenario
+import DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -20,11 +20,10 @@ test_dist(
     WrenDists.Multinomial(10, [0.2, 0.3, 0.5]),
     Distributions.Multinomial(10, [0.2, 0.3, 0.5]);
     plaice_zero_allocs=(to_vec, from_vec, to_unconstrained_vec, from_unconstrained_vec),
-    # https://github.com/JuliaDiff/ReverseDiff.jl/issues/289
-    skipped_adtypes=["ReverseDiff", "ReverseDiffCpl"],
-    other_ad_testcases=(
-        let f(x) = logdensityof(WrenDists.Multinomial(10, x), [2, 3, 5])
-            ADTestCase(f, [0.2, 0.3, 0.5], (), ("ReverseDiff", "ReverseDiffCpl"))
-        end,
-    ),
+    other_ad_scenarios=[
+        gradient_scenario(
+            x -> logdensityof(WrenDists.Multinomial(10, x), [2, 3, 5]),
+            [0.2, 0.3, 0.5],
+        ),
+    ],
 )

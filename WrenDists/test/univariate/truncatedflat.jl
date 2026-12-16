@@ -1,6 +1,6 @@
 using WrenDists
 using WrenDists: logdensityof, test_dist
-import DifferentiationInterface as DI
+import DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff

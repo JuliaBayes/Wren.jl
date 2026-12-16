@@ -1,6 +1,6 @@
 using WrenDists
-using WrenDists: logdensityof, test_dist, ADTestCase
-import DifferentiationInterface as DI
+using WrenDists: logdensityof, test_dist, gradient_scenario
+import DifferentiationInterfaceTest
 using Distributions
 using ForwardDiff
 using ReverseDiff
@@ -23,11 +23,12 @@ for (μ, σ) in ((0.0, 2.0), (-1.5, 0.7), (1.0, 2.0))
         WrenDists.HalfNormal(μ, σ),
         truncated(Distributions.Normal(μ, σ); lower=0);
         plaice_zero_allocs=(from_vec, from_unconstrained_vec),
-        other_ad_testcases=(
-            let f(x) = logdensityof(WrenDists.HalfNormal(x[1], x[2]), 1.0)
-                ADTestCase(f, [μ, σ], (), ())
-            end,
-        ),
+        other_ad_scenarios=[
+            gradient_scenario(
+                x -> logdensityof(WrenDists.HalfNormal(x[1], x[2]), 1.0),
+                [μ, σ],
+            ),
+        ],
     )
 end
 
