@@ -1,3 +1,7 @@
+# 0.2.4
+
+Wren models can now be sampled with the MALA samplers of [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/). (#432)
+
 # 0.2.3
 
 Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
