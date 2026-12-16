@@ -1,3 +1,7 @@
+# 0.2.8
+
+Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)

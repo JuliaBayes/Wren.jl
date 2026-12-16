@@ -10,10 +10,10 @@ mutable struct ChainReporter
     const run::RunProgress
     const chain_index::Int
     phase::Union{MCMCProgress.Phase,Nothing}
-end
+    warmup_phase_counter::Int
 
-ChainReporter(run::RunProgress, chain_index::Integer) =
-    ChainReporter(run, Int(chain_index), nothing)
+    ChainReporter(run, chain_index) = new(run, chain_index, nothing, 0)
+end
 
 function DynamicHMC.make_mcmc_reporter(
     reporter::ChainReporter,
@@ -22,11 +22,14 @@ function DynamicHMC.make_mcmc_reporter(
     meta...,
 )
     close_phases!(reporter)
-    reporter.phase = open_phase!(
-        chain_at(reporter.run, reporter.chain_index),
-        currently_warmup ? "Warmup" : "Sampling",
-        Determinate(total_steps),
-    )
+    label = if currently_warmup
+        reporter.warmup_phase_counter += 1
+        "Warmup stage $(reporter.warmup_phase_counter)"
+    else
+        "Sampling"
+    end
+    chain_progress = chain_at(reporter.run, reporter.chain_index)
+    reporter.phase = open_phase!(chain_progress, label, Determinate(total_steps))
     return reporter
 end
 

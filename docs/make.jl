@@ -57,6 +57,7 @@ makedocs(;
             "tutorials/submodels.md",
             "tutorials/mcmc.md",
             "tutorials/workflow.md",
+            "tutorials/bayesian-cnn.md",
         ],
         "How-tos" => [
             "howtos/vecmodel.md",
