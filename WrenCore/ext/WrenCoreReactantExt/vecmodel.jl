@@ -1,12 +1,3 @@
-module WrenCoreReactantExt
-
-using ADTypes: AutoEnzyme, AutoReactant
-using Enzyme: Enzyme
-using Reactant: Reactant
-using WrenCore: WrenCore
-
-include("reactant_evaluation.jl")
-
 """
     ReactantPrep
 
@@ -106,5 +97,3 @@ function WrenCore.lp_and_grad!(
     copyto!(grad, allocating_grad)
     return value, grad
 end
-
-end # module WrenCoreReactantExt

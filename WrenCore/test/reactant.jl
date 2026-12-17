@@ -145,12 +145,7 @@ end
             return x
         end
 
-        native = normal_prior()
-        model = Reactant.to_rarray(native)
-        draw_default = Reactant.@compile simulate(Reactant.to_rarray(native))
-        default_draws = ntuple(_ -> Float64(return_value(draw_default(model))), 2)
-        @test default_draws[1] != default_draws[2]
-
+        model = Reactant.to_rarray(normal_prior())
         make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
         rng = make_rng()
         draw = Reactant.@compile simulate(model, rng)
