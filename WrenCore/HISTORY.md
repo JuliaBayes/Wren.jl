@@ -1,3 +1,7 @@
+# 0.2.8
+
+In the Reactant extension, convert parameter vectors passed to `lp` and `lp_and_grad` back to the type that AD preparation was performed with. (#439)
+
 # 0.2.7
 
 Add a `force=true` test to the `@batch` macro to make it easier to test that statements are actually being batched. (#399)
