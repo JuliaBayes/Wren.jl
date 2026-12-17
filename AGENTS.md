@@ -1,5 +1,7 @@
 # Instructions for Agents
 
+## Development
+
   - **Always** use a temporary environment with Wren and/or WrenCore dev'd into it to run code.
     This avoids adding deps into Wren itself.
     For example, Distributions is not a dependency of Wren and should not be added as such.
@@ -11,6 +13,13 @@
     No need to import them.
 
   - When doing MCMC sampling **always** use the `progress=false` keyword argument unless you are working on the progress logging code itself.
+
+## Writing tests
+
+  - When adding new tests, always strive to test user-facing behaviour rather than package internals.
+    In general, tests should be thought of as enforcing the public API of Wren.
+
+    It is sometimes useful to carry out unit tests on internal functions if this provides extra certainty that higher-level functionality built on top of it is correct but this should only be done if it's not possible to test the higher-level functionality directly.
 
 # Overview
 

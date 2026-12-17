@@ -1,3 +1,7 @@
+# 0.2.3
+
+Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
+
 # 0.2.2
 
 Wren now re-exports `TermBackend`, `ProgressLoggingBackend`, and `PlainTextBackend` from MCMCProgress.jl. (#328)

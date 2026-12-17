@@ -135,7 +135,7 @@ end
 
     @testset "invalid positions" begin
         @test occursin(
-            "@track is not supported inside @batch",
+            "@batch loop body can only contain",
             wren_error(:(function f(N)
                 @batch for i in 1:N
                     @track x = i

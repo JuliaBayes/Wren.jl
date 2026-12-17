@@ -1,6 +1,10 @@
-# 0.2.8
+# 0.2.9
 
 In the Reactant extension, convert parameter vectors passed to `lp` and `lp_and_grad` back to the type that AD preparation was performed with. (#439)
+
+# 0.2.8
+
+Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
 
 # 0.2.7
 
