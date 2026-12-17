@@ -93,7 +93,6 @@ end
 
 const ReactantWrenModel = WrenCore.VecModel{M,A} where {M<:WrenCore.Model,A<:AutoReactant}
 _to_host(x::Reactant.ConcreteRNumber{T}) where {T} = T(x)
-
 function WrenCore.lp(vecmodel::ReactantWrenModel, params::AbstractVector)
     prepared_params = Reactant.to_rarray(convert(typeof(vecmodel.sample), params))
     return _to_host(vecmodel.adprep.primal(prepared_params))
