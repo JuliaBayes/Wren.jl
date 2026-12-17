@@ -13,6 +13,7 @@ include("samplers/mh/rwm.jl")
 include("samplers/mh/ram.jl")
 include("samplers/mh/am.jl")
 include("samplers/mh/dram.jl")
+include("samplers/mh/reactant_walk.jl")
 export prior, nuts, AbstractInitialization, FindFiniteDensity
 export independent_mh, rwm, ram, am, dram
 

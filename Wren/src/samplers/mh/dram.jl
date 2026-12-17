@@ -16,6 +16,7 @@ end
         progress::ProgressSpec=true,
         track=AllQuantities(),
         max_init_attempts::Integer=1000,
+        with_reactant::Bool=false,
     ) -> FlexiChains.VNChain
 
 Delayed Rejection Adaptive Metropolis for fixed, continuous latents
@@ -26,6 +27,7 @@ Delayed Rejection Adaptive Metropolis for fixed, continuous latents
 - `step_size` sets the initial proposal standard deviation in unconstrained space.
   The default is `2.38 / sqrt(d)` in `d` dimensions.
 - `max_init_attempts` caps the prior draws used to find a finite starting log density.
+- `with_reactant=true` runs transitions on the device.
 """
 function dram(args...; warmup::Integer=1000, second_scale::Real=0.5, kwargs...)
     0 < second_scale < 1 || throw(ArgumentError("second_scale must be in (0, 1)"))
@@ -48,3 +50,25 @@ end
 
 _walk_stats(::_DRAM, log_density, stage) =
     (; accepted=stage != 0, log_density, accepted_stage=stage)
+
+function _device_dram_first(rng, log_density, current, first)
+    valid = first.density < Inf
+    return first.proposal, first.density, ifelse(valid, 1, 0), !valid
+end
+
+function _device_dram_retry(scale, rng, log_density, current, first)
+    (; x, density, factor) = current
+    retry = scale .* Random.randn(rng, eltype(x), length(x))
+    second = _device_proposal(x, factor, retry)
+    second_density = _device_walk_score(log_density, second)
+    noise = (; first=first.noise, retry)
+    log_alpha2 = _delayed_log_acceptance(
+        density,
+        first.density,
+        second_density,
+        first.log_alpha,
+        noise,
+    )
+    accepted = log(Random.rand(rng)) < log_alpha2
+    return second, second_density, ifelse(accepted, 2, 0), !(second_density < Inf)
+end

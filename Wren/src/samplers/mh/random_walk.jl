@@ -11,12 +11,12 @@ function _random_walk(
     if step_size !== nothing && !(0 < step_size < Inf)
         throw(ArgumentError("step_size must be finite and positive"))
     end
-    results, stats = _mh_chains(args...; kwargs...) do rng, model, chain, opts
+    results, stats = _mh_chains(args...; kwargs...) do backend, rng, model, chain, opts
         source = _ContinuousPrior(FromPrior(rng))
         vm = VecModel(model, nothing; latent_source=source)
         vm.dimension > 0 ||
             throw(ArgumentError("Random-walk samplers require latent variables"))
-        _walk_chain(alg, source, vm, chain, (; opts..., step_size, warmup))
+        _walk_chain(backend, alg, source, vm, chain, (; opts..., step_size, warmup))
     end
     return to_flexichain(results, stats)
 end
@@ -35,7 +35,7 @@ function WrenCore.get_latent(source::_ContinuousPrior, vn::VarName, dist, site::
     return get_latent(source.source, vn, dist, site)
 end
 
-function _walk_chain(alg, source, vm, chain, options)
+function _walk_chain(::Nothing, alg, source, vm, chain, options)
     (; niters, warmup, step_size, track, max_init_attempts) = options
     rng = source.source.rng
     logp = Base.Fix1(lp, vm)

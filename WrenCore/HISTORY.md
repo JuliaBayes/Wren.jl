@@ -1,3 +1,7 @@
+# 0.2.9
+
+Add Reactant support for Metropolis–Hastings transitions and prior draws.
+
 # 0.2.8
 
 Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
