@@ -1,7 +1,3 @@
-# 0.2.9
-
-Support sampler statistics on chains built from `VarNamedTuple` draws. (#310)
-
 # 0.2.8
 
 Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)

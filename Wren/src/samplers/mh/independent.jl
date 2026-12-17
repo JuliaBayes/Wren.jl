@@ -1,5 +1,4 @@
-using StatsAPI: loglikelihood
-using VarNames: VarNamedTuple, parameters
+using FlexiChains: Extra, VNChain
 
 """
     independent_mh(
@@ -17,74 +16,52 @@ Independent Metropolis–Hastings with prior proposals.
 - `max_init_attempts` caps the prior draws used to find a finite starting log likelihood.
 - The chain records `loglikelihood` and `accepted`.
 """
-independent_mh(model::WrenCore.Model, niters::Integer, nchains::Integer=1; kwargs...) =
-    independent_mh(Random.default_rng(), model, niters, nchains; kwargs...)
-function independent_mh(
-    rng::Random.AbstractRNG,
-    model::WrenCore.Model,
-    niters::Integer,
-    nchains::Integer=1;
-    progress::ProgressSpec=true,
-    track=AllQuantities(),
-    max_init_attempts::Integer=1000,
-)
-    _check_mh_arguments(niters, nchains, max_init_attempts)
-
-    options = (; track=WrenCore.to_tq_spec(track), max_init_attempts)
-    results, stats = _run_mh_chains(rng, model, nchains, progress) do chain_rng, run, j
-        chain_model = WrenCore._copy_for_thread(model)
-        _independent_mh_chain(chain_rng, chain_model, niters, run, j, options)
+function independent_mh(args...; kwargs...)::VNChain
+    results, stats = _mh_chains(_independent_chain, args...; kwargs...)
+    # ImmutableDict iterates in reverse insertion order.
+    extras = Base.ImmutableDict{Extra,Matrix}()
+    for name in reverse(keys(first(stats)))
+        extras = Base.ImmutableDict(extras, Extra(name) => map(s -> s[name], stats))
     end
-    return WrenCore._to_flexichain(results, stats)
+    return merge(to_flexichain(results), VNChain(size(results)..., extras))
 end
 
-function _independent_mh_chain(rng, model, niters, run, j, options)
-    (; track, max_init_attempts) = options
-    source = WrenCore.FromPrior(rng)
-    current, _ = _mh_start(max_init_attempts, "log likelihood") do _
-        draw = _independent_mh_draw(source, model, track)
-        return draw, draw.loglikelihood
+_recorded_parameters(accs) = merge(tracked_quantities(accs), parameters(accs))
+
+function _independent_record(source, model, track, scores...)
+    accs =
+        AccumulatorTuple(ParamsAccumulator(), TrackedQuantityAccumulator(track), scores...)
+    return evaluate(model, source, OriginalSpace(), accs, EvalContext{false}())
+end
+
+function _independent_chain(rng, model, chain, options)
+    (; niters, max_init_attempts, track) = options
+    source = FromPrior(rng)
+    function draw(_)
+        value, accs = _independent_record(source, model, track, LogLikelihoodAccumulator())
+        ll = loglikelihood(accs)
+        ll < Inf || throw(DomainError(ll, "Expected finite log likelihood or -Inf"))
+        return (value, accs), ll
     end
+    initial, ll = _mh_start(draw, max_init_attempts, "log likelihood")
     results = Vector{VarNamedTuple}(undef, niters)
     stats = Vector{NamedTuple{(:accepted, :return_value, :loglikelihood)}}(undef, niters)
-    _mh_phase(run, j, "Sampling", niters, current) do phase, current
-        params = _recorded_parameters(current.accs)
+    _mh_phase(chain, "Sampling", niters, initial, ll) do phase, current, score
+        return_value, accs = current
+        params = _recorded_parameters(accs)
         for i in 1:niters
-            proposal = _independent_mh_draw(source, model, track)
-            # The proposal density is the prior, so only the likelihood ratio remains.
-            accepted = log(rand(rng)) < proposal.loglikelihood - current.loglikelihood
+            proposal, proposed = draw(i)
+            # The prior cancels in the acceptance ratio.
+            accepted = log(rand(rng)) < proposed - score
             if accepted
-                current = proposal
-                params = _recorded_parameters(current.accs)
+                return_value, accs = proposal
+                params = _recorded_parameters(accs)
+                score = proposed
             end
             results[i] = params
-            stats[i] = (; accepted, current.return_value, current.loglikelihood)
+            stats[i] = (; accepted, return_value, loglikelihood=score)
             phase === nothing || advance!(phase, i)
         end
     end
     return results, stats
-end
-
-_recorded_parameters(accs) = merge(WrenCore.tracked_quantities(accs), parameters(accs))
-
-function _independent_mh_record(source, model, track, scores...)
-    return WrenCore.evaluate(
-        model,
-        source,
-        WrenCore.OriginalSpace(),
-        WrenCore.AccumulatorTuple(
-            WrenCore.ParamsAccumulator(),
-            WrenCore.TrackedQuantityAccumulator(track),
-            scores...,
-        ),
-        WrenCore.EvalContext{false}(),
-    )
-end
-
-function _independent_mh_draw(source, model, track)
-    return_value, accs =
-        _independent_mh_record(source, model, track, WrenCore.LogLikelihoodAccumulator())
-    ll = loglikelihood(accs)
-    ll < Inf || throw(DomainError(ll, "Expected finite log likelihood or -Inf"))
-    return (; accs, return_value, loglikelihood=ll)
 end

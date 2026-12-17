@@ -1,4 +1,4 @@
-using LinearAlgebra: Symmetric, cholesky, diagind, mul!
+using LinearAlgebra: Symmetric, cholesky, diagind
 
 """
     am(
@@ -22,22 +22,15 @@ Adaptive Metropolis for fixed, continuous latents ([Haario et al.](https://doi.o
 am(args...; warmup::Integer=1000, kwargs...) =
     _random_walk(Val(:am), args...; warmup, kwargs...)
 
-struct _AMCovariance{T}
-    mean::Vector{T}
-    scatter::Matrix{T}
-    scale_squared::T
-    ridge::T
-end
-
-_am_ridge(T, variance) = max(T(1e-6), eps(T)) * variance
 _am_refresh(i, last) = (i >= 25) & ((i % 25 == 0) | last)
 
 function _walk_adaptation(::Val{:am}, x, scale, variance)
     T, d = eltype(x), length(x)
-    return _AMCovariance(copy(x), zeros(T, d, d), abs2(scale), _am_ridge(T, variance))
+    ridge = max(T(1e-6), eps(T)) * variance
+    return (; mean=copy(x), scatter=zeros(T, d, d), scale_squared=abs2(scale), ridge)
 end
 
-function _adapt_walk!(moments::_AMCovariance, factor, x, noise, log_alpha, i, last)
+function _adapt_walk!(moments::NamedTuple, factor, x, noise, log_alpha, i, last)
     # Welford's update includes the initial state and repeats after rejection.
     T = eltype(x)
     delta = x - moments.mean

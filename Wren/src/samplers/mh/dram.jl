@@ -46,5 +46,5 @@ function _delayed_log_acceptance(current, first, second, log_alpha1, noise)
     return ifelse(first < second, min(0, log_ratio), oftype(log_ratio, -Inf))
 end
 
-_random_walk_stats(::_DRAM, log_density, stage) =
+_walk_stats(::_DRAM, log_density, stage) =
     (; accepted=stage != 0, log_density, accepted_stage=stage)
