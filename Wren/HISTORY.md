@@ -1,3 +1,7 @@
+# 0.2.5
+
+Add Robust Adaptive Metropolis (`ram`), Adaptive Metropolis (`am`), and Delayed Rejection Adaptive Metropolis (`dram`).
+
 # 0.2.4
 
 Add independent Metropolis–Hastings (`independent_mh`) and random-walk Metropolis (`rwm`). (#310)

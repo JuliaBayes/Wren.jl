@@ -10,8 +10,11 @@ include("samplers/mh/common.jl")
 include("samplers/mh/independent.jl")
 include("samplers/mh/random_walk.jl")
 include("samplers/mh/rwm.jl")
+include("samplers/mh/ram.jl")
+include("samplers/mh/am.jl")
+include("samplers/mh/dram.jl")
 export prior, nuts, AbstractInitialization, FindFiniteDensity
-export independent_mh, rwm
+export independent_mh, rwm, ram, am, dram
 
 # Distributions
 module Dists
