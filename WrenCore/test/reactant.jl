@@ -1,9 +1,8 @@
-module WrenReactantTests
+module WrenCoreReactantTests
 
 @info "testing reactant.jl"
 
 using ADTypes: AutoReactant
-using Enzyme: Enzyme
 using Reactant
 using Test
 using WrenCore
@@ -12,8 +11,156 @@ using WrenDists
 const offset = 0.3
 shift(x) = x + offset
 
+const adtype = AutoReactant(DEFAULT_AD)
+
 @testset "Reactant" begin
-    adtype = AutoReactant(AutoEnzyme(; mode=Reverse))
+
+    @testset "compiled simulate" begin
+        @wren function two_normal(y)
+            x ~ Normal()
+            @observe y ~ Normal(x)
+        end
+        y = 3.0
+
+        model = two_normal(y)
+        model_rx = Reactant.to_rarray(model)
+        make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
+        rng_rx = make_rng()
+        simulate_rx = Reactant.@compile simulate(model_rx, rng_rx)
+
+        @testset "it runs" begin
+            @test simulate_rx(model_rx, make_rng()) isa Any
+        end
+
+        @testset "obeys rng" begin
+            rng_rx = make_rng()
+
+            res1 = simulate_rx(model_rx, rng_rx)
+            res2 = simulate_rx(model_rx, rng_rx)
+            @test Float64(parameters(res1)[@vn(x)]) != Float64(parameters(res2)[@vn(x)])
+
+            res3 = simulate_rx(model_rx, make_rng())
+            res4 = simulate_rx(model_rx, make_rng())
+            @test Float64(parameters(res3)[@vn(x)]) == Float64(parameters(res4)[@vn(x)])
+        end
+
+        @testset "log-densities are correct" begin
+            for x in (-1.0, 0.0, 1.0)
+                vnt = VarNamedTuple(x=x)
+                expected_logprior = logdensityof(Normal(), x)
+                expected_loglike = logdensityof(Normal(x), y)
+                logprior_rx = @compile logprior(model_rx, vnt)
+                loglike_rx = @compile loglikelihood(model_rx, vnt)
+
+                @test logprior_rx(model_rx, vnt) ≈ expected_logprior
+                @test loglike_rx(model_rx, vnt) ≈ expected_loglike
+            end
+        end
+    end
+
+    @testset "conversion preserves aliases between args/conditioned" begin
+        @wren function aliased_argument(pair, extra)
+            @allowscalar begin
+                pair[1][1] += 1
+                return pair[2][1] + extra[1]
+            end
+        end
+        shared = [0.0]
+        model = aliased_argument((shared, shared), [0.0])
+        conditioned = model | (pair=(shared, shared), extra=shared)
+        for m in (model, conditioned)
+            retval = return_value(deepcopy(m)) # evaluation mutates the model
+            m_rx = Reactant.to_rarray(m)
+            retval_rx = Reactant.@compile return_value(m_rx)
+            @test Float64(retval_rx(m_rx)) == retval
+        end
+    end
+
+    @testset "handling of different key / value types" begin
+        @wren function weird()
+            x ~ Normal()
+            @iid y ~ Normal() size=(2, 3)
+            # TODO(penelopeysm): This breaks if we use z = (; a = [1.0, 2.0]). This
+            # almost certainly needs a VarNamesReactantExt to handle VNT.
+            # https://github.com/JuliaBayes/VarNames.jl/issues/46
+            z = (; a=[1.0])
+            z.a[1] ~ Normal()
+            k = zeros(5)
+            for i in eachindex(k)
+                k[i] ~ Normal()
+            end
+        end
+        model_rx = Reactant.to_rarray(weird())
+        simulate_rx = Reactant.@compile simulate(model_rx)
+        # TODO(penelopeysm): Instead of testing that this just _runs_, we should _really_
+        # like to test that the output (i.e. log-densities, when evaluated at a particular
+        # point) are correct. However, calling `to_rarray(parameters(weird()))` already
+        # fails. Much work is needed.
+        @test simulate_rx(model_rx) isa Any
+    end
+
+    @testset "parameter-dependent bounds" begin
+        @wren function bounded_model(count)
+            upper ~ Exponential()
+            rate ~ Uniform(0.0, upper)
+            @observe count ~ Poisson(rate)
+        end
+
+        bounded = VecModel(
+            bounded_model(3),
+            adtype;
+            latent_source=FromValues(VarNamedTuple(upper=2.0, rate=0.75)),
+        )
+        x = [0.2, 0.5]
+        upper, fraction = exp(x[1]), 1 / (1 + exp(-x[2]))
+        rate = upper * fraction
+        value, gradient = lp_and_grad(bounded, x)
+        @test value ≈
+              -upper + x[1] + log(fraction) + log1p(-fraction) + 3log(rate) - rate -
+              log(6.0)
+        @test gradient ≈ [4 - upper - rate, 1 - 2fraction + (3 - rate) * (1 - fraction)]
+    end
+
+    @testset "repeated evaluation with mutable arguments" begin
+        @wren function mutating_model(buffer, count)
+            rate ~ Exponential()
+            buffer[1] += rate
+            @observe count ~ Poisson(buffer[1])
+        end
+
+        mutating = VecModel(
+            mutating_model([2.0], 3),
+            adtype;
+            lp_function=loglikelihood,
+            latent_source=FromValues(VarNamedTuple(rate=1.5)),
+        )
+        x = [log(0.5)]
+        value, gradient = lp_and_grad(mutating, x)
+        repeated_value, repeated_gradient = lp_and_grad(mutating, x)
+        @test value ≈ repeated_value
+        @test gradient ≈ repeated_gradient
+    end
+
+    @testset "static and traced returns" begin
+        @wren function control_model(y, flag)
+            x ~ Normal()
+            if flag
+                return x
+            end
+            @trace if x > 0
+                if x > 1
+                    @observe y ~ Normal(x)
+                end
+            end
+        end
+
+        initial = FromValues(VarNamedTuple(x=1.0))
+        early = VecModel(control_model(0.2, true), adtype; latent_source=initial)
+        @test lp(early, [2.0]) ≈ logdensityof(Normal(), 2.0)
+        terminal = VecModel(control_model(0.2, false), adtype; latent_source=initial)
+        @test last(lp_and_grad(terminal, [2.0])) ≈ [-3.8]
+    end
+
     @testset "model with branches" begin
         @wren function branch_model(y)
             x ~ Normal()
@@ -106,102 +253,6 @@ shift(x) = x + offset
         end
     end
 
-    @testset "conversion preserves aliases" begin
-        @wren function aliased_argument(pair, extra)
-            @allowscalar begin
-                pair[1][1] += 1
-                return pair[2][1] + extra[1]
-            end
-        end
-        shared = [0.0]
-        model = aliased_argument((shared, shared), [0.0])
-        conditioned = model | (pair=(shared, shared), extra=shared)
-        for m in (model, conditioned)
-            retval = return_value(deepcopy(m)) # evaluation mutates the model
-            m_rx = Reactant.to_rarray(m)
-            retval_rx = Reactant.@compile return_value(m_rx)
-            @test Float64(retval_rx(m_rx)) == retval
-        end
-    end
-
-    @testset "compiled prior draws" begin
-        @wren function normal_prior()
-            x ~ Normal()
-            return x
-        end
-
-        model = Reactant.to_rarray(normal_prior())
-        make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
-        rng = make_rng()
-        draw = Reactant.@compile simulate(model, rng)
-        draw_pair(rng) = ntuple(_ -> Float64(return_value(draw(model, rng))), 2)
-
-        draws = draw_pair(rng)
-        @test draws[1] != draws[2]
-        @test draws == draw_pair(make_rng())
-    end
-
-    @testset "parameter-dependent bounds" begin
-        @wren function bounded_model(count)
-            upper ~ Exponential()
-            rate ~ Uniform(0.0, upper)
-            @observe count ~ Poisson(rate)
-        end
-
-        bounded = VecModel(
-            bounded_model(3),
-            adtype;
-            latent_source=FromValues(VarNamedTuple(upper=2.0, rate=0.75)),
-        )
-        x = [0.2, 0.5]
-        upper, fraction = exp(x[1]), 1 / (1 + exp(-x[2]))
-        rate = upper * fraction
-        value, gradient = lp_and_grad(bounded, x)
-        @test value ≈
-              -upper + x[1] + log(fraction) + log1p(-fraction) + 3log(rate) - rate -
-              log(6.0)
-        @test gradient ≈ [4 - upper - rate, 1 - 2fraction + (3 - rate) * (1 - fraction)]
-    end
-
-    @testset "repeated evaluation with mutable arguments" begin
-        @wren function mutating_model(buffer, count)
-            rate ~ Exponential()
-            buffer[1] += rate
-            @observe count ~ Poisson(buffer[1])
-        end
-
-        mutating = VecModel(
-            mutating_model([2.0], 3),
-            adtype;
-            lp_function=loglikelihood,
-            latent_source=FromValues(VarNamedTuple(rate=1.5)),
-        )
-        x = [log(0.5)]
-        value, gradient = lp_and_grad(mutating, x)
-        repeated_value, repeated_gradient = lp_and_grad(mutating, x)
-        @test value ≈ repeated_value
-        @test gradient ≈ repeated_gradient
-    end
-
-    @testset "static and traced returns" begin
-        @wren function control_model(y, flag)
-            x ~ Normal()
-            if flag
-                return x
-            end
-            @trace if x > 0
-                if x > 1
-                    @observe y ~ Normal(x)
-                end
-            end
-        end
-
-        initial = FromValues(VarNamedTuple(x=1.0))
-        early = VecModel(control_model(0.2, true), adtype; latent_source=initial)
-        @test lp(early, [2.0]) ≈ logdensityof(Normal(), 2.0)
-        terminal = VecModel(control_model(0.2, false), adtype; latent_source=initial)
-        @test last(lp_and_grad(terminal, [2.0])) ≈ [-3.8]
-    end
 end
 
-end # module WrenReactantTests
+end # module WrenCoreReactantTests
