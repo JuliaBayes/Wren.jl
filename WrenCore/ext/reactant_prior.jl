@@ -47,15 +47,8 @@ function _device_prior_step(draw, state, _)
     (values, loglikelihood, accepted)
 end
 
-function _device_independent_mh(
-    sample_chain,
-    model,
-    rng,
-    names,
-    sample,
-    niters,
-    max_init_attempts,
-)
+function _device_independent_mh(sample_chain, model, rng, names, sample, options)
+    (; niters, max_init_attempts) = options
     draw = _device_prior_draw(model, names)
     seed = _device_rng(rng).seed
     initialize = seed -> _device_prior_start(draw, seed, max_init_attempts)
@@ -74,9 +67,9 @@ function _device_independent_mh(
         invalid_score=_device_scalar(zero(ll)),
     )
     history = (
-        map(x -> _device_array(zeros(eltype(x), size(x)..., niters)), sample),
-        _device_array(zeros(typeof(ll), niters)),
-        _device_array(zeros(Bool, niters)),
+        map(x -> _device_history(x, niters), sample),
+        _device_history(ll, niters),
+        _device_history(false, niters),
     )
     state, history = sample_chain(step, state, history)
     invalid_score = Reactant.to_number(state.invalid_score)

@@ -1,4 +1,4 @@
-using LinearAlgebra: lowrankdowndate!, lowrankupdate!, norm
+using LinearAlgebra: lmul!, lowrankdowndate!, lowrankupdate!, norm
 
 struct _RAM{T<:Real}
     target_acceptance::T
@@ -46,16 +46,11 @@ function _adapt_walk!(ram::_RAM, factor, x, noise, log_alpha, i, last)
     if !iszero(change) && !iszero(noise_norm)
         noise .*= sqrt(abs(change)) / noise_norm
         lmul!(factor.L, noise)
-        if change > 0
-            lowrankupdate!(factor, noise)
-        else
-            lowrankdowndate!(factor, noise)
-        end
+        update! = change > 0 ? lowrankupdate! : lowrankdowndate!
+        update!(factor, noise)
     end
     return factor
 end
-
-_device_walk_adaptation(backend, ram::_RAM, x, scale, variance) = ram
 
 function _device_adapt_walk(backend, ram::_RAM, factor, x, move, i, last)
     (; noise, log_alpha) = move

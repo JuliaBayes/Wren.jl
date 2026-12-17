@@ -5,8 +5,8 @@ const COMPILE_LOCK = ReentrantLock()
 _device_array(x) = Reactant.to_rarray(x)
 _device_scalar(x::Number) = Reactant.to_rarray(x; track_numbers=Number)
 _device_rng(rng) = Reactant.ReactantRNG(_device_array(rand(rng, UInt64, 2)))
-_device_wait(x) = Reactant.synchronize(x)
-_device_wait(x::NamedTuple) = Reactant.synchronize(values(x))
+_device_wait(state) = Reactant.synchronize(values(state))
+_device_history(x, n) = _device_array(zeros(eltype(x), size(x)..., n))
 _to_host(x::Number) = x
 
 function _device_log_density(vm::WrenCore.VecModel)
