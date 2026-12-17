@@ -112,7 +112,7 @@ end
         end
     end
 
-    @testset "RWM recovers a correlated posterior" begin
+    @testset "random-walk samplers recover a correlated posterior" begin
         @wren function correlated_lognormal(observation)
             x ~ MvNormalScale(zeros(2), I)
             y ~ LogNormal(0.85 * x[1], 0.5)
@@ -121,14 +121,19 @@ end
             return x
         end
         model = correlated_lognormal(1.0)
-        chn = rwm(Xoshiro(468), model, 3000, 2; warmup=500, progress=false)
-        x = chn[@vn(x[1])]
-        residual = log.(chn[@vn(y)]) .- 0.85 .* x
-        test_moments(x, 0.5, 0.5)
-        test_moments(residual, 0.0, 0.25)
-        cross = (x .- 0.5) .* residual
-        @test abs(mean(cross)) < 5 * mcse(cross)
-        @test chn[@vn(saved_x)] == chn[:return_value] == chn[@vn(x)]
+        @testset "$sampler" for sampler in (rwm, ram, am, dram)
+            chn = sampler(Xoshiro(468), model, 3000, 2; warmup=500, progress=false)
+            x = chn[@vn(x[1])]
+            residual = log.(chn[@vn(y)]) .- 0.85 .* x
+            test_moments(x, 0.5, 0.5)
+            test_moments(residual, 0.0, 0.25)
+            cross = (x .- 0.5) .* residual
+            @test abs(mean(cross)) < 5 * mcse(cross)
+            @test chn[@vn(saved_x)] == chn[:return_value] == chn[@vn(x)]
+            if sampler === dram
+                @test any(==(2), chn[:accepted_stage])
+            end
+        end
     end
 
     @testset "seeded sampling is reproducible, with independent chains" begin
@@ -148,6 +153,9 @@ end
             "RWM" =>
                 (rng, m; progress=false) ->
                     rwm(rng, m, niters, nchains; warmup=50, progress),
+            "DRAM" =>
+                (rng, m; progress=false) ->
+                    dram(rng, m, niters, nchains; warmup=50, progress),
         )
             chn1 = sampler(Xoshiro(468), model)
             chn2 = sampler(Xoshiro(468), model)

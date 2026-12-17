@@ -20,3 +20,4 @@ Gaussian random-walk Metropolis for fixed, continuous latents.
 rwm(args...; kwargs...) = _random_walk(Val(:rwm), args...; kwargs...)
 
 _random_walk_factor(::Val{:rwm}, step, d) = Diagonal(fill(step, d))
+_walk_adaptation(::Val{:rwm}, x, scale, variance) = nothing

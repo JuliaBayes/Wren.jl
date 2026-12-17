@@ -39,16 +39,19 @@ prior(model, 1000, 4; progress=false)
 
 ## [Metropolis–Hastings](@id metropolis-hastings)
 
-Independent MH proposes from the prior. Random-walk Metropolis uses Gaussian proposals in
-unconstrained space.
+Independent MH proposes from the prior. The random-walk samplers use Gaussian proposals in
+unconstrained space. RAM, AM, and DRAM adapt the proposal covariance during warmup.
 
 ```@docs
 Wren.independent_mh
 Wren.rwm
+Wren.ram
+Wren.am
+Wren.dram
 ```
 
 ```@example mcmc
-rwm(model, 1000, 4; progress=false)
+ram(model, 1000, 4; progress=false)
 ```
 
 ## [NUTS](@id nuts)

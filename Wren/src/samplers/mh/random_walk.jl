@@ -1,4 +1,4 @@
-using LinearAlgebra: Diagonal, lmul!
+using LinearAlgebra: Cholesky, Diagonal, lmul!
 using VarNames: VarName
 
 function _random_walk(algorithm, model::WrenCore.Model, args...; kwargs...)
@@ -59,34 +59,53 @@ function _walk_chain(algorithm, source, vm, niters, run, j, options)
         return candidate, _random_walk_density(log_density, candidate)
     end
     x = copy(x)
-    step = _walk_step_size(x, step_size)
+    step, scale, variance = _walk_scales(algorithm, x, step_size)
     factor = _random_walk_factor(algorithm, step, length(x))
+    adaptation = warmup == 0 ? nothing : _walk_adaptation(algorithm, x, scale, variance)
     proposal = similar(x)
-    noise = similar(x)
+    noise = (; first=similar(x), retry=algorithm isa _DRAM ? similar(x) : nothing)
     results = Vector{WrenCore.ModelResult}(undef, niters)
     stats = Vector{NamedTuple}(undef, niters)
 
     result = nothing
 
-    for (label, n, sampling) in (("Warmup", warmup, false), ("Sampling", niters, true))
+    for (label, n, adapting) in (("Warmup", warmup, true), ("Sampling", niters, false))
         n == 0 && continue
         phase =
             run === nothing ? nothing : open_phase!(chain_at(run, j), label, Determinate(n))
         try
             for i in 1:n
-                next_density, accepted =
-                    _walk_step!(rng, log_density, x, density, factor, proposal, noise)
-                if accepted
+                next_density, stage, log_alpha = _walk_step!(
+                    algorithm,
+                    rng,
+                    log_density,
+                    x,
+                    density,
+                    _proposal_factor(factor),
+                    proposal,
+                    noise,
+                )
+                if stage != 0
                     x, proposal = proposal, x
                     density = next_density
                 end
-                if sampling
-                    if i == 1 || accepted
+                if adapting
+                    factor = _adapt_walk!(
+                        adaptation,
+                        factor,
+                        x,
+                        noise.first,
+                        log_alpha,
+                        i,
+                        i == n,
+                    )
+                else
+                    if i == 1 || stage != 0
                         # Saved outputs may borrow the vector that holds the latents.
                         result = WrenCore.simulate(vm, copy(x); track)
                     end
                     results[i] = result
-                    stats[i] = (; accepted, log_density=density)
+                    stats[i] = _random_walk_stats(algorithm, density, stage)
                 end
                 phase === nothing || advance!(phase, i)
             end
@@ -97,14 +116,25 @@ function _walk_chain(algorithm, source, vm, niters, run, j, options)
     return results, stats
 end
 
-function _walk_step_size(x, step_size)
+function _walk_scales(algorithm, x, step_size)
     T = eltype(x)
     scale = T(2.38) / sqrt(T(length(x)))
     step = step_size === nothing ? scale : T(step_size)
     variance = abs2(step)
     0 < variance < Inf || throw(ArgumentError("step_size is out of range for $T"))
-    return step
+    if algorithm isa _RAM && !(0 < T(algorithm.target_acceptance) < 1)
+        throw(ArgumentError("target_acceptance rounds to an endpoint in $T"))
+    end
+    if algorithm isa _DRAM && !(0 < T(algorithm.second_scale) < 1)
+        throw(ArgumentError("second_scale rounds to an endpoint in $T"))
+    end
+    return step, scale, variance
 end
+
+_random_walk_factor(algorithm, step, d) = Cholesky(Matrix(Diagonal(fill(step, d))), 'L', 0)
+
+_proposal_factor(factor::Diagonal) = factor
+_proposal_factor(factor::Cholesky) = factor.L
 
 function _random_walk_start(score, vm, source, max_init_attempts)
     return _mh_start(max_init_attempts, "log density") do i
@@ -127,9 +157,23 @@ function _random_walk_proposal!(proposal, x, L, noise)
     return proposal
 end
 
-function _walk_step!(rng, log_density, x, density, factor, proposal, noise)
-    Random.randn!(rng, noise)
-    _random_walk_proposal!(proposal, x, factor, noise)
-    proposed = _random_walk_density(log_density, proposal)
-    return proposed, log(rand(rng)) < min(0, proposed - density)
+function _walk_step!(algorithm, rng, log_density, x, density, L, proposal, noise)
+    Random.randn!(rng, noise.first)
+    _random_walk_proposal!(proposal, x, L, noise.first)
+    first = _random_walk_density(log_density, proposal)
+    log_alpha = min(0, first - density)
+    log(rand(rng)) < log_alpha && return first, 1, log_alpha
+    if algorithm isa _DRAM
+        Random.randn!(rng, noise.retry)
+        noise.retry .*= algorithm.second_scale
+        _random_walk_proposal!(proposal, x, L, noise.retry)
+        second = _random_walk_density(log_density, proposal)
+        log_alpha2 = _delayed_log_acceptance(density, first, second, log_alpha, noise)
+        log(rand(rng)) < log_alpha2 && return second, 2, log_alpha
+    end
+    return density, 0, log_alpha
 end
+
+_random_walk_stats(algorithm, log_density, stage) = (; accepted=stage != 0, log_density)
+
+_adapt_walk!(::Nothing, factor, x, noise, log_alpha, i, last) = factor
