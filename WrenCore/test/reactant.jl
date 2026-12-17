@@ -4,139 +4,124 @@ module WrenReactantTests
 
 using ADTypes: AutoReactant
 using Enzyme: Enzyme
-using Reactant: Reactant, @trace
+using Reactant
 using Test
 using WrenCore
 using WrenDists
 
-@wren function reactant_submodel(inner)
-    x ~ inner
-end
-@wren function reactant_wrapped_submodel(wrapper)
-    x ~ only(wrapper)
-end
-@wren function aliased_argument(pair, extra)
-    pair[1][1] += 1
-    return pair[2][1] + extra[1]
-end
-
 const offset = 0.3
 shift(x) = x + offset
-@wren function branch_model(y)
-    x ~ Normal()
-    @trace mu = if x > 0
-        shift(x)
-    else
-        2x - 1
-    end
-    @trace for i in eachindex(y)
-        @trace if x > 0
-            @observe y[i] ~ Normal(mu)
-        end
-    end
-    n = length(y)
-    @observe y[n] ~ Normal(mu, 2.0)
-end
-
-@wren function bounded_model(count)
-    upper ~ Exponential()
-    rate ~ Uniform(0.0, upper)
-    @observe count ~ Poisson(rate)
-end
-
-@wren function control_model(y, flag)
-    x ~ Normal()
-    if flag
-        return x
-    end
-    @trace if x > 0
-        if x > 1
-            @observe y ~ Normal(x)
-        end
-    end
-end
-
-@wren function mutating_model(buffer, count)
-    rate ~ Exponential()
-    buffer[1] += rate
-    @observe count ~ Poisson(buffer[1])
-end
-
-@wren function array_branch(y)
-    beta ~ iid(Normal(), 2)
-    @trace if beta[1] > 0
-        @observe y ~ Normal(sum(beta))
-    else
-        @observe y ~ Normal(2beta[1] - beta[2])
-    end
-end
 
 @testset "Reactant" begin
     adtype = AutoReactant(AutoEnzyme(; mode=Reverse))
-    @testset "log density and gradient with branches" begin
-        initial = FromValues(VarNamedTuple(x=1.0))
-        y = [0.2, 0.4]
-        conditioned = branch_model(zeros(length(y))) | (; y)
-        branches = VecModel(conditioned, adtype; latent_source=initial)
-        native_branches =
-            VecModel(branch_model(y), AutoEnzyme(; mode=Reverse); latent_source=initial)
-        nested = VecModel(
-            reactant_submodel(branch_model(y)),
-            adtype;
-            latent_source=FromValues(@vnt x.x := 1.0),
-        )
-        wrapped = VecModel(
-            reactant_wrapped_submodel((branch_model(y),)),
-            adtype;
-            latent_source=FromValues(@vnt x.x := 1.0),
-        )
-        for x in (-0.5, 0.5)
-            mu = x > 0 ? shift(x) : 2x - 1
-            expected = logdensityof(Normal(), x) + logdensityof(Normal(mu, 2.0), last(y))
-            expected_gradient = -x + (last(y) - mu) * (x > 0 ? 1 : 2) / 4
-            if x > 0
-                expected += sum(logdensityof.(Ref(Normal(mu)), y))
-                expected_gradient += sum(y .- mu)
+    @testset "model with branches" begin
+        @wren function branch_model(y)
+            x ~ Normal()
+            @trace mu = if x > 0
+                shift(x)
+            else
+                2x - 1
             end
-            @test lp(branches, [x]) ≈ expected
-            @test logjoint(simulate(branches, [x])) ≈ expected
-            for vm in (branches, native_branches, nested, wrapped)
-                value, gradient = lp_and_grad(vm, [x])
-                @test value ≈ expected
-                @test gradient ≈ [expected_gradient]
+            @trace for i in eachindex(y)
+                @trace if x > 0
+                    @observe y[i] ~ Normal(mu)
+                end
             end
+            n = length(y)
+            @observe y[n] ~ Normal(mu, 2.0)
         end
 
-        array_model = VecModel(
-            array_branch(0.2),
-            adtype;
-            latent_source=FromValues(VarNamedTuple(beta=[1.0, 0.5])),
-        )
-        @test last(lp_and_grad(array_model, [0.5, 0.2])) ≈ [-1.0, -0.7]
+        @testset "log density and gradient with branches" begin
+            @wren function reactant_submodel(inner)
+                x ~ inner
+            end
+            @wren function reactant_wrapped_submodel(wrapper)
+                x ~ only(wrapper)
+            end
+            @wren function array_branch(y)
+                beta ~ iid(Normal(), 2)
+                @trace if beta[1] > 0
+                    @observe y ~ Normal(sum(beta))
+                else
+                    @observe y ~ Normal(2beta[1] - beta[2])
+                end
+            end
+
+            initial = FromValues(VarNamedTuple(x=1.0))
+            y = [0.2, 0.4]
+            conditioned = branch_model(zeros(length(y))) | (; y)
+            branches = VecModel(conditioned, adtype; latent_source=initial)
+            native_branches =
+                VecModel(branch_model(y), AutoEnzyme(; mode=Reverse); latent_source=initial)
+            nested = VecModel(
+                reactant_submodel(branch_model(y)),
+                adtype;
+                latent_source=FromValues(@vnt x.x := 1.0),
+            )
+            wrapped = VecModel(
+                reactant_wrapped_submodel((branch_model(y),)),
+                adtype;
+                latent_source=FromValues(@vnt x.x := 1.0),
+            )
+            for x in (-0.5, 0.5)
+                mu = x > 0 ? shift(x) : 2x - 1
+                expected =
+                    logdensityof(Normal(), x) + logdensityof(Normal(mu, 2.0), last(y))
+                expected_gradient = -x + (last(y) - mu) * (x > 0 ? 1 : 2) / 4
+                if x > 0
+                    expected += sum(logdensityof.(Ref(Normal(mu)), y))
+                    expected_gradient += sum(y .- mu)
+                end
+                @test lp(branches, [x]) ≈ expected
+                @test logjoint(simulate(branches, [x])) ≈ expected
+                for vm in (branches, native_branches, nested, wrapped)
+                    value, gradient = lp_and_grad(vm, [x])
+                    @test value ≈ expected
+                    @test gradient ≈ [expected_gradient]
+                end
+            end
+
+            array_model = VecModel(
+                array_branch(0.2),
+                adtype;
+                latent_source=FromValues(VarNamedTuple(beta=[1.0, 0.5])),
+            )
+            @test last(lp_and_grad(array_model, [0.5, 0.2])) ≈ [-1.0, -0.7]
+        end
+
+        @testset "direct model conversion" begin
+            y = [0.2, 0.4]
+            model = branch_model(y)
+            function compile_joint(model, input)
+                converted = Reactant.to_rarray(model)
+                joint(m, x) =
+                    Reactant.@allowscalar logjoint(simulate(m, VarNamedTuple(x=x[1])))
+                return converted, Reactant.@compile joint(converted, input)
+            end
+            converted, compiled_joint = compile_joint(model, Reactant.to_rarray([0.5]))
+            for x in (-0.5, 0.5)
+                expected = logjoint(simulate(model, VarNamedTuple(x=x)))
+                @test Float64(compiled_joint(converted, Reactant.to_rarray([x]))) ≈ expected
+            end
+        end
     end
 
-    @testset "direct model conversion" begin
-        y = [0.2, 0.4]
-        model = branch_model(y)
-        function compile_joint(model, input)
-            converted = Reactant.to_rarray(model)
-            joint(m, x) = Reactant.@allowscalar logjoint(simulate(m, VarNamedTuple(x=x[1])))
-            return converted, Reactant.@compile joint(converted, input)
+    @testset "conversion preserves aliases" begin
+        @wren function aliased_argument(pair, extra)
+            @allowscalar begin
+                pair[1][1] += 1
+                return pair[2][1] + extra[1]
+            end
         end
-        converted, compiled_joint = compile_joint(model, Reactant.to_rarray([0.5]))
-        for x in (-0.5, 0.5)
-            expected = logjoint(simulate(model, VarNamedTuple(x=x)))
-            @test Float64(compiled_joint(converted, Reactant.to_rarray([x]))) ≈ expected
-        end
-    end
-
-    @testset "eager simulation preserves aliases" begin
         shared = [0.0]
-        native = aliased_argument((shared, shared), [0.0])
-        @test Float64(return_value(simulate(Reactant.to_rarray(native)))) == 1.0
-        conditioned = native | (pair=(shared, shared), extra=shared)
-        @test Float64(return_value(simulate(Reactant.to_rarray(conditioned)))) == 2.0
-        @test shared == [0.0]
+        model = aliased_argument((shared, shared), [0.0])
+        conditioned = model | (pair=(shared, shared), extra=shared)
+        for m in (model, conditioned)
+            retval = return_value(deepcopy(m)) # evaluation mutates the model
+            m_rx = Reactant.to_rarray(m)
+            retval_rx = Reactant.@compile return_value(m_rx)
+            @test Float64(retval_rx(m_rx)) == retval
+        end
     end
 
     @testset "compiled prior draws" begin
@@ -157,6 +142,12 @@ end
     end
 
     @testset "parameter-dependent bounds" begin
+        @wren function bounded_model(count)
+            upper ~ Exponential()
+            rate ~ Uniform(0.0, upper)
+            @observe count ~ Poisson(rate)
+        end
+
         bounded = VecModel(
             bounded_model(3),
             adtype;
@@ -173,6 +164,12 @@ end
     end
 
     @testset "repeated evaluation with mutable arguments" begin
+        @wren function mutating_model(buffer, count)
+            rate ~ Exponential()
+            buffer[1] += rate
+            @observe count ~ Poisson(buffer[1])
+        end
+
         mutating = VecModel(
             mutating_model([2.0], 3),
             adtype;
@@ -187,6 +184,18 @@ end
     end
 
     @testset "static and traced returns" begin
+        @wren function control_model(y, flag)
+            x ~ Normal()
+            if flag
+                return x
+            end
+            @trace if x > 0
+                if x > 1
+                    @observe y ~ Normal(x)
+                end
+            end
+        end
+
         initial = FromValues(VarNamedTuple(x=1.0))
         early = VecModel(control_model(0.2, true), adtype; latent_source=initial)
         @test lp(early, [2.0]) ≈ logdensityof(Normal(), 2.0)

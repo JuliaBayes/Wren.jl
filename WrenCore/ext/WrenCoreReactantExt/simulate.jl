@@ -1,54 +1,6 @@
-using Reactant: AbstractConcreteArray, AbstractConcreteNumber
-import Reactant.Compiler: compile
-
 # Tensor indexing supports traced indices and keeps slices traceable inside branches.
 # https://github.com/EnzymeAD/Reactant.jl/issues/3830
 WrenCore._maybe_view(value::Reactant.TracedRArray, indices...) = value[indices...]
-
-struct CompiledPriorSimulation{S}
-    seed::S
-end
-
-function (simulation::CompiledPriorSimulation)(model; kwargs...)
-    return WrenCore.simulate(model, Reactant.ReactantRNG(copy(simulation.seed)); kwargs...)
-end
-
-function Reactant.Compiler.traced_getfield(simulation::CompiledPriorSimulation, field)
-    seed = getfield(simulation, field)
-    # The thunk supplies a fresh seed at execution time. Each call owns its RNG state.
-    return Reactant.to_rarray(
-        Reactant.TracedRandom.make_seed();
-        client=Reactant.XLA.client(seed),
-        device=Reactant.XLA.device(seed),
-    )
-end
-
-function _simulation_device(model, client)
-    seen = Reactant.OrderedIdDict()
-    runtime = Reactant.XLA.runtime(client)
-    Reactant.make_tracer(seen, model, (), Reactant.ConcreteToTraced; runtime)
-    for value in keys(seen)
-        value isa Union{AbstractConcreteArray,AbstractConcreteNumber} || continue
-        return Reactant.Sharding.is_sharded(value) ? nothing : Reactant.XLA.device(value)
-    end
-    return nothing
-end
-
-function compile(
-    ctx,
-    f::typeof(WrenCore.simulate),
-    args::Tuple{<:WrenCore.Model};
-    kwargs...,
-)
-    # Keep exported signatures and leave seeding across processes to Reactant.
-    if get(kwargs, :serializable, false) || Reactant.Distributed.num_processes() > 1
-        return invoke(compile, Tuple{Any,Any,Any}, ctx, f, args; kwargs...)
-    end
-    client = @something get(kwargs, :client, nothing) Reactant.XLA.default_backend()
-    device = _simulation_device(only(args), client)
-    seed = Reactant.to_rarray(zeros(UInt64, 2); client, device)
-    return compile(ctx, CompiledPriorSimulation(seed), args; kwargs..., client)
-end
 
 function _reactant_evaluation_fn(model::WrenCore.Model)
     # For Reactant, we can't use RGF because `Reactant.@trace` inside a model expands to a
