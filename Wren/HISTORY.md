@@ -1,6 +1,14 @@
+# 0.2.3
+
+Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
+
 # 0.2.2
 
-Docs improvements only.
+Wren now re-exports `TermBackend`, `ProgressLoggingBackend`, and `PlainTextBackend` from MCMCProgress.jl. (#328)
+
+Wren now imports ProgressLogging and TerminalLoggers so that users can choose `ProgressLoggingBackend()` for MCMC progress bars without having to load the packages themselves. (#328)
+
+Progress statements during MCMC sampling (e.g. 'Sampling...') are now printed to stderr instead of stdout. (#328)
 
 # 0.2.1
 

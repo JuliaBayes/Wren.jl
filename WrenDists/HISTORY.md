@@ -1,3 +1,7 @@
+# 0.1.6
+
+Speed up `logdensityof` for scalar `Categorical`, which now indexes the probability vector directly instead of scanning every category. (#404, #427)
+
 # 0.1.5
 
 Allow users to specify the return type of `rand(::Poisson)` and `rand(::PoissonLog)` via a type parameter. (#360, #386)

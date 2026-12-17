@@ -16,11 +16,8 @@ Base.eltype(::Type{Categorical{V}}) where {V} = float(eltype(V))
     return if within_compile()
         convert(T, sum(d.p .* ((1:length(d.p)) .== x)))
     else
-        m = zero(T)
-        for (i, pᵢ) in enumerate(d.p)
-            m += select(x == i, () -> convert(T, pᵢ), () -> zero(T))
-        end
-        m
+        valid = isinteger(x) & (1 <= x) & (x <= length(d.p))
+        select(valid, () -> convert(T, d.p[firstindex(d.p)+(Int(x)-1)]), () -> zero(T))
     end
 end
 

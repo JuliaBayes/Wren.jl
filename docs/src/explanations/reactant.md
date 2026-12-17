@@ -71,6 +71,8 @@ res2 = lp_and_grad(vm_base, p)
 (res1[1] ≈ res2[1], res1[2] ≈ res2[2])
 ```
 
+For a model that uses Lux.jl layers, see [Bayesian image classification](@ref bayesian-cnn).
+
 ## Host / device transfer
 
 While the implementation of Reactant acceleration above *works*, it is in fact extremely naive.

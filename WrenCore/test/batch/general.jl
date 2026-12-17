@@ -86,6 +86,136 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
+    @testset "loop-carried dependencies" begin
+        # https://github.com/JuliaBayes/Wren.jl/issues/433
+        @wren function fixed_index()
+            x = zeros(2)
+            @batch for i in 1:2
+                x[i] ~ Normal(x[1], 1.0)
+            end
+        end
+        x = [2.0, 2.0]
+        expected = logdensityof(Normal(), x[1]) + logdensityof(Normal(x[1]), x[2])
+        @test logjoint(fixed_index(), VarNamedTuple(; x)) ≈ expected
+        @test logjoint(fixed_index() | (; x), VarNamedTuple()) ≈ expected
+
+        @testset "detection with force=true" begin
+            # Batching is decided when the macro is expanded, so there's no need to run
+            # the models.
+            function expand_forced(loop)
+                return macroexpand(@__MODULE__, :(@wren function f()
+                    @batch force=true $loop
+                end))
+            end
+            LoopDependencyError = WrenCore.CannotBatch{WrenCore.LoopDependency}
+
+            # Independent iterations
+            for loop in (
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe y[i] ~ Normal(x[i], x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[i]] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i][j] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe x[i] ~ Normal()
+                    end
+                ),
+            )
+                @test expand_forced(loop) isa Expr
+            end
+
+            # Dependent iterations
+            for loop in (
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal(x[i-1])
+                    end
+                ),
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal()
+                        y[i] ~ Normal(x[i], x[i-1])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[1])
+                    end
+                ),
+                # read before being sampled in the same iteration
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        @observe y[i] ~ Normal(x[i])
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[1]] ~ Normal()
+                    end
+                ),
+            )
+                @test_throws LoopDependencyError expand_forced(loop)
+            end
+        end
+
+        @wren function observe_then_sample(y)
+            x = zeros(2)
+            @batch for i in 1:2
+                @observe y[i] ~ Normal(x[1])
+                x[i] ~ Normal()
+            end
+        end
+        @test loglikelihood(observe_then_sample(x), VarNamedTuple(; x)) ≈ expected
+
+        @wren function walk(n)
+            sigma ~ Exponential(1.0)
+            x = zeros(n)
+            x[1] ~ Normal(0.0, sigma)
+            @batch for t in 2:n
+                x[t] ~ Normal(x[t-1], sigma)
+            end
+        end
+        sigma = 0.5
+        x = [0.1, 0.4, 0.0, -1.0, -1.2]
+        expected =
+            logdensityof(Exponential(1.0), sigma) +
+            sum(logdensityof(Normal(0.0, sigma), dx) for dx in diff([0.0; x]))
+        @test logjoint(walk(length(x)), VarNamedTuple(; sigma, x)) ≈ expected
+    end
+
     @testset "@batch force=true" begin
         # This one fails (and must be run inside eval()) because it would hit the
         # compile-time fallback
