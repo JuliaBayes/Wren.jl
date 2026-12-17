@@ -1,3 +1,5 @@
+@inline _model_evaluation_fn(model::Model) = model.evaluation_fn
+
 """
     evaluate(model, latent_source, parameter_space, accs, ctx[, conditioned])
 
@@ -26,7 +28,7 @@ evaluates a submodel.
     ctx::EvalContext,
     conditioned::NamedTuple=model.conditioned,
 )
-    return model.evaluation_fn(
+    return _model_evaluation_fn(model)(
         latent_source,
         parameter_space,
         accs,

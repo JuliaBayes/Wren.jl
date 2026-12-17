@@ -32,6 +32,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     evaluated with. That struct allows us to differentiate code being run with Enzyme (where
     the copy is needed) from other code (where the copy is not needed)."
     enzyme_copy_argnames::CA
+    _reactant_evaluation_fn::Base.RefValue{Union{Nothing,Function}}
 
     function Model(
         name::Symbol,
@@ -64,6 +65,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
             conditioned,
             evaluation_fn,
             enzyme_copy_argnames,
+            Ref{Union{Nothing,Function}}(nothing),
         )
     end
 end
@@ -226,17 +228,26 @@ to overload `_needs_copy`, as the generated function only has access to the meth
 `_needs_copy` that were present at the compilation world age.
 """
 @inline _maybe_dealias(::EvalContext{true}, ::Val{S}, ::Val{name}, v::V) where {S,name,V} =
-    name in S && _needs_copy(V) ? _dealias(v) : v
+    (name in S && _needs_copy(V)) ? _dealias(v) : v
 @inline _maybe_dealias(::EvalContext{false}, ::Val, ::Val, v) = v
 
-function make_evaluation_fn(
+function evaluation_fn_expr(
     argnames::Tuple{Vararg{Symbol}},
     stmts::Vector{<:Union{AbstractWrenExpr,LineNumberNode}},
-    mod::Module,
 )
     body = Expr(:block)
-    @gensym model_args enzyme_copy_argnames ctx
-    @gensym accs conditioned latent_source parameter_space retval
+    # Reactant's @trace ignores names starting with # when tracking branch outputs.
+    fn_args = ntuple(_ -> Symbol(:wren, gensym()), 7)
+    (
+        latent_source,
+        parameter_space,
+        accs,
+        model_args,
+        conditioned,
+        enzyme_copy_argnames,
+        ctx,
+    ) = fn_args
+    retval = gensym()
     for k in argnames
         # Conditioning an argument replaces it, so the model sees one value for `k`.
         push!(
@@ -260,22 +271,16 @@ function make_evaluation_fn(
         emit_statements(stmts, accs, conditioned, latent_source, parameter_space, ctx)
     push!(body.args, :($retval = $model_body))
     push!(body.args, :(return ($retval, $accs)))
+    return Expr(:function, Expr(:tuple, fn_args...), body)
+end
+
+function make_evaluation_fn(argnames, stmts, mod::Module)
+    expr = evaluation_fn_expr(argnames, stmts)
+    # Expand macros before RGF converts their closures to opaque closures.
     return RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
         mod,
         mod,
-        :(
-            function (
-                $latent_source,
-                $parameter_space,
-                $accs,
-                $model_args,
-                $conditioned,
-                $enzyme_copy_argnames,
-                $ctx,
-            )
-                $body
-            end
-        ),
+        macroexpand(mod, expr),
     )
 end
 
