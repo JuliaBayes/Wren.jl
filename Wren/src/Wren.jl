@@ -5,18 +5,13 @@ using WrenCore
 # Samplers
 include("samplers/progress.jl")
 include("samplers/prior.jl")
-include("samplers/mh_helpers.jl")
-include("samplers/independent_mh.jl")
-include("samplers/rwm.jl")
-include("samplers/ram.jl")
-include("samplers/am.jl")
-include("samplers/dram.jl")
-include("samplers/reactant_walk.jl")
 include("samplers/nuts.jl")
-export prior, independent_mh, rwm, ram, am, dram, nuts
-
-include("optimization.jl")
-export optimize, MAP, MLE
+include("samplers/mh/common.jl")
+include("samplers/mh/independent.jl")
+include("samplers/mh/random_walk.jl")
+include("samplers/mh/rwm.jl")
+export prior, nuts, AbstractInitialization, FindFiniteDensity
+export independent_mh, rwm
 
 # Distributions
 module Dists
@@ -65,7 +60,13 @@ using WrenCore:
     WithExpectedResult,
     # Initialisations for MCMC
     FromPrior,
+    FromUnconstrainedInterval,
     FromValues,
+    # Optimisation
+    optimize,
+    MAP,
+    MLE,
+    PointEstimate,
     # PosteriorDB
     posteriordb_model,
     available_posteriordb_models
@@ -109,7 +110,13 @@ export WrenCore,
     WithExpectedResult,
     # Initialisations for MCMC
     FromPrior,
+    FromUnconstrainedInterval,
     FromValues,
+    # Optimisation
+    optimize,
+    MAP,
+    MLE,
+    PointEstimate,
     # PosteriorDB
     posteriordb_model,
     available_posteriordb_models
@@ -134,6 +141,9 @@ export Forward, Reverse
 
 using LinearAlgebra: I, Diagonal, Symmetric
 export I, Diagonal, Symmetric
+
+using MCMCProgress: TermBackend, ProgressLoggingBackend, PlainTextBackend
+export TermBackend, ProgressLoggingBackend, PlainTextBackend
 
 using FlexiChains:
     Wide,

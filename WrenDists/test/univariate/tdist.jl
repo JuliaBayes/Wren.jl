@@ -14,8 +14,6 @@ using Random: Xoshiro
 const RUN_REACTANT = !Sys.iswindows()
 
 if RUN_REACTANT
-    using Pkg
-    Pkg.add("Reactant")
     using Reactant
 end
 
@@ -119,6 +117,12 @@ end
             @test WrenDists.tdistlowerquantile_fixed(ν, logp, logbeta_half) ≈ t rtol = 1e-10
         end
     end
+end
+
+@testset "BatchedTDist matrix sampling" begin
+    d = WrenDists.BatchedTDist(fill(4.0f0, 2, 3), Float32[1 2 3; 4 5 6], fill(0.5f0, 2, 3))
+    flat = WrenDists.BatchedTDist(vec(d.ν), vec(d.μ), vec(d.σ))
+    @test rand(Xoshiro(8675309), d) == reshape(rand(Xoshiro(8675309), flat), size(d))
 end
 
 test_dist(

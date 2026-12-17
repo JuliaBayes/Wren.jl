@@ -112,7 +112,7 @@ end
         end
     end
 
-    @testset "random-walk samplers recover a correlated posterior" begin
+    @testset "RWM recovers a correlated posterior" begin
         @wren function correlated_lognormal(observation)
             x ~ MvNormalScale(zeros(2), I)
             y ~ LogNormal(0.85 * x[1], 0.5)
@@ -121,19 +121,14 @@ end
             return x
         end
         model = correlated_lognormal(1.0)
-        @testset "$sampler" for sampler in (rwm, ram, am, dram)
-            chn = sampler(Xoshiro(468), model, 3000, 2; warmup=500, progress=false)
-            x = chn[@vn(x[1])]
-            residual = log.(chn[@vn(y)]) .- 0.85 .* x
-            test_moments(x, 0.5, 0.5)
-            test_moments(residual, 0.0, 0.25)
-            cross = (x .- 0.5) .* residual
-            @test abs(mean(cross)) < 5 * mcse(cross)
-            @test chn[@vn(saved_x)] == chn[:return_value] == chn[@vn(x)]
-            if sampler === dram
-                @test any(==(2), chn[:accepted_stage])
-            end
-        end
+        chn = rwm(Xoshiro(468), model, 3000, 2; warmup=500, progress=false)
+        x = chn[@vn(x[1])]
+        residual = log.(chn[@vn(y)]) .- 0.85 .* x
+        test_moments(x, 0.5, 0.5)
+        test_moments(residual, 0.0, 0.25)
+        cross = (x .- 0.5) .* residual
+        @test abs(mean(cross)) < 5 * mcse(cross)
+        @test chn[@vn(saved_x)] == chn[:return_value] == chn[@vn(x)]
     end
 
     @testset "seeded sampling is reproducible, with independent chains" begin
@@ -150,19 +145,28 @@ end
             "independent MH" =>
                 (rng, m; progress=false) ->
                     independent_mh(rng, m, niters, nchains; progress),
-            "DRAM" =>
+            "RWM" =>
                 (rng, m; progress=false) ->
-                    dram(rng, m, niters, nchains; warmup=50, progress),
+                    rwm(rng, m, niters, nchains; warmup=50, progress),
         )
             chn1 = sampler(Xoshiro(468), model)
             chn2 = sampler(Xoshiro(468), model)
             @test FlexiChains.has_same_data(chn1, chn2)
-            displayed = redirect_stdout(devnull) do
-                redirect_stderr(devnull) do
-                    sampler(Xoshiro(468), model; progress=true)
+            progress_specs = [
+                true,
+                TermBackend(),
+                ProgressLoggingBackend(),
+                PlainTextBackend(),
+                (TermBackend(), PlainTextBackend()),
+            ]
+            @testset "$progress_spec" for progress_spec in progress_specs
+                displayed = redirect_stdout(devnull) do
+                    redirect_stderr(devnull) do
+                        sampler(Xoshiro(468), model; progress=progress_spec)
+                    end
                 end
+                @test FlexiChains.has_same_data(chn1, displayed)
             end
-            @test FlexiChains.has_same_data(chn1, displayed)
             chn3 = sampler(Xoshiro(469), model)
             @test !FlexiChains.has_same_data(chn1, chn3)
             x = chn1[@vn(x)]
@@ -174,7 +178,7 @@ end
     @testset "failed chain waits for its sibling" begin
         @test_throws CompositeException redirect_stdout(devnull) do
             redirect_stderr(devnull) do
-                prior(Xoshiro(468), failing_prior_model(), 1, 2; progress=true)
+                prior(Xoshiro(468), failing_prior_model(), 1, 2)
             end
         end
         @test sibling_finished[]

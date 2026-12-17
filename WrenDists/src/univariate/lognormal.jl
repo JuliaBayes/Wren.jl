@@ -44,7 +44,7 @@ struct BatchedLogNormal{M<:AbstractArray,S<:AbstractArray} <: BatchedUnivariate
 end
 Base.size(d::BatchedLogNormal) = size(d.μ)
 function Base.rand(rng::AbstractRNG, d::BatchedLogNormal)
-    return exp.(randn(rng, noisetype(d), size(d)) .* d.σ .+ d.μ)
+    return exp.(randn(rng, rngtype(d), size(d)) .* d.σ .+ d.μ)
 end
 
 function _lognormal_loop(mu, sigma, x)
@@ -97,4 +97,4 @@ function DensityInterface.logdensityof(d::BatchedLogNormal, x)
         value - lognorm
     end
 end
-Plaice.scalar_to_scalar_bijector(::BatchedLogNormal) = Plaice.Log(0.0, 1)
+Plaice.scalar_to_scalar_bijector(d::BatchedLogNormal) = Plaice.Log(zero(noisetype(d)), 1)

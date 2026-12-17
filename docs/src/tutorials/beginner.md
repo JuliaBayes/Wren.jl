@@ -393,7 +393,7 @@ Conceptually, this means that other factors like the train delay are sufficient 
 
 ## What's 'probabilistic' about it?
 
-Inference, in general, is a very braod term, and can refer to any process of drawing conclusions from data.
+Inference, in general, is a very broad term, and can refer to any process of drawing conclusions from data.
 However, in the context of probabilistic programming, the specific information that we obtain comes in the form of a *distribution*.
 
 That is to say, we don't just get a single value for the parameters: we can't answer the question of 'did I oversleep or not?' with a binary yes/no answer.
@@ -432,11 +432,11 @@ The model is exactly the same, except that we now pass in a vector of observatio
 
 ```@example beginner
 @wren function time_to_office_expanded_1(meets)
-    s ~ Bernoulli(0.1)                           # Oversleeping
-    d ~ Uniform(0, 15)                           # Train delay
-    commute = 30 + d + (s * 10)                  # Total commute time
-    for meet in meets
-        @observe meet ~ Normal(commute + 10, 3)  # Time we meet on each day
+    s ~ Bernoulli(0.1)                               # Oversleeping
+    d ~ Uniform(0, 15)                               # Train delay
+    commute = 30 + d + (s * 10)                      # Total commute time
+    for i in eachindex(meets)
+        @observe meets[i] ~ Normal(commute + 10, 3)  # Time we meet on each day
     end
     return nothing
 end

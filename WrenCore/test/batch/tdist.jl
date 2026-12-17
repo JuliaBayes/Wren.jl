@@ -15,7 +15,7 @@ using WrenDists
     # 3-arg overloads
     @testset "batched: TDist(const_nu, mu[i], sigma[i])" begin
         @wren function nms_batch(x, mu, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(4.0, mu[i], sigma[i])
             end
         end
@@ -32,7 +32,7 @@ using WrenDists
 
     @testset "batched: TDist(const_nu, mu[i], const_sigma)" begin
         @wren function nm_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(4.0, mu[i], 2.0)
             end
         end
@@ -46,7 +46,7 @@ using WrenDists
 
     @testset "batched: TDist(const_nu, const_mu, sigma[i])" begin
         @wren function ns_batch(x, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(4.0, 0.0, sigma[i])
             end
         end
@@ -60,7 +60,7 @@ using WrenDists
 
     @testset "batched: TDist(nu[i], mu[i], sigma[i])" begin
         @wren function all_batch(x, nu, mu, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i], mu[i], sigma[i])
             end
         end
@@ -77,7 +77,7 @@ using WrenDists
 
     @testset "batched: TDist(nu[i], mu[i], const_sigma)" begin
         @wren function numi_batch(x, nu, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i], mu[i], 2.0)
             end
         end
@@ -91,7 +91,7 @@ using WrenDists
 
     @testset "batched: TDist(nu[i], const_mu, sigma[i])" begin
         @wren function nusi_batch(x, nu, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i], 0.0, sigma[i])
             end
         end
@@ -108,7 +108,7 @@ using WrenDists
 
     @testset "batched: TDist(nu[i], const_mu, const_sigma)" begin
         @wren function nuonly_batch(x, nu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i], 0.0, 1.0)
             end
         end
@@ -123,7 +123,7 @@ using WrenDists
     # 2-arg overloads
     @testset "batched: TDist(const_nu, mu[i])" begin
         @wren function twoarg_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(4.0, mu[i])
             end
         end
@@ -137,7 +137,7 @@ using WrenDists
 
     @testset "batched: TDist(nu[i], mu[i]) 2-arg" begin
         @wren function twoarg2_batch(x, nu, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i], mu[i])
             end
         end
@@ -155,7 +155,7 @@ using WrenDists
     # 1-arg overload
     @testset "batched: TDist(nu[i])" begin
         @wren function onearg_batch(x, nu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(nu[i])
             end
         end
@@ -170,7 +170,7 @@ using WrenDists
     # iid
     @testset "iid tdist" begin
         @wren function iid_batch(x)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.TDist(4.0)
             end
         end
@@ -186,7 +186,7 @@ using WrenDists
     @testset "observe with batched TDist" begin
         @wren function obs_batch(x)
             a ~ WrenDists.Normal()
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 @observe x[i] ~ WrenDists.TDist(4.0, a, 1.0)
             end
         end

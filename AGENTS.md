@@ -1,5 +1,7 @@
 # Instructions for Agents
 
+## Development
+
   - **Always** use a temporary environment with Wren and/or WrenCore dev'd into it to run code.
     This avoids adding deps into Wren itself.
     For example, Distributions is not a dependency of Wren and should not be added as such.
@@ -12,9 +14,16 @@
 
   - When doing MCMC sampling **always** use the `progress=false` keyword argument unless you are working on the progress logging code itself.
 
+## Writing tests
+
+  - When adding new tests, always strive to test user-facing behaviour rather than package internals.
+    In general, tests should be thought of as enforcing the public API of Wren.
+
+    It is sometimes useful to carry out unit tests on internal functions if this provides extra certainty that higher-level functionality built on top of it is correct but this should only be done if it's not possible to test the higher-level functionality directly.
+
 # Overview
 
-Wren consists of two subpackages, Wren and WrenCore.
+Wren consists of three subpackages: Wren, WrenCore, and WrenDists.
 
 WrenCore contains the functionality for defining and evaluating models.
 Wren is a higher-level package that wraps WrenCore and combines it with inference methods and post-processing.
@@ -27,7 +36,7 @@ The documentation in `docs/` is also part of this workspace, and is not tied to 
 # Running models
 
 ```
-using WrenCore, Distributions
+using WrenCore, WrenDists
 
 @wren function f(a)
     x ~ Normal(a)
@@ -39,7 +48,10 @@ model = f(1.0)
   - `parameters(model)` draws a sample from the model.
   - `simulate(model)` draws a sample plus the components of log density.
 
-For more information about model syntax, see `docs/src/syntax.md`.
+For more information about model syntax, see `docs/src/defining_models.md`.
+
+When defining models, the only macro you need to import `@wren`.
+Other macros, like `@iid`, `@observe`, `@track`, and `@batch`, are purely syntactic markers that `@wren` will interpret, and are never executed directly.
 
 # Vectorised models
 
