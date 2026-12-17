@@ -16,12 +16,14 @@ function _random_walk(
     progress::ProgressSpec=true,
     track=AllQuantities(),
     max_init_attempts::Integer=1000,
+    with_reactant::Bool=false,
 )
     _check_mh_arguments(niters, nchains, max_init_attempts)
     warmup >= 0 || throw(ArgumentError("warmup must be nonnegative"))
     if step_size !== nothing && !(0 < step_size < Inf)
         throw(ArgumentError("step_size must be finite and positive"))
     end
+    backend = _mh_backend(with_reactant)
     options = (; warmup, step_size, track=WrenCore.to_tq_spec(track), max_init_attempts)
     results, stats = _run_mh_chains(rng, model, nchains, progress) do chain_rng, run, j
         source = _ContinuousPrior(WrenCore.FromPrior(chain_rng))
@@ -32,7 +34,7 @@ function _random_walk(
         )
         vm.dimension > 0 ||
             throw(ArgumentError("Random-walk samplers require latent variables"))
-        _walk_chain(algorithm, source, vm, niters, run, j, options)
+        _walk_chain(backend, algorithm, source, vm, niters, run, j, options)
     end
     return WrenCore.to_flexichain(results, stats)
 end
@@ -51,7 +53,7 @@ function WrenCore.get_latent(source::_ContinuousPrior, vn::VarName, dist, site::
     return WrenCore.get_latent(source.source, vn, dist, site)
 end
 
-function _walk_chain(algorithm, source, vm, niters, run, j, options)
+function _walk_chain(::Nothing, algorithm, source, vm, niters, run, j, options)
     (; warmup, step_size, track, max_init_attempts) = options
     rng = source.source.rng
     log_density = Base.Fix1(WrenCore.lp, vm)

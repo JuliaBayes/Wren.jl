@@ -1,3 +1,7 @@
+# 0.2.10
+
+Add Reactant support for Metropolis–Hastings transitions and prior draws.
+
 # 0.2.9
 
 Support sampler statistics on chains built from `VarNamedTuple` draws. (#310)

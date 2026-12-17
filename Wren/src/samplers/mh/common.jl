@@ -26,6 +26,29 @@ function _mh_phase(f, run, j, label, n, args...)
     end
 end
 
+function _device_mh_phase(backend, step, state, history, n, run, j, label)
+    scalar = backend._device_scalar
+    return _mh_phase(run, j, label, n, state, history) do phase, state, history
+        batch_size = phase === nothing ? n : min(n, max(32, cld(n, 100)))
+        scan = backend._device_compile(
+            backend._device_scan,
+            step,
+            state,
+            history,
+            scalar(batch_size),
+            scalar(0),
+        )
+        for offset in 0:batch_size:(n-1)
+            count = min(batch_size, n - offset)
+            state, history = scan(step, state, history, scalar(count), scalar(offset))
+            phase === nothing && continue
+            backend._device_wait(state)
+            advance!(phase, offset + count)
+        end
+        return state, history
+    end
+end
+
 function _run_mh_chains(f, rng, model, nchains, progress)
     seeds = rand(rng, UInt64, nchains)
     backends = progress_backends(progress)
@@ -34,4 +57,12 @@ function _run_mh_chains(f, rng, model, nchains, progress)
         fetch.(tasks)
     end
     return stack(first.(outputs)), stack(last.(outputs))
+end
+
+function _mh_backend(with_reactant::Bool)
+    with_reactant || return nothing
+    backend = Base.get_extension(WrenCore, :WrenCoreReactantExt)
+    backend === nothing &&
+        throw(ArgumentError("Load Reactant and Enzyme before setting with_reactant=true"))
+    return backend
 end

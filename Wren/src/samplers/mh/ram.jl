@@ -16,6 +16,7 @@ end
         progress::ProgressSpec=true,
         track=AllQuantities(),
         max_init_attempts::Integer=1000,
+        with_reactant::Bool=false,
     ) -> FlexiChains.VNChain
 
 Robust Adaptive Metropolis for fixed, continuous latents ([Vihola](https://arxiv.org/abs/1011.4381)).
@@ -24,6 +25,7 @@ Robust Adaptive Metropolis for fixed, continuous latents ([Vihola](https://arxiv
 - `step_size` sets the initial proposal standard deviation in unconstrained space.
   The default is `2.38 / sqrt(d)` in `d` dimensions.
 - `max_init_attempts` caps the prior draws used to find a finite starting log density.
+- `with_reactant=true` runs transitions on the device.
 """
 function ram(args...; warmup::Integer=1000, target_acceptance::Real=0.234, kwargs...)
     0 < target_acceptance < 1 || throw(ArgumentError("target_acceptance must be in (0, 1)"))
@@ -51,4 +53,17 @@ function _adapt_walk!(ram::_RAM, factor, x, noise, log_alpha, i, last)
         end
     end
     return factor
+end
+
+_device_walk_adaptation(backend, ram::_RAM, x, scale, variance) = ram
+
+function _device_adapt_walk(backend, ram::_RAM, factor, x, move, i, last)
+    (; noise, log_alpha) = move
+    change = _ram_change(ram, noise, log_alpha, i)
+    noise_norm = sqrt(sum(abs2, noise))
+    direction = noise ./ ifelse(iszero(noise_norm), one(noise_norm), noise_norm)
+    # The square root of I + change * u*u' is I + coefficient * u*u'.
+    coefficient = change / (sqrt(1 + change) + 1)
+    factor += (coefficient .* (factor * direction)) * transpose(direction)
+    return factor, ram
 end

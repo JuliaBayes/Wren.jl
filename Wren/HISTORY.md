@@ -1,3 +1,7 @@
+# 0.2.6
+
+Run Metropolis–Hastings transitions on the device with `with_reactant=true`.
+
 # 0.2.5
 
 Add Robust Adaptive Metropolis (`ram`), Adaptive Metropolis (`am`), and Delayed Rejection Adaptive Metropolis (`dram`).
