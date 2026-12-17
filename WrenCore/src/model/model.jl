@@ -32,7 +32,6 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     evaluated with. That struct allows us to differentiate code being run with Enzyme (where
     the copy is needed) from other code (where the copy is not needed)."
     enzyme_copy_argnames::CA
-    _reactant_evaluation_fn::Base.RefValue{Union{Nothing,Function}}
 
     function Model(
         name::Symbol,
@@ -65,7 +64,6 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
             conditioned,
             evaluation_fn,
             enzyme_copy_argnames,
-            Ref{Union{Nothing,Function}}(nothing),
         )
     end
 end
@@ -274,19 +272,36 @@ function evaluation_fn_expr(
     return Expr(:function, Expr(:tuple, fn_args...), body)
 end
 
+"""
+    EvaluationFn(rgf)
+
+A thin callable wrapper around a model's RuntimeGeneratedFunction. Calling it forwards to the
+RGF.
+
+It exists so that Wren owns the type of `Model.evaluation_fn`. Extensions can then
+define methods for it (e.g. telling Reactant not to look inside it) without committing type
+piracy on `RuntimeGeneratedFunction`.
+"""
+struct EvaluationFn{F}
+    rgf::F
+end
+@inline (f::EvaluationFn)(args...) = f.rgf(args...)
+
 function make_evaluation_fn(argnames, stmts, mod::Module)
     expr = evaluation_fn_expr(argnames, stmts)
     # Expand macros before RGF converts their closures to opaque closures.
-    return RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
-        mod,
-        mod,
-        macroexpand(mod, expr),
+    return EvaluationFn(
+        RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
+            mod,
+            mod,
+            macroexpand(mod, expr),
+        ),
     )
 end
 
 # for debugging
 function view_evaluation_fn(m::Model)
-    return RuntimeGeneratedFunctions.get_expression(m.evaluation_fn)
+    return RuntimeGeneratedFunctions.get_expression(m.evaluation_fn.rgf)
 end
 
 ## macro stuff

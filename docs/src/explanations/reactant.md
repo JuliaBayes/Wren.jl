@@ -5,6 +5,8 @@
 One of the core design goals of Wren is to be maximally compatible with Reactant.
 We acknowledge that this can be difficult: Reactant itself is a very ambitious project, and still has some rough edges.
 Furthermore, Wren models can contain almost arbitrary code, and in general it is not Wren's responsibility to ensure that all of this code is compatible with Reactant.
+And finally, Wren itself is just not perfect!
+There are still many things that we haven't worked out ourselves.
 
 However, at the same time, we strongly believe that this will help to push the Julia ecosystem forward and make Reactant work better for everybody.
 To this end, we ask you to please [report any issues](https://github.com/JuliaBayes/Wren.jl/issues) you encounter when using Wren with Reactant.
@@ -19,14 +21,7 @@ The creation of [the `Wren.Dists` module](@ref wrendists) was almost completely 
 To make Wren models compatible with Reactant, we recommend that you use Wren's built-in distributions as far as possible.
 If there isn't a distribution you need, do feel free to [open an issue or a pull request](https://github.com/JuliaBayes/Wren.jl)!
 
-## Using Reactant with Wren
-
-Currently, Reactant can only be used with vectorised Wren models, i.e., the `VecModel` struct.
-Because this struct obeys the LogDensityProblems.jl interface, this does still allow for compatibility with a wide range of packages that expect this interface!
-In particular, you can use Reactant with Wren's [`nuts`](@ref) sampler (which uses DynamicHMC under the hood).
-
-To enable Reactant, you have to pass `AutoReactant{<:AutoEnzyme}` as the second argument to `VecModel` (i.e., as the `AbstractADType` argument).
-Let's define our eight-schools model yet again, but this time with Reactant enabled:
+Let's start by defining the eight-schools model again, but this time we'll use `Reactant.@trace` instead of `@batch` around the for-loop of observations.
 
 ```@example reactant
 using Wren, Wren.Dists, Reactant
@@ -39,16 +34,51 @@ J = 8
     mu ~ Normal(0, 5)
     tau ~ HalfCauchy(0, 5)
     theta ~ MvNormalScale(fill(mu, J), tau * I)
-    @batch for i in 1:J
+    @trace for i in 1:J
         @observe y[i] ~ Normal(theta[i], sigma[i])
     end
     return (mu=mu, tau=tau)
 end
 
 model = eight_schools(y, sigma, J)
-
-vm = VecModel(model, AutoReactant(DEFAULT_AD))
 ```
+
+## Using Reactant with Wren
+
+There are two main ways to run models using Reactant:
+
+ 1. By directly using `Reactant.@compile`.
+    This is essentially the most flexible form of model evaluation.
+    You can use this to e.g. sample from the prior, calculate log-densities, and so on.
+
+ 2. Via the `VecModel` interface, which provides a LogDensityProblems.jl-compatible interface which can be used with samplers like NUTS.
+
+### Direct `@compile`
+
+We begin by first providing a description of how Reactant works for the uninitiated.
+In general, to accelerate a function `f(x, y)` under Reactant, you need to:
+
+ 1. Convert the arguments `x` and `y` into versions that are tracked by Reactant, using `Reactant.to_rarray`. We'll call the new arguments `x_rx` and `y_rx`.
+
+ 2. Call `Reactant.@compile` on the function `f(x_rx, y_rx)` to generate a compiled version of the function.
+
+ 3. Run the new compiled function on the tracked arguments `x_rx` and `y_rx`.
+
+Technically, it's not mandatory to convert the arguments using `to_rarray`.
+If you _don't_ convert, say, `y`, Reactant will bake in the value of `y` into the compiled function, and you won't be able to evaluate the function with a different value of `y`.
+If you know that you don't ever want to evaluate the compiled function with a different value of `y`, then this is fine and indeed can lead to simplification of the compiled code.
+However, it's often the case that you do want to evaluate the function with different values of `y`, and so we recommend that you always convert all arguments using `to_rarray`.
+
+```@example reactant
+model_rx = Reactant.to_rarray(model)
+
+Currently, Reactant can only be used with vectorised Wren models, i.e., the `VecModel` struct.
+Because this struct obeys the LogDensityProblems.jl interface, this does still allow for compatibility with a wide range of packages that expect this interface!
+In particular, you can use Reactant with Wren's [`nuts`](@ref) sampler (which uses DynamicHMC under the hood).
+
+To enable Reactant, you have to pass `AutoReactant{<:AutoEnzyme}` as the second argument to `VecModel` (i.e., as the `AbstractADType` argument).
+Let's define our eight-schools model yet again, but this time with Reactant enabled:
+
 
 Note that the first compilation can take a while as Reactant has to trace the model execution and generate code.
 
@@ -115,19 +145,6 @@ Model arguments should in theory always fall into this category, since once the 
 Unfortunately, at the present moment there are a handful of issues which cause Reactant to grind to a halt when performing matrix multiplications with untraced arrays.
 (See the WrenCore source code for more details.)
 It is our hope that these can be fixed soon, which will allow us to remove this unconditional `to_rarray` call and potentially improve performance.
-
-## Reactant's `@trace` macro
-
-Users of Reactant may be familiar with `@trace`d for loops or conditionals.
-
-Unfortunately, one current restriction of Wren is that you cannot use `@trace` inside a Wren model.
-
-The reason for this is incredibly technical.
-As described in [the compilation model](@ref compilation), Wren uses RuntimeGeneratedFunctions.jl to create the model evaluation function.
-RGF, or specifically its `@RuntimeGeneratedFunction` macro, must be able to 'see' the closure in order to convert it to a Julia opaque closure.
-However, Wren does not expand macros in the body before passing it to `@RuntimeGeneratedFunctions`.
-
-It's very possible that this can be fixed: apparently, [Claude managed to do it](https://github.com/JuliaBayes/Wren.jl/issues/293), so a human just has to get round to checking it.
 
 ## Troubleshooting
 

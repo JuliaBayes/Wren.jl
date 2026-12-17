@@ -1,3 +1,9 @@
+# 0.2.9
+
+Implement `Reactant.to_rarray(::WrenCore.Model)`, which provides an interface to running model evaluations under Reactant.
+(Previously, only a `VecModel` i.e. a linearised interface was provided.)
+Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#272)
+
 # 0.2.8
 
 Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)

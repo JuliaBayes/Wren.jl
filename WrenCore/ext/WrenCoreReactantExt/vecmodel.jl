@@ -31,7 +31,17 @@ function WrenCore.VecModel(
     reduce_copies::Bool=true,
 )
     vecinfo, sample = WrenCore._prepare_vecmodel_info(model, latent_source, parameter_space)
-    device_model = Reactant.to_rarray(model)
+    # Model arguments should be constant data, with only parameters traced. However,
+    # untraced arrays make some matmuls very slow, so we convert all model arguments.
+    # https://github.com/EnzymeAD/Reactant.jl/issues/3167
+    # https://github.com/EnzymeAD/Reactant.jl/issues/3195
+    # Args and conditioned values are converted in one call so that aliasing relationships
+    # between them are preserved.
+    args, conditioned = Reactant.to_rarray((model.args, model.conditioned))
+    # `_VecModelLP` calls the evaluation function directly rather than through
+    # `_model_evaluation_fn`, so the overlay in simulate.jl doesn't apply; we have to
+    # provide the Reactant evaluator ourselves.
+    evaluation_fn = _reactant_evaluation_fn(model)
 
     accs = WrenCore.AccumulatorTuple(
         WrenCore.LogPriorAccumulator(),
@@ -40,10 +50,10 @@ function WrenCore.VecModel(
     )
 
     lp_func = WrenCore._VecModelLP(
-        device_model.evaluation_fn,
-        device_model.args,
-        device_model.conditioned,
-        device_model.enzyme_copy_argnames,
+        evaluation_fn,
+        args,
+        conditioned,
+        model.enzyme_copy_argnames,
         # TODO(penelopeysm): We'll conservatively copy the model args here just like we do
         # with Enzyme. However, I'm unsure if Enzyme-MLIR requires it.
         WrenCore.EvalContext{true}(),

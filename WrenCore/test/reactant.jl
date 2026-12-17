@@ -58,6 +58,63 @@ const adtype = AutoReactant(DEFAULT_AD)
         end
     end
 
+    @testset "behaviour with non-compiled model" begin
+        @wren function f_obs(y)
+            @observe y ~ Normal()
+        end
+
+        y1 = 1.0
+        model = f_obs(y1)
+        simulate_rx = @compile simulate(model)
+        @test Float64(logjoint(simulate_rx(model))) ≈ logdensityof(Normal(), y1)
+
+        # We should be able to make a new model with a different value of `y`.
+        y2 = 2.0
+        model2 = f_obs(y2)
+        # However, `simulate_rx` should already have the old value of `y` baked into it.
+        @test Float64(logjoint(simulate_rx(model))) ≈ logdensityof(Normal(), y1)
+    end
+
+    @testset "reusing compiled function" begin
+        @wren function g1(y)
+            x ~ Normal()
+            @observe y ~ MvNormalScale([x], I)
+        end
+        @wren function g2(y)
+            x ~ Normal()
+            @observe y ~ MvNormalScale([x], I)
+        end
+
+        function test_output_is_consistent(mr::ModelResult, y)
+            x = parameters(mr)[@vn(x)]
+            @test logprior(mr) ≈ logdensityof(Normal(), x)
+            @test loglikelihood(mr) ≈ logdensityof(MvNormalScale([x], I), y)
+        end
+
+        y1 = [1.0]
+        model1_rx = Reactant.to_rarray(g1(y1))
+        simulate_rx = @compile simulate(model1_rx)
+        test_output_is_consistent(simulate_rx(model1_rx), y1)
+
+        @testset "with the same model but converted again" begin
+            model1_rx_again = Reactant.to_rarray(g1(y1))
+            test_output_is_consistent(simulate_rx(model1_rx_again), y1)
+            # and with a different value of `y`
+            y2 = [2.0]
+            model1_rx_new_y = Reactant.to_rarray(g1(y2))
+            test_output_is_consistent(simulate_rx(model1_rx_new_y), y2)
+        end
+
+        @testset "with a different model" begin
+            # Reusing the compiled function with a different model should throw (under the
+            # hood, the evaluation function is baked into the compiled function so we really
+            # shouldn't reuse it!). We don't really care what it throws as long as it does.
+            # We also don't care that g2 and g1 actually have the same body.
+            model2_rx = Reactant.to_rarray(g2(y1))
+            @test_throws Exception simulate_rx(model2_rx)
+        end
+    end
+
     @testset "conversion preserves aliases between args/conditioned" begin
         @wren function aliased_argument(pair, extra)
             @allowscalar begin

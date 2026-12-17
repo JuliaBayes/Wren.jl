@@ -1,12 +1,10 @@
-# Tensor indexing supports traced indices and keeps slices traceable inside branches.
 # https://github.com/EnzymeAD/Reactant.jl/issues/3830
 WrenCore._maybe_view(value::Reactant.TracedRArray, indices...) = value[indices...]
 
+# For Reactant, we can't use RGF because `Reactant.@trace` inside a model expands to a
+# closure. RGF then converts the closure into an OpaqueClosure which Reactant can't see
+# inside. This necessitates the present code where we:
 function _reactant_evaluation_fn(model::WrenCore.Model)
-    # For Reactant, we can't use RGF because `Reactant.@trace` inside a model expands to a
-    # closure. RGF then converts the closure into an OpaqueClosure which Reactant can't see
-    # inside. This necessitates the present code where we:
-    #
     # 1. Generate the evaluation function as usual
     expr = WrenCore.evaluation_fn_expr(keys(model.args), model.stmts)
     # 2. Instead of making an RGF, we directly `eval` it into the relevant module. This
@@ -20,65 +18,68 @@ function _reactant_evaluation_fn(model::WrenCore.Model)
     # slow. However, with Reactant this doesn't matter because we're only doing tracing
     # here. Once the MLIR is generated, the compiled code doesn't need to call invokelatest
     # again.
+    #
+    # There's an extra subtlety here in that we need to call
+    # `invokelatest(call_with_reactant, ...)` rather than just `invokelatest(evaluation_fn,
+    # ...)`. This is apparently because during Reactant compilation, it deliberately leaves
+    # Julia intrinsics alone, of which invokelatest is one. To make sure that we actually do
+    # trace `evaluation_fn`, we need to force Reactant to compile it using
+    # `call_with_reactant` (but also in the newest world, hence `invokelatest`).
     return function (args...)
-        return if Reactant.within_compile()
-            Base.invokelatest(Reactant.call_with_reactant, evaluation_fn, args...)
-        else
-            # TODO(penelopeysm): Make this error friendlier.
-            error(
-                "Models converted for Reactant should only be evaluated inside Reactant's tracing context.",
-            )
-        end
+        Base.invokelatest(Reactant.call_with_reactant, evaluation_fn, args...)
     end
 end
 
+# Under tracing, whenever we try to access the model's evaluation function, replace it with
+# the Reactant-traced version of it.
+#
+# NOTE: This mandates that, for any context where we want to use Reactant to trace a model's
+# evaluation function, we MUST obtain the evaluation function via the accessor function
+# `_model_evaluation_fn(model)` rather than directly accessing the field, as the latter
+# won't be intercepted.
 Reactant.@reactant_overlay function WrenCore._model_evaluation_fn(
     model::WrenCore.Model{A,C,F},
-) where {A,C,F<:WrenCore.RuntimeGeneratedFunctions.RuntimeGeneratedFunction}
-    # Reactant converts fields inside containers without calling to_rarray on each Model.
-    # Rebuild their native evaluators when Reactant traces the model.
+) where {A,C,F<:WrenCore.EvaluationFn}
     return Reactant.call_with_native(_reactant_evaluation_fn, model)
 end
 
-# Model arguments should be constant data, with only parameters traced. However,
-# untraced arrays make some matmuls very slow, so we convert all model arguments.
-# https://github.com/EnzymeAD/Reactant.jl/issues/3167
-# https://github.com/EnzymeAD/Reactant.jl/issues/3195
-function _reactant_fields(fields::NamedTuple; kwargs...)
-    # we call `to_rarray` on the aggregate NamedTuple rather than on each field individually
-    # so that we preserve aliasing relationships between components of `fields`.
-    data = map(x -> x isa WrenCore.Model ? nothing : x, fields)
-    arrays = Reactant.to_rarray(WrenCore._dealias(data); kwargs...)
-    return map(fields, arrays) do value, array
-        value isa WrenCore.Model ? Reactant.to_rarray(value; kwargs...) : array
-    end
+# When we call `to_rarray(model)`, Reactant will walk the fields of the model and convert
+# them one by one. Sometimes, converting an RGF can lead to errors (e.g. if it contains an
+# OpaqueClosure, but possibly also other scenarios). Furthermore, we don't actually need to
+# convert the RGF because it's completely sidestepped during tracing (see above)!
+#
+# These overloads tell Reactant to just ignore the RGF, passing it through unchanged.
+#
+# These overloads are also why we need to wrap the RGF in the EvaluationFn wrapper. Firstly,
+# without it, we would be committing type piracy on RGF + Reactant. Secondly, semantically
+# it doesn't seem obvious to me that *no* RGFs should ever be converted with `to_rarray`; we
+# only know that we can skip conversion here precisely because we don't ever use the RGF
+# under tracing. That seems like an invariant that WrenCore should provide, not RGF.
+#
+# I confess to not understanding the exact implementation here, but it's taken taken from
+# LuxCoreReactantExt, so there is some prior art. See
+#
+# https://github.com/LuxDL/Lux.jl/blob/3aba1879c9333e07a68a95878bf628f3384eb9c1/lib/LuxCore/ext/ReactantExt.jl
+function Reactant.traced_type_inner(
+    @nospecialize(T::Type{<:WrenCore.EvaluationFn}),
+    seen,
+    @nospecialize(mode::Reactant.TraceMode),
+    @nospecialize(track_numbers::Type),
+    @nospecialize(ndevices),
+    @nospecialize(runtime),
+)
+    return T
 end
-
-const reactant_evaluation_lock = ReentrantLock()
-
-"""
-    Reactant.to_rarray(model::Model; kwargs...)
-
-Convert a Wren model's arguments, conditioned values, and model-valued arguments for
-Reactant. Accepts the same conversion keywords as `Reactant.to_rarray`.
-
-Use `Reactant.@trace` explicitly for control flow that depends on traced values.
-The converted model supports `simulate` directly and is also used by `VecModel`.
-"""
-function Reactant.to_rarray(model::WrenCore.Model; kwargs...)
-    # Cache per model because Reactant freezes untracked arguments.
-    evaluation_fn = lock(reactant_evaluation_lock) do
-        cache = model._reactant_evaluation_fn
-        isnothing(cache[]) && (cache[] = _reactant_evaluation_fn(model))
-        return cache[]
+function Reactant.make_tracer(
+    seen,
+    @nospecialize(prev::WrenCore.EvaluationFn),
+    @nospecialize(path),
+    mode;
+    kwargs...,
+)
+    if mode == Reactant.TracedToTypes
+        push!(path, typeof(prev))
+        return nothing
     end
-    return WrenCore.Model(
-        model.name,
-        _reactant_fields(model.args; kwargs...),
-        model.stmts,
-        model.mod;
-        conditioned=_reactant_fields(model.conditioned; kwargs...),
-        _unsafe_reuse_evaluation_fn=evaluation_fn,
-        _unsafe_skip_dealias=true,
-    )
+    return prev
 end
