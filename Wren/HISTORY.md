@@ -1,3 +1,7 @@
+# 0.2.4
+
+Add independent Metropolis–Hastings (`independent_mh`) and random-walk Metropolis (`rwm`). (#310)
+
 # 0.2.3
 
 Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)

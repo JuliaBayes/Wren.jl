@@ -6,7 +6,12 @@ using WrenCore
 include("samplers/progress.jl")
 include("samplers/prior.jl")
 include("samplers/nuts.jl")
+include("samplers/mh/common.jl")
+include("samplers/mh/independent.jl")
+include("samplers/mh/random_walk.jl")
+include("samplers/mh/rwm.jl")
 export prior, nuts, AbstractInitialization, FindFiniteDensity
+export independent_mh, rwm
 
 # Distributions
 module Dists
