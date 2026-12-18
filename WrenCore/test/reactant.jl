@@ -182,8 +182,10 @@ const adtype = AutoReactant(DEFAULT_AD)
     @testset "repeated evaluation with mutable arguments" begin
         @wren function mutating_model(buffer, count)
             rate ~ Exponential()
-            @allowscalar buffer[1] += rate
-            @observe count ~ Poisson(buffer[1])
+            @allowscalar begin
+                buffer[1] += rate
+                @observe count ~ Poisson(buffer[1])
+            end
         end
 
         mutating = VecModel(
@@ -233,7 +235,7 @@ const adtype = AutoReactant(DEFAULT_AD)
                 end
             end
             n = length(y)
-            @observe y[n] ~ Normal(mu, 2.0)
+            @allowscalar @observe y[n] ~ Normal(mu, 2.0)
         end
 
         @testset "log density and gradient with branches" begin

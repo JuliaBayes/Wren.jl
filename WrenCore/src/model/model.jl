@@ -6,12 +6,8 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 """
     EvaluationFn(rgf)
 
-A thin callable wrapper around a model's RuntimeGeneratedFunction. Calling it forwards to the
-RGF.
-
-It exists so that Wren owns the type of `Model.evaluation_fn`. Extensions can then
-define methods for it (e.g. telling Reactant not to look inside it) without committing type
-piracy on `RuntimeGeneratedFunction`.
+A thin callable wrapper around a model's RuntimeGeneratedFunction. This exists so that
+we can overload Reactant methods, see the extension for details.
 """
 struct EvaluationFn{F}
     rgf::F
