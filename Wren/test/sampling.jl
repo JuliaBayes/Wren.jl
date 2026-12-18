@@ -123,21 +123,29 @@ end
         @test sibling_finished[]
     end
 
-    @testset "set_backend!" begin
+    @testset "setting default backends" begin
         try
-            set_backend!(false)
+            # Disabling backends
+            set_progress_backend!(())
             @test Wren.progress_backends(true) == ()
-            set_backend!(PlainTextBackend())
+            disable_progress_backend!()
+            @test Wren.progress_backends(true) == ()
+            # A single backend as default
+            set_progress_backend!(PlainTextBackend())
             @test only(Wren.progress_backends(true)) isa PlainTextBackend
-            set_backend!((TermBackend(), PlainTextBackend()))
+            # A tuple as default
+            set_progress_backend!((TermBackend(), PlainTextBackend()))
             @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
+            # Resetting to default
+            reset_progress_backend!()
+            # Locally this is Term, but on CI will be PlainText...
+            @test only(Wren.progress_backends(true)) isa Union{PlainTextBackend,TermBackend}
+            # Test `progress_backends`
+            @test length(Wren.progress_backends(true)) == 1
             @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
                   ProgressLoggingBackend
-            @test Wren.progress_backends(false) == ()
-            set_backend!(true)
-            @test length(Wren.progress_backends(true)) == 1
         finally
-            set_backend!(true)
+            reset_progress_backend!()
         end
     end
 end
