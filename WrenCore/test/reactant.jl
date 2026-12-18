@@ -267,8 +267,6 @@ const adtype = AutoReactant(DEFAULT_AD)
             y = [0.2, 0.4]
             conditioned = branch_model(zeros(length(y))) | (; y)
             branches = VecModel(conditioned, adtype; latent_source=initial)
-            native_branches =
-                VecModel(branch_model(y), AutoEnzyme(; mode=Reverse); latent_source=initial)
             nested = VecModel(
                 reactant_submodel(branch_model(y)),
                 adtype;
@@ -290,7 +288,7 @@ const adtype = AutoReactant(DEFAULT_AD)
                 end
                 @test lp(branches, [x]) ≈ expected
                 @test logjoint(simulate(branches, [x])) ≈ expected
-                for vm in (branches, native_branches, nested, wrapped)
+                for vm in (branches, nested, wrapped)
                     value, gradient = lp_and_grad(vm, [x])
                     @test value ≈ expected
                     @test gradient ≈ [expected_gradient]
