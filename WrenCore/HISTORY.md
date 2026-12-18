@@ -1,8 +1,13 @@
-# 0.2.9
+# 0.3.0
 
 Implement `Reactant.to_rarray(::WrenCore.Model)`, which provides an interface to running model evaluations under Reactant.
 (Previously, only a `VecModel` i.e. a linearised interface was provided.)
 Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#272)
+
+The only breaking changes are to very low-level constructors of `WrenCore.Model`.
+Technically, this was exported and thus the constructors were public.
+Going forward these constructors are documented as being internal.
+Users should not use these!
 
 # 0.2.8
 
