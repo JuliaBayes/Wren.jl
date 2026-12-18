@@ -4,6 +4,20 @@ using RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
+    WrenStmts(stmts)
+
+A thin wrapper around a model's statements (its code, stored as Wren's probabilistic IR). Use
+`_model_stmts` to get the statements out of a model.
+
+It exists so that Wren owns the type of `Model.stmts`. Extensions can then define methods
+for it (e.g. telling Reactant not to look inside it, because it is code rather than data)
+without affecting all vectors.
+"""
+struct WrenStmts
+    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+end
+
+"""
     WrenCore.Model
 
 A Wren model.
@@ -16,7 +30,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     "Positional and keyword arguments passed to the model."
     args::A
     "The model's AST, stored as Wren's probabilistic IR"
-    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+    stmts::WrenStmts
     "Module that the model was defined in. Required to make RGF resolve globals / functions
     defined in that module."
     mod::Module
@@ -59,7 +73,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         }(
             name,
             dealiased_args,
-            stmts,
+            WrenStmts(stmts),
             mod,
             conditioned,
             evaluation_fn,
@@ -67,6 +81,13 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         )
     end
 end
+
+"""
+    _model_stmts(model::Model)
+
+Return the model's statements as a `Vector`.
+"""
+_model_stmts(model::Model) = model.stmts.stmts
 
 """
     _dealias
@@ -141,7 +162,7 @@ function _with_copied_args(model::Model, copy_argnames)
     return Model(
         model.name,
         model.args,
-        model.stmts,
+        _model_stmts(model),
         model.mod;
         conditioned=model.conditioned,
         enzyme_copy_argnames=Val(Tuple(sort!(collect(Symbol, copy_argnames)))),
@@ -161,7 +182,7 @@ function _copy_for_thread(model::Model)
     return Model(
         model.name,
         map(_copy_model_arg, model.args),
-        model.stmts,
+        _model_stmts(model),
         model.mod;
         conditioned=deepcopy(model.conditioned),
         enzyme_copy_argnames=model.enzyme_copy_argnames,
@@ -183,7 +204,7 @@ function Base.deepcopy_internal(model::Model, stackdict::IdDict)
     copied = Model(
         model.name,
         Base.deepcopy_internal(model.args, stackdict),
-        model.stmts,
+        _model_stmts(model),
         model.mod;
         conditioned=Base.deepcopy_internal(model.conditioned, stackdict),
         enzyme_copy_argnames=model.enzyme_copy_argnames,
@@ -358,7 +379,7 @@ function Base.show(io::IO, ::MIME"text/plain", model::Model)
     entries = (
         "arguments" => Base.structdiff(model.args, model.conditioned),
         "conditioned" => model.conditioned,
-        "expressions" => model.stmts,
+        "expressions" => _model_stmts(model),
     )
     for (i, (label, value)) in enumerate(entries)
         last = i == length(entries)

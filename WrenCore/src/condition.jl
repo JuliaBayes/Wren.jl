@@ -22,7 +22,7 @@ function condition(model::Model, values::NamedTuple)
     return Model(
         model.name,
         model.args,
-        model.stmts,
+        _model_stmts(model),
         model.mod;
         conditioned=new_conditioned,
         enzyme_copy_argnames=model.enzyme_copy_argnames,
@@ -64,7 +64,7 @@ function decondition(model::Model, vars::Union{Symbol,VarName}...)
     return Model(
         model.name,
         model.args,
-        model.stmts,
+        _model_stmts(model),
         model.mod;
         conditioned=new_conditioned,
         enzyme_copy_argnames=model.enzyme_copy_argnames,

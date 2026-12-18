@@ -6,7 +6,7 @@ WrenCore._maybe_view(value::Reactant.TracedRArray, indices...) = value[indices..
 # inside. This necessitates the present code where we:
 function _reactant_evaluation_fn(model::WrenCore.Model)
     # 1. Generate the evaluation function as usual
-    expr = WrenCore.evaluation_fn_expr(keys(model.args), model.stmts)
+    expr = WrenCore.evaluation_fn_expr(keys(model.args), WrenCore._model_stmts(model))
     # 2. Instead of making an RGF, we directly `eval` it into the relevant module. This
     # will throw a world age error if we try to directly call `evaluation_fn(args...)`
     # because `evaluation_fn` only exists in a new world, but the *present function* (i.e.
@@ -60,8 +60,18 @@ end
 # LuxCoreReactantExt, so there is some prior art. See
 #
 # https://github.com/LuxDL/Lux.jl/blob/3aba1879c9333e07a68a95878bf628f3384eb9c1/lib/LuxCore/ext/ReactantExt.jl
+#
+# The same applies to the model's statements (`WrenStmts`): they are the model's code, not
+# data, and are only used to build the evaluation function. Without this, e.g.
+# `to_rarray(model; track_numbers=Number)` tries to convert the line numbers inside
+# `LineNumberNode`s, which fails.
+#
+# In `TracedToTypes` mode, Reactant builds the key for its cache of traced calls, so we add
+# the object itself to the key (as in https://github.com/LuxDL/Lux.jl/pull/1799). Otherwise,
+# two calls that differ only in these objects could share one cached call.
+const NotTraced = Union{WrenCore.EvaluationFn,WrenCore.WrenStmts}
 function Reactant.traced_type_inner(
-    @nospecialize(T::Type{<:WrenCore.EvaluationFn}),
+    @nospecialize(T::Type{<:NotTraced}),
     seen,
     @nospecialize(mode::Reactant.TraceMode),
     @nospecialize(track_numbers::Type),
@@ -72,13 +82,13 @@ function Reactant.traced_type_inner(
 end
 function Reactant.make_tracer(
     seen,
-    @nospecialize(prev::WrenCore.EvaluationFn),
+    @nospecialize(prev::NotTraced),
     @nospecialize(path),
     mode;
     kwargs...,
 )
     if mode == Reactant.TracedToTypes
-        push!(path, typeof(prev))
+        push!(path, prev)
         return nothing
     end
     return prev

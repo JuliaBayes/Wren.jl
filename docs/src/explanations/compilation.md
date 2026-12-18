@@ -35,7 +35,7 @@ The probabilistic IR looks something like the following, but a bit more complica
     Although it's not really useful for the average user, you can view this if you want with
 
     ```@example staged
-    dump(model.stmts)
+    dump(WrenCore._model_stmts(model))
     ```
 
 And the evaluation function is conceptually something like
