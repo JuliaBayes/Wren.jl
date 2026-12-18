@@ -145,7 +145,7 @@ The above claim that the IR *allows* for programmatic generation is very careful
 However, you can in principle do something like this:
 
 ```@example staged
-using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr
+using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr, WrenStmts
 using WrenCore: RuntimeGeneratedFunctions
 
 stmts = AbstractWrenExpr[
@@ -154,7 +154,7 @@ stmts = AbstractWrenExpr[
 ]
 
 RuntimeGeneratedFunctions.init(@__MODULE__)
-manual_model = Wren.Model(:my_model, (; y=1.0), stmts, @__MODULE__)
+manual_model = Wren.Model(:my_model, (; y=1.0), WrenStmts(stmts), @__MODULE__)
 ```
 
 Obviously, this leaks internal details of Wren, and is not exactly a user-friendly API.

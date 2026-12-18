@@ -32,6 +32,15 @@ const adtype = AutoReactant(DEFAULT_AD)
             @test simulate_rx(model_rx, make_rng()) isa Any
         end
 
+        @testset "without rng" begin
+            simulate_rx_no_rng = Reactant.@compile simulate(model_rx)
+            x1 = parameters(simulate_rx_no_rng(model_rx))[@vn(x)]
+            # Running it again should give the same result, because the rng is
+            # not traced.
+            x2 = parameters(simulate_rx_no_rng(model_rx))[@vn(x)]
+            @test Float64(x1) == Float64(x2)
+        end
+
         @testset "obeys rng" begin
             rng_rx = make_rng()
 
