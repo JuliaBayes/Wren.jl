@@ -4,10 +4,11 @@ Implement `Reactant.to_rarray(::WrenCore.Model)`, which provides an interface to
 (Previously, only a `VecModel` i.e. a linearised interface was provided.)
 Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#272)
 
-The only breaking changes are to very low-level constructors of `WrenCore.Model`.
-Technically, this was exported and thus the constructors were public.
-Going forward these constructors are documented as being internal.
-Users should not use these!
+## Breaking changes
+
+The only breaking change is to a very low-level constructor of `WrenCore.Model`.
+Technically, this was exported and thus the constructor was public.
+Going forward, everything about `Model` is now documented as being internal, apart from the type itself (but not its type parameters).
 
 # 0.2.8
 
