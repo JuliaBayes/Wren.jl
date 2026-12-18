@@ -182,7 +182,7 @@ const adtype = AutoReactant(DEFAULT_AD)
     @testset "repeated evaluation with mutable arguments" begin
         @wren function mutating_model(buffer, count)
             rate ~ Exponential()
-            buffer[1] += rate
+            @allowscalar buffer[1] += rate
             @observe count ~ Poisson(buffer[1])
         end
 

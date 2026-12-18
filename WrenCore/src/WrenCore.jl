@@ -75,6 +75,7 @@ using .Expressions:
     ReturnStatement,
     Sample,
     WrenExpr,
+    WrenStmts,
     _show_wren_exprs,
     _wren_expr_to_display_expr,
     get_top_level_symbol,

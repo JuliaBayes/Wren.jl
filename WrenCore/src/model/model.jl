@@ -4,23 +4,29 @@ using RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
-    WrenStmts(stmts)
+    EvaluationFn(rgf)
 
-A thin wrapper around a model's statements (its code, stored as Wren's probabilistic IR). Use
-`_model_stmts` to get the statements out of a model.
+A thin callable wrapper around a model's RuntimeGeneratedFunction. Calling it forwards to the
+RGF.
 
-It exists so that Wren owns the type of `Model.stmts`. Extensions can then define methods
-for it (e.g. telling Reactant not to look inside it, because it is code rather than data)
-without affecting all vectors.
+It exists so that Wren owns the type of `Model.evaluation_fn`. Extensions can then
+define methods for it (e.g. telling Reactant not to look inside it) without committing type
+piracy on `RuntimeGeneratedFunction`.
 """
-struct WrenStmts
-    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+struct EvaluationFn{F}
+    rgf::F
 end
+@inline (f::EvaluationFn)(args...) = f.rgf(args...)
 
 """
     WrenCore.Model
 
 A Wren model.
+
+!!! warning "Internal and not covered by semver"
+
+    Note that all of the constructors, fields, and type parameters of `Model` are considered internal and may have breaking changes even in patch releases.
+    You can however use `WrenCore.Model` as a type for dispatch.
 
 $(TYPEDFIELDS)
 """
@@ -50,18 +56,18 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     function Model(
         name::Symbol,
         args::NamedTuple,
-        stmts::Vector{<:Union{AbstractWrenExpr,LineNumberNode}},
+        stmts::WrenStmts,
         mod::Module;
         enzyme_copy_argnames::Val=Val{sort(keys(args))}(),
         conditioned::NamedTuple=NamedTuple(),
-        _unsafe_reuse_evaluation_fn=nothing,
+        _unsafe_reuse_evaluation_fn::Union{Nothing,EvaluationFn}=nothing,
         _unsafe_skip_dealias::Bool=false,
     )
         # Copy arguments upon model construction.
         dealiased_args = _unsafe_skip_dealias ? args : map(_dealias, args)
         # Regenerate the evaluation function if it wasn't provided.
         evaluation_fn = if _unsafe_reuse_evaluation_fn === nothing
-            make_evaluation_fn(keys(args), stmts, mod)
+            make_evaluation_fn(keys(args), stmts.stmts, mod)
         else
             _unsafe_reuse_evaluation_fn
         end
@@ -73,7 +79,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         }(
             name,
             dealiased_args,
-            WrenStmts(stmts),
+            stmts,
             mod,
             conditioned,
             evaluation_fn,
@@ -162,7 +168,7 @@ function _with_copied_args(model::Model, copy_argnames)
     return Model(
         model.name,
         model.args,
-        _model_stmts(model),
+        model.stmts,
         model.mod;
         conditioned=model.conditioned,
         enzyme_copy_argnames=Val(Tuple(sort!(collect(Symbol, copy_argnames)))),
@@ -182,7 +188,7 @@ function _copy_for_thread(model::Model)
     return Model(
         model.name,
         map(_copy_model_arg, model.args),
-        _model_stmts(model),
+        model.stmts,
         model.mod;
         conditioned=deepcopy(model.conditioned),
         enzyme_copy_argnames=model.enzyme_copy_argnames,
@@ -204,7 +210,7 @@ function Base.deepcopy_internal(model::Model, stackdict::IdDict)
     copied = Model(
         model.name,
         Base.deepcopy_internal(model.args, stackdict),
-        _model_stmts(model),
+        model.stmts,
         model.mod;
         conditioned=Base.deepcopy_internal(model.conditioned, stackdict),
         enzyme_copy_argnames=model.enzyme_copy_argnames,
@@ -292,21 +298,6 @@ function evaluation_fn_expr(
     push!(body.args, :(return ($retval, $accs)))
     return Expr(:function, Expr(:tuple, fn_args...), body)
 end
-
-"""
-    EvaluationFn(rgf)
-
-A thin callable wrapper around a model's RuntimeGeneratedFunction. Calling it forwards to the
-RGF.
-
-It exists so that Wren owns the type of `Model.evaluation_fn`. Extensions can then
-define methods for it (e.g. telling Reactant not to look inside it) without committing type
-piracy on `RuntimeGeneratedFunction`.
-"""
-struct EvaluationFn{F}
-    rgf::F
-end
-@inline (f::EvaluationFn)(args...) = f.rgf(args...)
 
 function make_evaluation_fn(argnames, stmts, mod::Module)
     expr = evaluation_fn_expr(argnames, stmts)
@@ -527,7 +518,7 @@ function _wren(expr::Expr, mod::Module; internal_to_ir::Bool=false)
     function_body = :($(Model)(
         $(QuoteNode(fname)),
         $model_args,
-        $model_exprs,
+        $(WrenStmts(model_exprs)),
         @__MODULE__;
         _unsafe_reuse_evaluation_fn=($evaluation_fn),
         enzyme_copy_argnames=($enzyme_copy_argnames),
