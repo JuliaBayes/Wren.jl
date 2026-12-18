@@ -256,7 +256,7 @@ const adtype = AutoReactant(DEFAULT_AD)
             end
             @wren function array_branch(y)
                 beta ~ iid(Normal(), 2)
-                @trace if beta[1] > 0
+                @allowscalar @trace if beta[1] > 0
                     @observe y ~ Normal(sum(beta))
                 else
                     @observe y ~ Normal(2beta[1] - beta[2])
