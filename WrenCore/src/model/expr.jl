@@ -96,9 +96,9 @@ end
 ```
 
 `name` must be a single Symbol. If not specified, a gensym'd name is used. If `size` is not
-specified, it will be `nothing` (i.e. inferred from `loop_iters`). `force` controls whether
-we want to enforce batching and disable the `independent(dists)` fallback. It defaults to
-`false`.
+specified, it will be `nothing` (i.e. inferred from `loop_iters`). If a sample may depend
+on another iteration, Wren keeps the original loop. `force=true` disables this and the
+`independent(dists)` fallback.
 """
 struct Batch{I,S,B} <: AbstractWrenExpr
     name::Symbol
@@ -331,12 +331,14 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@batch")
         statement_position || error("@batch must be used as a statement")
-        plate_args = filter(a -> !(a isa LineNumberNode), expr.args[2:end])
+
+        # Parse and validate arguments to the macro.
+        batch_args = filter(a -> !(a isa LineNumberNode), expr.args[2:end])
         size_expr = nothing
         name_expr = nothing
         force_expr = nothing
         for_expr = nothing
-        for arg in plate_args
+        for arg in batch_args
             if arg isa Expr && arg.head == :(=) && arg.args[1] == :size
                 size_expr = arg.args[2]
             elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :name
@@ -353,17 +355,44 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
             end
         end
         for_expr !== nothing || error("@batch: expected a for loop")
-        loop_spec = for_expr.args[1]
+        loop_spec = for_expr.args[1] # e.g. `:(i = 1:N)`
         loop_spec isa Expr && loop_spec.head == :(=) ||
-            error("@batch: expected `for VAR in ITER`")
+            error("@batch: expected `for VAR in ITERS`")
         loop_idx = loop_spec.args[1]
         loop_idx isa Symbol || error("@batch: loop variable must be a single identifier")
         loop_iters = loop_spec.args[2]
-        body = lower_to_wren(for_expr.args[2], mod, true)
+        loop = lower_to_wren(for_expr, mod, true)
+        loop_body = loop.args[2]
+        force = force_expr === nothing ? false : force_expr
+        for stmt in loop_body.args
+            stmt isa Union{Sample,Observe,LineNumberNode} || error(
+                "@batch loop body can only contain `~` statements, but got `$(_wren_expr_to_display_expr(stmt))`",
+            )
+        end
+
+        # Check for possible dependencies between iterations of the loop
+        dep = WrenCore.find_loop_carried_symbol(loop_body.args, loop_idx)
+        if dep !== nothing
+            reason = WrenCore.LoopDependency(dep)
+            force && throw(WrenCore.CannotBatch(for_expr, reason))
+            @info "`@batch` annotation was ignored because $(WrenCore.batch_info(reason))."
+            # TODO(penelopeysm): This returns the IR corresponding to the original for loop.
+            # However, we should probably return a 'disabled' version of Batch instead, so
+            # that we retain the information about the user's intent.
+            return loop
+        end
+
         has_explicit_name = name_expr !== nothing
         name = has_explicit_name ? name_expr : gensym(:batch)
-        force = force_expr === nothing ? false : force_expr
-        return Batch(name, loop_idx, loop_iters, size_expr, body, force, has_explicit_name)
+        return Batch(
+            name,
+            loop_idx,
+            loop_iters,
+            size_expr,
+            loop_body,
+            force,
+            has_explicit_name,
+        )
     end
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@addloglikelihood")

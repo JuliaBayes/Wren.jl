@@ -1,4 +1,4 @@
-# 0.2.3
+# 0.2.4
 
 Allow globally setting the progress backend by passing an `AbstractBackend` or a tuple thereof to `set_progress_backend!`.
 
@@ -9,6 +9,10 @@ The default varies depending on the environment Julia is running in.
   - otherwise `TermBackend`.
 
 Use `reset_progress_backend!()` to reset progress displays to the default, and `disable_progress_backend!()` to disable progress displays for this session.
+
+# 0.2.3
+
+Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
 
 # 0.2.2
 
