@@ -44,31 +44,32 @@ Reactant.@reactant_overlay function WrenCore._model_evaluation_fn(
 end
 
 # When we call `to_rarray(model)`, Reactant will walk the fields of the model and convert
-# them one by one. Sometimes, converting an RGF can lead to errors (e.g. if it contains an
-# OpaqueClosure, but possibly also other scenarios). Furthermore, we don't actually need to
-# convert the RGF because it's completely sidestepped during tracing (see above)!
+# them one by one. This causes problems with both the statements (the IR) and the evaluation
+# function (an RGF):
 #
-# These overloads tell Reactant to just ignore the RGF, passing it through unchanged.
+#  - The statements contain LineNumberNodes which contain integers, and tracing this with
+#    `track_numbers=true` will raise an error. The statements are not needed for evaluation
+#    of course, so we can just skip them.
+#
+#  - Sometimes, converting an RGF can lead to errors (e.g. if it contains an OpaqueClosure,
+#    but possibly also other scenarios). Furthermore, we don't actually need to convert the
+#    RGF because it's completely sidestepped during tracing (see above)!
+#
+# These overloads tell Reactant to just ignore both the statements and the RGF, passing it
+# straight through.
 #
 # These overloads are also why we need to wrap the RGF in the EvaluationFn wrapper. Firstly,
 # without it, we would be committing type piracy on RGF + Reactant. Secondly, semantically
 # it doesn't seem obvious to me that *no* RGFs should ever be converted with `to_rarray`; we
 # only know that we can skip conversion here precisely because we don't ever use the RGF
-# under tracing. That seems like an invariant that WrenCore should provide, not RGF.
+# under tracing. That seems like an invariant that WrenCore should provide, not RGF. (The
+# same is true of the statements, but for those, code clarity alone is enough to justify
+# having the wrapper type.)
 #
-# I confess to not understanding the exact implementation here, but it's taken taken from
+# I confess to not understanding the exact implementation here, but it's taken from
 # LuxCoreReactantExt, so there is some prior art. See
 #
 # https://github.com/LuxDL/Lux.jl/blob/3aba1879c9333e07a68a95878bf628f3384eb9c1/lib/LuxCore/ext/ReactantExt.jl
-#
-# The same applies to the model's statements (`WrenStmts`): they are the model's code, not
-# data, and are only used to build the evaluation function. Without this, e.g.
-# `to_rarray(model; track_numbers=Number)` tries to convert the line numbers inside
-# `LineNumberNode`s, which fails.
-#
-# In `TracedToTypes` mode, Reactant builds the key for its cache of traced calls, so we add
-# the object itself to the key (as in https://github.com/LuxDL/Lux.jl/pull/1799). Otherwise,
-# two calls that differ only in these objects could share one cached call.
 const NotTraced = Union{WrenCore.EvaluationFn,WrenCore.WrenStmts}
 function Reactant.traced_type_inner(
     @nospecialize(T::Type{<:NotTraced}),
