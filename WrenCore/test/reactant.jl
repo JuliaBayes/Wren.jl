@@ -240,7 +240,7 @@ const adtype = AutoReactant(DEFAULT_AD)
             end
             @trace for i in eachindex(y)
                 @trace if x > 0
-                    @observe y[i] ~ Normal(mu)
+                    @allowscalar @observe y[i] ~ Normal(mu)
                 end
             end
             n = length(y)
