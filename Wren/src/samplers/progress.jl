@@ -5,28 +5,37 @@ using ProgressLogging: ProgressLogging
 using TerminalLoggers: TerminalLoggers
 using Term: Term
 
+const BackendTuple = Tuple{Vararg{AbstractBackend}}
+const GLOBAL_PROGRESS = Ref{BackendTuple}(())
 const ProgressSpec = Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}}
 
-const GLOBAL_PROGRESS = Ref{ProgressSpec}(true)
+function __init__()
+    GLOBAL_PROGRESS[] = (detect_backend(),)
+end
 
 """
-    set_backend!(progress::Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}})
+    set_progress_backend!(backend::AbstractBackend)
 
-Set the default progress display for this session.
+Change the default progress backend in this session.
 
-To restore the default in the current environment, use `set_backend!(true)`.
 In Pluto and VSCode, this will be `ProgressLoggingBackend`, in IJulia or when `stdout`
 isn't a terminal it will be `PlainTextBackend`, and otherwise `TermBackend`.
 
-To turn off progress displays, use `set_backend!(false)`.
+You can still override the session default by passing a backend directly to the `progress`
+keyword of `nuts` or `prior`.
 
-To override the session default, pass a backend directly to the `progress` keyword of
-`nuts` or `prior`.
+See also: [reset_progress_backend!](@ref), [disable_progress_backend!](@ref)
 """
-function set_backend!(progress::ProgressSpec)
-    GLOBAL_PROGRESS[] = progress
+set_progress_backend!(backend::AbstractBackend) = set_progress_backend!((backend,))
+function set_progress_backend!(backends::BackendTuple)
+    GLOBAL_PROGRESS[] = backends
     return nothing
 end
+function reset_progress_backend!()
+    GLOBAL_PROGRESS[] = (detect_backend(),)
+    return nothing
+end
+disable_progress_backend!() = set_progress_backend!(())
 
 function detect_backend()
     if isdefined(Main, :PlutoRunner) || isdefined(Main, :VSCodeServer)
@@ -38,14 +47,9 @@ function detect_backend()
     end
 end
 
-function progress_backends(progress::Bool)
-    progress || return ()
-    global_progress = GLOBAL_PROGRESS[]
-    global_progress === true && return (detect_backend(),)
-    return progress_backends(global_progress)
-end
+progress_backends(progress::Bool) = progress ? GLOBAL_PROGRESS[] : ()
 progress_backends(backend::AbstractBackend) = (backend,)
-progress_backends(backends::Tuple{Vararg{AbstractBackend}}) = backends
+progress_backends(backends::BackendTuple) = backends
 
 function with_progress(f, backends::Tuple, label::AbstractString, nchains::Integer)
     isempty(backends) && return f(nothing)
