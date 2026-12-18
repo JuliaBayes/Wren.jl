@@ -1,3 +1,12 @@
+# 0.3.0
+
+Compatibility bump for WrenCore 0.3; please see [the WrenCore changelog](https://github.com/JuliaBayes/Wren.jl/blob/main/WrenCore/HISTORY.md) for more information.
+
+## Breaking changes
+
+The only breaking change is to the low-level constructor of `WrenCore.Model`, which is unlikely to have been used anywhere.
+This constructor is now marked as internal in future versions and should not be used directly.
+
 # 0.2.3
 
 Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
