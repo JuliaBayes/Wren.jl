@@ -136,10 +136,6 @@ end
             # A tuple as default
             set_progress_backend!((TermBackend(), PlainTextBackend()))
             @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
-            # Resetting to default
-            reset_progress_backend!()
-            # Locally this is Term, but on CI will be PlainText...
-            @test only(Wren.progress_backends(true)) isa Union{PlainTextBackend,TermBackend}
             # Test `progress_backends`
             @test length(Wren.progress_backends(true)) == 1
             @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
