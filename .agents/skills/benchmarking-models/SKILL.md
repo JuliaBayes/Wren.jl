@@ -15,28 +15,24 @@ end
 
 @bmodel f()                       # benchmarks `lp` only
 @bmodel f() DEFAULT_AD            # also benchmarks `lp_and_grad`
+@bmodel f() DEFAULT_AD seconds=5  # run each benchmark for longer, useful for reducing noise
 ```
 
 `@bmodel` returns a `BenchmarkResult`; use `display(...)` to print it.
 Times are the **fastest** sample, not the mean.
 
-Individual results are in the `{function_name}_bench` fields, e.g. `br.lp_bench.time`.
+Individual results are in the `{function_name}_bench` fields.
+The interesting `{function_name}`s are usually `lp` and `lp_and_grad`, but `parameters` (draw from the prior) and `logjoint` (logdensity in model space) are also available.
+Each of these are a Chairmarks result and have further sub-fields `time` (in seconds) and `allocs`
 
-`@bmodel` only accepts `seconds` and `extras` keyword arguments.
-For anything else (e.g. which parameters to benchmark at), use `benchmark_model` directly.
+For reliable results, some models also require BLAS threads to be pinned with `LinearAlgebra.BLAS.set_num_threads(1)`.
 
-## Reducing jitter
+## Fine details
 
-Many models are fairly stable, but sometimes to get reliable results you need to reduce the variance in benchmark times.
-You can run each benchmark for longer:
+Read `docs/src/howtos/benchmarking.md`.
 
-```julia
-@bmodel f() DEFAULT_AD seconds=5  # run each benchmark for longer
-```
-
-Some models also require BLAS threads to be pinned with `LinearAlgebra.BLAS.set_num_threads(1)`.
-
-For more details, read `docs/src/howtos/benchmarking.md`.
+`WrenCore.benchmark_model` also allows you to specify more options than `@bmodel`.
+Most benchmarking work should not require this, though.
 
 ## Benchmark suite (`bench` subdirectory)
 
