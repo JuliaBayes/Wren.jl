@@ -195,6 +195,7 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
 
     If anything, that's actually the more 'protective' failure mode.
     If you use the same model but with different values inside it (e.g. `eight_schools` but called with different arguments, conditioned values), Reactant will just ignore them and use the values that were present when it was compiled.
+    This is completely consistent with the design of Reactant, but it can be confusing if you don't know about it.
 
   - **Performance.**
     Even though we shouldn't _need_ to call `to_rarray` on the Wren model, sometimes you might find that _not_ tracking the Wren model can lead to performance problems.
@@ -253,6 +254,22 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
     # Should be false, indicating that we are now correctly tracking the scalar value `x`.
     logjoint_rx(model, params_rx) == logjoint_rx(model, params2_rx)
     ```
+
+!!! note "Why do we recommend not calling `to_rarray` on the model?"
+
+    Given that _not_ tracking the model can silently lead to 'incorrect' behaviour, you might wonder why we recommend not calling `to_rarray` on the model.
+    There are a couple of reasons for this:
+
+     1. Often calling `to_rarray(model; track_numbers=true)` will lead to compilation failures.
+        (Try it with the eight-schools model above, it will almost certainly break.)
+        It's a much simpler rule of thumb to just _not_ call it at all, and make sure to only use the compiled function with the same model, as opposed to trying to call it, and then rowing back when it breaks.
+
+     2. It's really unlikely that users want to call `@compile` on a model once and then reuse it with a different model.
+        Indeed a far more likely scenario is that a _sampler_ wants to compile the model evaluation, and then reuse it with different parameter values.
+        But within a single sampling run, you're approximately never going to have different models, so the 'silently reusing old values' is not really a problem in practice.
+
+    One could argue that `@compile` takes a long time to run on a new model, but that's not totally true; it's usually the very first `@compile` in a Julia session that takes the longest time.
+    Compiling a second model is likely to be much faster.
 
 ### `VecModel` interface
 
