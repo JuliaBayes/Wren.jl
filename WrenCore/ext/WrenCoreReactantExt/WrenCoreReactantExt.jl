@@ -5,7 +5,7 @@ using Enzyme: Enzyme
 using Reactant: Reactant
 using WrenCore: WrenCore
 
-include("simulate.jl")
+include("evaluation.jl")
 include("vecmodel.jl")
 
 end # module WrenCoreReactantExt
