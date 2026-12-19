@@ -1,10 +1,3 @@
-module WrenCoreReactantExt
-
-using ADTypes: AutoEnzyme, AutoReactant
-using Enzyme: Enzyme
-using Reactant: Reactant
-using WrenCore: WrenCore
-
 """
     ReactantPrep
 
@@ -38,6 +31,17 @@ function WrenCore.VecModel(
     reduce_copies::Bool=true,
 )
     vecinfo, sample = WrenCore._prepare_vecmodel_info(model, latent_source, parameter_space)
+    # Model arguments should be constant data, with only parameters traced. However,
+    # untraced arrays make some matmuls very slow, so we convert all model arguments.
+    # https://github.com/EnzymeAD/Reactant.jl/issues/3167
+    # https://github.com/EnzymeAD/Reactant.jl/issues/3195
+    # Args and conditioned values are converted in one call so that aliasing relationships
+    # between them are preserved.
+    args, conditioned = Reactant.to_rarray((model.args, model.conditioned))
+    # `_VecModelLP` calls the evaluation function directly rather than through
+    # `_model_evaluation_fn`, so the overlay in simulate.jl doesn't apply; we have to
+    # provide the Reactant evaluator ourselves.
+    evaluation_fn = _reactant_evaluation_fn(model)
 
     accs = WrenCore.AccumulatorTuple(
         WrenCore.LogPriorAccumulator(),
@@ -45,21 +49,9 @@ function WrenCore.VecModel(
         WrenCore.LogLikelihoodAccumulator(),
     )
 
-    # TODO(penelopeysm): This **shouldn't** be necessary, in an ideal world. The model
-    # arguments should be 'constant' data that Reactant doesn't need to trace -- only
-    # the parameters should be traced.
-    # However, Reactant gets incredibly slow when doing some matmuls with untraced arrays.
-    # See e.g.
-    #  - https://github.com/EnzymeAD/Reactant.jl/issues/3167
-    #  - https://github.com/EnzymeAD/Reactant.jl/issues/3195
-    # and there are probably more examples which we haven't found. So we just blanket-trace
-    # the model args here.
-    model_args = Reactant.to_rarray(model.args)
-    conditioned = Reactant.to_rarray(model.conditioned)
-
     lp_func = WrenCore._VecModelLP(
-        model.evaluation_fn,
-        model_args,
+        evaluation_fn,
+        args,
         conditioned,
         model.enzyme_copy_argnames,
         # TODO(penelopeysm): We'll conservatively copy the model args here just like we do
@@ -117,5 +109,3 @@ function WrenCore.lp_and_grad!(
     copyto!(grad, allocating_grad)
     return value, grad
 end
-
-end # module WrenCoreReactantExt
