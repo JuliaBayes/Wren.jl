@@ -6,12 +6,12 @@ using TerminalLoggers: TerminalLoggers
 using Term: Term
 
 const BackendTuple = Tuple{Vararg{AbstractBackend}}
-const GLOBAL_PROGRESS = Ref{BackendTuple}(())
 const ProgressSpec = Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}}
 
-function __init__()
-    GLOBAL_PROGRESS[] = detect_backend()
-end
+# After Wren is loaded, GLOBAL_PROGRESS is `nothing` to signal an "unset" state.
+# We cannot use `detect_backend` because `const` are evaluated during precompilation
+# where e.g. `PlutoRunner` won't be defined yet.
+const GLOBAL_PROGRESS = Ref{Union{Nothing,BackendTuple}}(nothing)
 
 """
     set_progress_backend!(backend::AbstractBackend)
@@ -63,7 +63,11 @@ function detect_backend()
     end
 end
 
-progress_backends(progress::Bool) = progress ? GLOBAL_PROGRESS[] : ()
+function progress_backends(progress::Bool)
+    progress || return ()
+    GLOBAL_PROGRESS[] === nothing && return detect_backend()
+    return progress_backends(GLOBAL_PROGRESS[])
+end
 progress_backends(backend::AbstractBackend) = (backend,)
 progress_backends(backends::BackendTuple) = backends
 
