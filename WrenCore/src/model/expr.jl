@@ -30,6 +30,16 @@ easily without dealing with Julia's Expr internals.
 abstract type AbstractWrenExpr end
 
 """
+    WrenStmts
+
+A collection of either [`AbstractWrenExpr`](@ref)s or [`LineNumberNode`]s. This is used to
+represent the body of a model.
+"""
+struct WrenStmts
+    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+end
+
+"""
     Sample
 
 Representation of `lhs ~ rhs`.
