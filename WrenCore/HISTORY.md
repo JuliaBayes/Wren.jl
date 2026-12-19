@@ -2,9 +2,9 @@
 
 Implement `Reactant.to_rarray(::WrenCore.Model)`, which provides an interface to running model evaluations under Reactant.
 (Previously, only a `VecModel` i.e. a linearised interface was provided.)
-Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#272)
+Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#446)
 
-`WrenCore.REACTANT_AD` is now exported (equivalent to `AutoReactant(AutoEnzyme(; mode=Reverse))`).
+`WrenCore.REACTANT_AD` is now exported (equivalent to `AutoReactant(AutoEnzyme(; mode=Reverse))`). (#446)
 
 ## Breaking changes
 
