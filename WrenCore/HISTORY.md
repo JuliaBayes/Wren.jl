@@ -1,3 +1,7 @@
+# 0.3.1
+
+When using `VecModel`s created with Reactant, convert parameter inputs back to the type that the `lp` and `lp_and_grad` functions were compiled with. (#439)
+
 # 0.3.0
 
 Allow model evaluation functions to be compiled under Reactant.
