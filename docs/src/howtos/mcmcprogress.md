@@ -13,19 +13,25 @@ Each of them has its own "niche"—a backend might look great in the terminal, b
 `TermBackend` will be your default backend if you're using a terminal while sampling with `nuts` or `prior`.
 Built on [Term.jl](https://fedeclaudi.github.io/Term.jl/stable/), it is the most visually featureful of the available backends, but also the backend that's least tested across different platforms.
 
-[![TermBackend is the default backend in terminals.](https://asciinema.org/a/0wFbaaauLf30DhrE.svg)](https://asciinema.org/a/0wFbaaauLf30DhrE)
+```@raw html
+<script src="https://asciinema.org/a/0wFbaaauLf30DhrE.js" id="asciicast-0wFbaaauLf30DhrE" async="true"></script>
+```
 
 `ProgressLoggingBackend` is the default backend for environments that provide their own progress loggers (like Pluto or VSCode).
 This backend is more widely tested and robust than `TermBackend`, but slightly less fancy:
 
-[![`ProgressLoggingBackend` is the default in Pluto and VSCode but can also be used in a terminal.](https://asciinema.org/a/fNKy0Ph9sTc7Y2bg.svg)](https://asciinema.org/a/fNKy0Ph9sTc7Y2bg)
+```@raw html
+<script src="https://asciinema.org/a/fNKy0Ph9sTc7Y2bg.js" id="asciicast-fNKy0Ph9sTc7Y2bg" async="true"></script>
+```
 
 Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI).
 Like the name suggests, it simply prints text updates:
 
-[![`PlainTextBackend` is the default in non-TTY environments.](https://asciinema.org/a/UXqLQ4VRJbe9jDA8.svg)](https://asciinema.org/a/UXqLQ4VRJbe9jDA8)
+```@raw html
+<script src="https://asciinema.org/a/UXqLQ4VRJbe9jDA8.js" id="asciicast-UXqLQ4VRJbe9jDA8" async="true"></script>
+```
 
-## Setting progress display
+## Picking different progress backends
 
 If you want to change the progress display for a single sampling run, you can do so by passing any of the above backends to the `progress` keyword argument of `nuts` or `prior`.
 
@@ -34,7 +40,7 @@ You can also pass either `true` or `false` to `progress`: `true` resolves to the
 It is also possible to change the progress display for all MCMC runs in the current session via `set_progress_backend!()`.
 Should you want to disable progress for the current session, there is `disable_progress_backend!()`, and to return back to the environment's default, use `reset_progress_backend!()`.
 
-## Multiple progress displays
+## Multiple progress backends
 
 It's possible to pass multiple backends in a tuple `(TermBackend(), PlainTextBackend())` to sample with multiple progress displays.
 This works for both the `progress` keyword argument in `nuts` and `prior` and `set_progress_backend!`.
