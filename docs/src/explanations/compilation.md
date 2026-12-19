@@ -35,7 +35,7 @@ The probabilistic IR looks something like the following, but a bit more complica
     Although it's not really useful for the average user, you can view this if you want with
 
     ```@example staged
-    dump(model.stmts)
+    dump(WrenCore._model_stmts(model))
     ```
 
 And the evaluation function is conceptually something like
@@ -145,7 +145,7 @@ The above claim that the IR *allows* for programmatic generation is very careful
 However, you can in principle do something like this:
 
 ```@example staged
-using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr
+using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr, WrenStmts
 using WrenCore: RuntimeGeneratedFunctions
 
 stmts = AbstractWrenExpr[
@@ -154,7 +154,7 @@ stmts = AbstractWrenExpr[
 ]
 
 RuntimeGeneratedFunctions.init(@__MODULE__)
-manual_model = Wren.Model(:my_model, (; y=1.0), stmts, @__MODULE__)
+manual_model = Wren.Model(:my_model, (; y=1.0), WrenStmts(stmts), @__MODULE__)
 ```
 
 Obviously, this leaks internal details of Wren, and is not exactly a user-friendly API.
