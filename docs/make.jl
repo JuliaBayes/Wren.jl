@@ -59,7 +59,7 @@ makedocs(;
             "howtos/vecmodel.md",
             "howtos/benchmarking.md",
             "howtos/tracked-quantities.md",
-            "howtos/mcmcprogress.md"
+            "howtos/mcmcprogress.md",
             "howtos/optimization.md",
             "howtos/pathfinder.md",
             "howtos/posteriordb.md",

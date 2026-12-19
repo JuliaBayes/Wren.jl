@@ -20,7 +20,7 @@ This backend is more widely tested and robust than `TermBackend`, but slightly l
 
 [![`ProgressLoggingBackend` is the default in Pluto and VSCode but can also be used in a terminal.](https://asciinema.org/a/fNKy0Ph9sTc7Y2bg.svg)](https://asciinema.org/a/fNKy0Ph9sTc7Y2bg)
 
-Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI). 
+Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI).
 Like the name suggests, it simply prints text updates:
 
 [![`PlainTextBackend` is the default in non-TTY environments.](https://asciinema.org/a/UXqLQ4VRJbe9jDA8.svg)](https://asciinema.org/a/UXqLQ4VRJbe9jDA8)
