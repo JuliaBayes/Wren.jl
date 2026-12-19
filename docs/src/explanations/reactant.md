@@ -73,7 +73,7 @@ The same is true for loops: annotating a loop with `@trace` ensures that Reactan
 @wren function loop(y)
     x ~ Normal()
     @allowscalar @trace for i in 1:10
-        y[i] ~ Normal(x, 1)
+        @observe y[i] ~ Normal(x, 1)
     end
 end
 ```
@@ -82,7 +82,7 @@ end
 The reason for this is because during tracing, Reactant will simply go through the loop multiple times, adding the body of the loop to its emitted code.
 This leads to a massive amount of generated code and can lead to very long compile times, or in some cases even compilation failures.
 
-### `@batch for` vs `@trace for`
+### [`@batch for` vs `@trace for`](@id batch-vs-trace)
 
 Given that Wren also has a `@batch` macro that can be applied to for-loops, you might well wonder: should one use `@batch for` or `@trace for`, or perhaps even both?
 
@@ -117,7 +117,7 @@ If you want to unconditionally wrap the entire model in `@allowscalar`, you can 
 end
 ```
 
-In general, for performance, it is often better to have as few `@allowscalar` annotations as possible
+In general, for performance, it is often better to have as few `@allowscalar` annotations as possible.
 For example, you should annotate one entire for-loop instead of each individual indexing operation inside the loop.
 
 !!! note "Enzyme and `@allowscalar`"
@@ -335,7 +335,7 @@ That is more or less the same thing as having a Reactant-compatible NUTS sampler
 In principle, as described in the `@compile` section, you shouldn't need to call `to_rarray` on the Wren model or its arguments, because the model object inside a `VecModel` is never going to change.
 Unfortunately, at the present moment there are a handful of issues which cause Reactant to grind to a halt when performing matrix multiplications with untraced arrays.
 (See the 'performance' bullet point in the `@compile` section above.)
-Consequently, the `VecModel` interface currently unconditionally calls `to_rarray` on the model and its arguments, which is not semantically the correct thing to do.
+Consequently, the `VecModel` interface currently unconditionally calls `to_rarray` on the model's arguments and conditioned values, which is not semantically the correct thing to do.
 In contrast, the `@compile` approach allows you to choose for yourself.
 
 It is our hope that these can be fixed soon, which will allow us to remove this unconditional `to_rarray` call and potentially improve performance.

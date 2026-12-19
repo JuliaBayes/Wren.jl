@@ -87,13 +87,9 @@ Here are a few motivations:
 
     In general, naive `for` loops are problematic for Reactant because they are _unrolled_, i.e., Reactant generates XLA code that has one copy of the loop body for each iteration of the loop.
     This can lead to massive blow-ups in compilation time.
-    The general way around this is to either vectorise the code yourself, or use Reactant's `@trace for ... end` macro, which lowers instead to StableHLO control flow operations.
-    Write `Reactant.@trace` explicitly for loops or branches that depend on traced values.
-    Wren expands these macros before generating the evaluator, so they can appear in the model body.
-    Unannotated control flow keeps its native Julia behavior.
+    The general way around this is to either vectorise the code (which is what `@batch` tries to do for you!), or use Reactant's `@trace for ... end` macro, which lowers instead to StableHLO control flow operations.
 
-    `VecModel(model, AutoReactant(...))` converts model arguments for Reactant automatically.
-    For direct evaluation, use `Reactant.to_rarray(model)` and pass the converted model to `simulate` inside a Reactant-compiled function.
+    For a comparison of `@batch` vs `@trace`, please see [the Reactant page](@ref batch-vs-trace).
 
 It's worth noting that a skilled user could of course implement all of these themselves.
 In fact, a skilled user could simply define a log-density function themselves and circumvent the PPL entirely!
