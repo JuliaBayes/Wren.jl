@@ -46,6 +46,7 @@ using WrenCore:
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,
@@ -96,6 +97,7 @@ export WrenCore,
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,

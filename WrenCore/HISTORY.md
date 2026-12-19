@@ -1,3 +1,17 @@
+# 0.3.0
+
+Implement `Reactant.to_rarray(::WrenCore.Model)`, which provides an interface to running model evaluations under Reactant.
+(Previously, only a `VecModel` i.e. a linearised interface was provided.)
+Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#446)
+
+`WrenCore.REACTANT_AD` is now exported (equivalent to `AutoReactant(AutoEnzyme(; mode=Reverse))`). (#446)
+
+## Breaking changes
+
+The only breaking change is to a very low-level constructor of `WrenCore.Model`.
+Technically, this was exported and thus the constructor was public.
+Going forward, everything about `Model` is now documented as being internal, apart from the type itself (but not its type parameters).
+
 # 0.2.8
 
 Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
