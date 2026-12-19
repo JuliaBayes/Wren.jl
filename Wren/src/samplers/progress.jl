@@ -10,7 +10,7 @@ const GLOBAL_PROGRESS = Ref{BackendTuple}(())
 const ProgressSpec = Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}}
 
 function __init__()
-    GLOBAL_PROGRESS[] = (detect_backend(),)
+    GLOBAL_PROGRESS[] = detect_backend()
 end
 
 """
@@ -24,26 +24,42 @@ isn't a terminal it will be `PlainTextBackend`, and otherwise `TermBackend`.
 You can still override the session default by passing a backend directly to the `progress`
 keyword of `nuts` or `prior`.
 
-See also: [reset_progress_backend!](@ref), [disable_progress_backend!](@ref)
+See also: [`reset_progress_backend!`](@ref), [`disable_progress_backend!`](@ref)
 """
 set_progress_backend!(backend::AbstractBackend) = set_progress_backend!((backend,))
 function set_progress_backend!(backends::BackendTuple)
     GLOBAL_PROGRESS[] = backends
     return nothing
 end
+
+"""
+    reset_progress_backend!(backend::AbstractBackend)
+
+Reset the currently set default progress display to the session default.
+
+See also: [`set_progress_backend!`](@ref), [`disable_progress_backend!`](@ref)
+"""
 function reset_progress_backend!()
-    GLOBAL_PROGRESS[] = (detect_backend(),)
+    GLOBAL_PROGRESS[] = detect_backend()
     return nothing
 end
+
+"""
+    disable_progress_backend!(backend::AbstractBackend)
+
+Disable all progress displays in this session.
+
+See also: [`set_progress_backend!`](@ref), [`reset_progress_backend!`](@ref)
+"""
 disable_progress_backend!() = set_progress_backend!(())
 
 function detect_backend()
     if isdefined(Main, :PlutoRunner) || isdefined(Main, :VSCodeServer)
-        return ProgressLoggingBackend()
+        return (ProgressLoggingBackend(),)
     elseif isdefined(Main, :IJulia) || !(stdout isa Base.TTY)
-        return PlainTextBackend()
+        return (PlainTextBackend(),)
     else
-        return TermBackend()
+        return (TermBackend(),)
     end
 end
 
