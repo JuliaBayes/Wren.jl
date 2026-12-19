@@ -1,6 +1,6 @@
 module WrenOpt
 
-using LinearAlgebra: qr!, cholesky, Symmetric, issuccess
+using LinearAlgebra: qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd
 using WrenCore: WrenCore, Model, logdensityof
 using WrenCore.Expressions:
     AbstractWrenExpr,
@@ -16,13 +16,14 @@ using WrenCore.Expressions:
     WrenStmts
 import WrenDists as WD
 
-export optimize_model
+export optimize_model, posterior, marginalize
 
 include("analysis.jl")
 include("statistics.jl")
 include("regression.jl")
 include("predictors.jl")
 include("simplify.jl")
+include("fixed_rows.jl")
 include("rewrite.jl")
 
 # Wren reuses model statements on reconditioning. Keep the ordinary observation
@@ -62,12 +63,25 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
     end
 end
 
+include("conjugacy.jl")
+include("linear.jl")
+include("matching.jl")
+include("lines.jl")
+include("inference.jl")
+
+function original_statements(model)
+    stmts = WrenCore._model_stmts(model)
+    any(s -> s isa Rewrite, stmts) || return stmts
+    return WrenStmts([s isa Rewrite ? s.original : s for s in stmts]).stmts
+end
+
 """
     optimize_model(model::Model) -> Model
 
 Specialize a Wren model for repeated log density and gradient evaluation.
-Precompute sufficient statistics, simplify residual sums and Gaussian
-regressions, and remove redundant calculations. Return the input unchanged
+Precompute sufficient statistics, combine observations with a shared probability,
+simplify residual sums and Gaussian regressions, and remove redundant calculations.
+Return the input unchanged
 when no rule applies.
 
 Call this after conditioning. The optimized model owns a snapshot of the data.
@@ -80,7 +94,7 @@ function optimize_model(model::Model)
     i = findfirst(s -> s isa Rewrite, original)
     if i !== nothing
         original[i].conditioned === model.conditioned && return model
-        original = WrenStmts([s isa Rewrite ? s.original : s for s in original]).stmts
+        original = original_statements(model)
     end
     scope = analyze(model.mod, model.args, model.conditioned, original)
     scope === nothing && return model

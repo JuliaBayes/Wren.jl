@@ -58,6 +58,9 @@ The likelihood keeps its normalization. Its evaluation cost no longer grows with
 | Repeated group labels such as `μ[group[i]]`               | Separate summaries for the distinct labels                   |
 | Normal means with repeated groups and covariates          | Centered moments for each distinct combination               |
 | Normal means with known observation scales                | Sum of log scales                                            |
+| Shared Normal mean with unequal known errors              | Precision-weighted mean and residual                         |
+| Shared Poisson rate with known exposures                  | Total exposure, count and log likelihood at the fitted rate  |
+| Shared binomial probability or logit                      | Success and failure totals with each original coefficient    |
 | Binomial counts and varying log rates                     | Binomial coefficients and Poisson corrections                |
 | Binary logistic regression                                | Sign each design row using its observed outcome              |
 | Categorical probabilities from a matrix product           | Count distinct pairs of outcome and column                   |
@@ -66,7 +69,7 @@ The likelihood keeps its normalization. Its evaluation cost no longer grows with
 | Grouped Gaussian lines                                    | Center and project the data within each group                |
 | Balanced crossed Gaussian effects                         | Row and column means and the remaining residual norm         |
 
-## Scope
+## Scope of `optimize_model`
 
 WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
 `@iid`, explicit `iid` calls and single-site loops over all rows, including `@batch`.
@@ -139,3 +142,102 @@ Reuse the optimized model across evaluations. Measure setup and evaluation separ
 The same model can use Enzyme or Reactant. Backend limits still apply to the model's
 other operations, including transformations of constrained parameters.
 Floating-point reductions can differ in their last digits.
+
+## Exact inference
+
+Two optional calls use the relationship between a prior and its likelihood.
+Use a model with fixed data. Both calls also accept the result of `optimize_model`.
+Rebuild from the original model when the data or conditioning change.
+
+### Draw directly from a posterior
+
+```julia
+using Random, Wren, Wren.Dists, WrenOpt
+
+@wren function two_groups(first_count, second_count)
+    p ~ Uniform(0.0, 1.0)
+    @observe first_count ~ Binomial(10, p)
+    @observe second_count ~ Binomial(10, p)
+    return p
+end
+
+model = two_groups(5, 7)
+post = posterior(model)
+draw = parameters(post, Xoshiro(42))
+```
+
+The two groups have 12 successes and 8 failures. A uniform prior contributes one to each Beta shape.
+The returned Wren model draws `p` from `Beta(13, 9)`. Each draw is independent.
+`logprior(post, draw)` is the normalized log posterior and `loglikelihood(post, draw)` is zero.
+Use `simulate(model, draw)` for the original prior and likelihood scores.
+
+`optimize_model(model)` keeps the uniform prior. It combines the two counts only when scoring the likelihood.
+It keeps both binomial coefficients. Pooling the counts into a single binomial distribution would change that constant.
+
+### Integrate out part of a model
+
+```julia
+@wren function schools(y, s)
+    μ ~ Normal(0.0, 5.0)
+    τ ~ HalfCauchy(0.0, 5.0)
+    @iid θ ~ Normal(μ, τ) size=length(y)
+    @batch for i in eachindex(y)
+        @observe y[i] ~ Normal(θ[i], s[i])
+    end
+    return θ
+end
+
+model = schools([2.0, 4.0, 6.0], [1.0, 1.5, 2.0])
+small, reconstruct = marginalize(model, :θ)
+```
+
+The measurement error and the variation between schools are independent. Their variances add.
+Each observation now has mean `μ` and standard deviation `hypot(τ, s[i])`.
+Only `μ` and `τ` remain in the parameter vector.
+The marginal likelihood includes the normalization that depends on `τ`.
+
+Use `small` for inference. For each draw in model coordinates, restore the effects conditionally.
+
+```julia
+rng = Xoshiro(42)
+# A single example point. Supply a posterior draw here when sampling.
+point = VarNamedTuple(μ=3.0, τ=1.5)
+full = reconstruct(rng, point)
+result = simulate(model, full)
+```
+
+`reconstruct` returns the full set of parameters. It draws the omitted sites given both the retained parameters and the data.
+Reusing the original model recovers the tracked quantities and return value.
+Omit the site names in `marginalize(model)` to select all supported blocks.
+A fully integrated model with proper priors scores the log probability or density of the data.
+
+### Which relationships can WrenOpt use?
+
+| Prior                                          | Observations or parameterization                                                           |
+|:---------------------------------------------- |:------------------------------------------------------------------------------------------ |
+| Beta or Uniform(0, 1)                          | Bernoulli, Binomial, Geometric and NegativeBinomial with fixed dispersion                  |
+| Dirichlet                                      | Categorical or Multinomial with a fixed concentration vector for the prior                 |
+| Gamma or Exponential                           | Poisson with optional fixed exposures, a precision, or a reciprocal scale                  |
+| InverseGamma                                   | A Normal or LogNormal variance, or an Exponential or Gamma scale                           |
+| Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
+| Normal conditional on an InverseGamma variance | A shared unknown mean and variance with prior variance `v / k` on the mean                 |
+| Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
+| Flat regression coefficients                   | A full-rank, tall design with a common noise scale                                         |
+
+WrenDists uses **scale** for the second Gamma argument.
+For `λ ~ Gamma(a, θ)` and `y[i] ~ Poisson(λ * e[i])`, the posterior has shape `a + sum(y)` and scale `inv(inv(θ) + sum(e))`.
+
+A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
+With a flat prior on the positive standard deviation, the posterior variance is inverse gamma.
+The shape is `(n - p - 1) / 2` for `n` rows and `p` coefficients. The scale is half the residual sum of squares.
+Both must be positive. The posterior draws the standard deviation before the coefficients and accounts for the square-root transformation.
+An improper prior leaves the marginal score defined only up to the prior's arbitrary constant.
+
+For a grouped line, the mean and the projection on the centered covariate give two scalar observations per group.
+The projection informs the slope. The mean informs the intercept and slope together.
+For repeated designs WrenOpt summarizes these pairs across groups. Reconstruction keeps each group's own data.
+
+These are structural rules. WrenOpt checks the whole use of each site, including other likelihood terms.
+`posterior` throws `ArgumentError` when it cannot account for every factor.
+`marginalize` throws when it cannot eliminate a requested site or finds no complete block.
+A smaller parameter vector can still cost more per evaluation. Measure both the cost per gradient and sampling efficiency.

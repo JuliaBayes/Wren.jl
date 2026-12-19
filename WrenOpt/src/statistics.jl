@@ -148,7 +148,7 @@ function score(d::WD.Dirichlet, s)
 end
 
 function summarize(::Type{WD.Multinomial}, y::Matrix, trials)
-    trials isa Int && trials >= 0 && y isa Matrix{Int} || return nothing
+    trials isa Integer && trials >= 0 || return nothing
     d = WD.Multinomial(trials, first(eachcol(y)))
     all(x -> WD.insupport(d, x), eachcol(y)) || return nothing
     norm = WD.loggamma(Float64(trials) + 1)

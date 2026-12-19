@@ -1,0 +1,287 @@
+@testset "Known errors, exposures and trial counts" begin
+    @wren function weighted(y, s)
+        μ ~ Normal(0.25, 2.0)
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ, s[i])
+        end
+        return μ
+    end
+    m = weighted([0.3, -1.2, 1.0], [1.0, 0.5, 2.0])
+    check_model(m)
+    large = weighted([16_777_217, 16_777_219], ones(2))
+    pars = VarNamedTuple(μ=16_777_216.0f0)
+    @test logjoint(optimize_model(large), pars) == logjoint(large, pars)
+    p = posterior(m)
+    expected = Normal((0.25/4 + 0.3 - 4*1.2 + 0.25)/5.5, inv(sqrt(5.5)))
+    @test logjoint(p, VarNamedTuple(μ=1.5)) ≈ logdensityof(expected, 1.5)
+
+    @wren function events(y, exposure)
+        λ ~ Gamma(2.5, 1.5)
+        rates = λ .* exposure
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Poisson(rates[i])
+        end
+        return λ
+    end
+    m = events([0, 2, 4], [0.0, 0.5, 1.0])
+    check_model(m)
+    @test logjoint(posterior(m), VarNamedTuple(λ=1.5)) ≈
+          logdensityof(Gamma(8.5, inv(1/1.5+1.5)), 1.5)
+    @wren function direct(y, e)
+        λ ~ Exponential(2.0)
+        for i in eachindex(y)
+            @observe y[i] ~ Poisson(e[i] * λ)
+        end
+    end
+    zero_counts = direct([0, 0], [2.0, 0.5])
+    check_model(zero_counts)
+    @test loglikelihood(optimize_model(zero_counts), VarNamedTuple(λ=0.0)) == 0
+    impossible = direct([0, 1], [1.0, 0.0])
+    @test optimize_model(impossible) === impossible
+    @test_throws ArgumentError posterior(impossible)
+
+    @wren function trials(y, n)
+        p ~ Beta()
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Binomial(n[i], p)
+        end
+    end
+    m = trials([1, 0, 3], [2, 0, 4])
+    check_model(m)
+    @test logjoint(posterior(m), VarNamedTuple(p=0.6)) ≈ logdensityof(Beta(5.0, 3.0), 0.6)
+    narrow = trials([16_777_216, 1], [16_777_217, 1])
+    v = VarNamedTuple(p=1.0f0)
+    @test loglikelihood(optimize_model(narrow), v) == loglikelihood(narrow, v)
+
+    @wren function shared(k1, k2, n)
+        p ~ Uniform()
+        @observe k1 ~ Binomial(n, p)
+        @observe k2 ~ Binomial(n, p)
+    end
+    m = shared(5, 7, 10)
+    fast = check_model(m)
+    @test return_value(fast, v) == 7
+    @test logjoint(posterior(fast), VarNamedTuple(p=0.6)) ≈
+          logdensityof(Beta(13.0, 9.0), 0.6)
+    @test logjoint(marginalize(m).model, Xoshiro(2)) ≈
+          log(binomial(10, 5)*binomial(10, 7)/(21*binomial(20, 12)))
+end
+
+@testset "Posterior laws and normalizers" begin
+    @wren function mixed(y, k, g)
+        p ~ Beta(2.0, 3.0)
+        q ~ Uniform()
+        @observe @iid y ~ Bernoulli(p)
+        @observe k ~ NegativeBinomial(2.5, p)
+        @observe g ~ Geometric(p)
+        @track delta = p - q
+        return p
+    end
+    m = mixed(Bool[1, 0, 1], 3, 1)
+    post = posterior(m)
+    v = VarNamedTuple(p=0.45, q=0.7)
+    @test logprior(post, v) ≈ logdensityof(Beta(7.5, 8.0), 0.45)
+    @test iszero(loglikelihood(post, v))
+    @test return_value(post, v) == 0.45
+    @test tracked_quantities(post, v) == tracked_quantities(m, v)
+    @test parameters(post, Xoshiro(1)) == parameters(post, Xoshiro(1))
+
+    @wren function categories(α, y, z)
+        p ~ Dirichlet(α)
+        @observe @iid y ~ Categorical(p)
+        @observe z ~ Multinomial(3, p)
+    end
+    m = categories([2.0, 1.0, 3.0], [1, 2, 2], [0.0, 2.0, 1.0])
+    v = VarNamedTuple(p=[0.1, 0.6, 0.3])
+    @test logjoint(posterior(m), v) ≈ logdensityof(Dirichlet([3.0, 5.0, 4.0]), v[@vn(p)])
+
+    @wren function scales(y, z)
+        v ~ InverseGamma(2.0, 3.0)
+        t ~ Gamma(2.0, 0.25)
+        @observe @iid y ~ Normal(1.0, sqrt(v))
+        @observe @iid z ~ Exponential(inv(t))
+        @observe @iid z ~ Gamma(1.0, inv(t))
+        @observe @iid y ~ InverseGamma(2.0, t)
+    end
+    m = scales([1.0, 2.0, 4.0], [0.0, 1.5])
+    v = VarNamedTuple(v=2.0, t=0.8)
+    @test logjoint(posterior(m), v) ≈
+          logdensityof(InverseGamma(3.5, 8.0), 2.0) +
+          logdensityof(Gamma(12.0, inv(4+3+1.75)), 0.8)
+    @wren function precision(x)
+        τ ~ Exponential(2.0)
+        @observe @iid x ~ LogNormal(0.0, inv(sqrt(τ)))
+    end
+    @wren function sizes(n)
+        μ ~ Normal()
+        y ~ iid(LogNormal(μ, 0.5), n)
+    end
+    for m in (
+        m,
+        mixed(Bool[1, 0], 5, 2),
+        categories([2.0, 1.0, 3.0], [1, 2, 2], [0.0, 2.0, 1.0]),
+        precision([1.0, 2.0, 3.0]),
+        sizes(2) | (; y=[1.0, 2.0]),
+    )
+        p = posterior(m)
+        reduced, reconstruct = marginalize(m)
+        w = parameters(reduced, Xoshiro(42))
+        v = reconstruct(Xoshiro(3), w)
+        @test logjoint(m, v) ≈ logjoint(reduced, w) + logjoint(p, v)
+        @test return_value(m, v) == return_value(p, v)
+    end
+end
+
+@testset "Analytic marginal and conditional" begin
+    @wren function unknown_variance(y)
+        v ~ InverseGamma(3.0, 1.0)
+        μ ~ Normal(1.0, sqrt(v/2))
+        @observe @iid y ~ Normal(μ, sqrt(v))
+    end
+    m = unknown_variance([2.0, 4.0])
+    p = posterior(m)
+    v = VarNamedTuple(v=2.0, μ=0.25)
+    @test logjoint(p, v) ≈
+          logdensityof(InverseGamma(4.0, 4.0), 2.0) +
+          logdensityof(Normal(2.0, sqrt(0.5)), 0.25)
+    @test logjoint(m, v) - logjoint(marginalize(m, :μ).model, v) ≈
+          logdensityof(Normal(2.0, sqrt(0.5)), 0.25)
+
+    @wren function schools(y, s)
+        μ ~ Normal()
+        τ ~ Exponential()
+        @iid z ~ Normal() size=length(y)
+        @track θ = z .* τ .+ μ
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(θ[i], s[i])
+        end
+        return θ
+    end
+    y, s = [1.0, 2.0, -0.5], [0.2, 0.5, 2.0]
+    m = schools(y, s)
+    small, draw = marginalize(m, :z)
+    v = VarNamedTuple(μ=0.1, τ=0.7)
+    r = hypot.(s, 0.7)
+    @test loglikelihood(small, v) ≈ sum(logdensityof.(Normal.(0.1, r), y))
+    f = draw(Xoshiro(4), v)
+    @test f[@vn(μ)] == 0.1 && f[@vn(τ)] == 0.7
+    expected = independent(Normal.(0.7 .* (y .- 0.1) ./ r .^ 2, s ./ r))
+    @test f[@vn(z)] ≈ rand(Xoshiro(4), expected)
+    @test logjoint(m, f) ≈ logjoint(small, v) + logdensityof(expected, f[@vn(z)])
+    @test_throws ArgumentError posterior(m)
+
+    @wren function hierarchical(y)
+        a ~ Exponential()
+        p ~ Beta(a, 2.0)
+        @observe @iid y ~ Bernoulli(p)
+    end
+    m = hierarchical([1, 0, 1])
+    small, draw = marginalize(m)
+    v = VarNamedTuple(a=3.0)
+    @test loglikelihood(small, v) ≈ log(3*4*2/(5*6*7))
+    @test draw(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(5.0, 3.0))
+    @test_throws ArgumentError posterior(m)
+
+    @wren function lines(y, g, x)
+        t ~ Exponential()
+        @iid a ~ Normal(1.0, t) size=2
+        @iid b ~ Normal(0.0, 2.0) size=2
+        μ = a[g] .+ b[g] .* x
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+        return μ
+    end
+    # The first group has no slope information. The second has orthogonal columns.
+    m = lines([1.0, 2.0, 3.0, 4.0], [1, 1, 2, 2], [0.0, 0.0, -1.0, 1.0])
+    small, draw = marginalize(m)
+    v = VarNamedTuple(t=1.5)
+    params = draw(Xoshiro(3), v)
+    a = independent(Normal.([3+1/2.25, 7+1/2.25] ./ (2+1/2.25), inv(sqrt(2+1/2.25))))
+    b = independent([Normal(0.0, 2.0), Normal(1/2.25, inv(sqrt(2.25)))])
+    @test logjoint(m, params) ≈
+          logjoint(small, v) +
+          logdensityof(a, params[@vn(a)]) +
+          logdensityof(b, params[@vn(b)])
+    part = marginalize(m, :a)
+    @test logjoint(part.model, params) ≈
+          logjoint(m, params) - logdensityof(a, params[@vn(a)])
+    same = lines([1.0, 2.0, 3.0, 4.0], [1, 1, 2, 2], [-1.0, 1.0, -1.0, 1.0])
+    full = marginalize(same)
+    slopes = independent([Normal(1/2.25, inv(sqrt(2.25))), Normal(1/2.25, inv(sqrt(2.25)))])
+    @test logjoint(same, params) ≈
+          logjoint(full.model, v) +
+          logdensityof(a, params[@vn(a)]) +
+          logdensityof(slopes, params[@vn(b)])
+    for reduced in (small, marginalize(schools(y, s)).model)
+        source = FromPrior(Xoshiro(4))
+        ref = VecModel(reduced, AutoForwardDiff(); latent_source=source)
+        point = ref.sample
+        value, gradient = lp_and_grad(ref, point)
+        for ad in (DEFAULT_AD, REACTANT_AD)
+            vm = VecModel(reduced, ad; latent_source=FromValues(parameters(ref, point)))
+            actual, result = lp_and_grad(vm, point)
+            @test actual ≈ value
+            @test result ≈ gradient
+        end
+    end
+end
+
+@testset "Gaussian regression with flat priors" begin
+    @wren function regression(y, X)
+        @iid β ~ Flat() size=size(X, 2)
+        μ = X * β
+        σ ~ PositiveFlat()
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+        return μ
+    end
+    X = [1.0 -1.0; 1.0 0.0; 1.0 1.0; 1.0 2.0; 1.0 3.0]
+    y = [2.0, 1.0, 3.0, 1.0, 2.0]
+    m = regression(y, X)
+    p = posterior(m)
+    r = marginalize(m)
+    # X'X has determinant 50. The fit is constant, with residual sum of squares 2.8.
+    sigma = 1.4
+    v = VarNamedTuple(σ=sigma)
+    @test logjoint(r.model, v) ≈ -3*log(sigma*sqrt(2π)) - log(50)/2 - 1.4/sigma^2
+    params = r.reconstruct(Xoshiro(4), v)
+    @test return_value(p, params) ≈ X * params[@vn(β)]
+    @test logjoint(p, params) ≈
+          logjoint(m, params) - logjoint(r.model, v) +
+          logdensityof(InverseGamma(1.0, 1.4), sigma^2) +
+          log(2*sigma)
+    @test parameters(p, Xoshiro(2))[@vn(σ)] ≈ sqrt(rand(Xoshiro(2), InverseGamma(1.0, 1.4)))
+    @test_throws ArgumentError posterior(regression(y, ones(5, 2)))
+    @test_throws ArgumentError posterior(regression(ones(5), X))
+end
+
+@testset "Normal prior on a rank deficient design" begin
+    @wren function ridge(y, X, s)
+        @iid β ~ Normal(1.0, 2.0) size=size(X, 2)
+        μ = X * β
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], s)
+        end
+        return μ
+    end
+    m = ridge([1.0, 2.0, 3.0], ones(3, 2), 1.0)
+    p = posterior(m)
+    v = VarNamedTuple(β=[1.5, 0.5])
+    # Only the sum of coefficients is informed. The contrast keeps its prior.
+    @test logjoint(p, v) ≈
+          logdensityof(Normal(0.0, 2.0), 1/sqrt(2)) + logdensityof(Normal(0.0, 0.4), 0.0)
+    @test logjoint(marginalize(m).model, Xoshiro(1)) ≈ logjoint(m, v)-logjoint(p, v)
+end
+
+@testset "Incomplete factors" begin
+    @wren function dependent(y)
+        p ~ Beta()
+        @observe @iid y ~ Bernoulli(p)
+        @addloglikelihood -p^2
+    end
+    m = dependent([true, false])
+    @test_throws ArgumentError posterior(m)
+    @test_throws ArgumentError marginalize(m, :p)
+end

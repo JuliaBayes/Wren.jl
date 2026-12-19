@@ -1,6 +1,7 @@
 function rewrite(scope, stmts)
     output = copy(stmts)
     prune!(scope, output)
+    merge_trials!(scope, output)
     previous = nothing
     for (i, stmt) in pairs(output)
         stmt isa LineNumberNode && continue
@@ -131,23 +132,31 @@ function known_gathers(scope, x)
     return all(arg -> known_gathers(scope, arg), x.args)
 end
 
-function rewrite_loop(scope, stmt, output, previous)
+function observation_loop(scope, stmt)
     if stmt isa Batch
         idx, iters, body = stmt.loop_idx, stmt.loop_iters, stmt.body
     else
         header, body = stmt.args
-        isexpr(header, :(=), 2) || return stmt
+        isexpr(header, :(=), 2) || return nothing
         idx, iters = header.args
     end
-    isexpr(body, :block) || return stmt
+    isexpr(body, :block) || return nothing
     sites = filter(x -> !(x isa LineNumberNode), body.args)
-    length(sites) == 1 || return stmt
+    length(sites) == 1 || return nothing
     site = only(sites)
-    site isa Union{Observe,Sample} || return stmt
-    isexpr(site.lhs, :ref, 2) && last(site.lhs.args) === idx || return stmt
+    site isa Union{Observe,Sample} || return nothing
+    isexpr(site.lhs, :ref, 2) && last(site.lhs.args) === idx || return nothing
     name = first(site.lhs.args)
     y = observations(scope, site, name)
-    y isa DataArray && length(y) > 1 && full_range(scope, iters, y) || return stmt
+    y isa DataArray && full_range(scope, iters, y) || return nothing
+    return (; site, idx, y)
+end
+
+function rewrite_loop(scope, stmt, output, previous)
+    loop = observation_loop(scope, stmt)
+    loop === nothing && return stmt
+    (; site, idx, y) = loop
+    length(y) > 1 || return stmt
     D = distribution(scope, site.rhs)
     D === nothing && return stmt
     rhs = syntax(site.rhs)
@@ -188,6 +197,18 @@ function rewrite_loop(scope, stmt, output, previous)
                     return AddLogLikelihood(site.name, value)
                 end
             end
+        end
+    end
+    if y isa Vector
+        term = fixed_rows(scope, D, rhs, idx, y, assigned)
+        if term !== nothing
+            assigned === nothing || (output[previous] = replacement)
+            return Rewrite(
+                stmt,
+                AddLogLikelihood(site.name, term.value),
+                scope.conditioned,
+                term.guard,
+            )
         end
     end
     if D === WD.Normal && y isa Vector

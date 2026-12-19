@@ -52,6 +52,8 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD))
 end
 
 @testset "WrenOpt" begin
+    include("conjugacy.jl")
+
     @testset "Gaussian moments, shape and observables" begin
         @wren function location(y)
             μ ~ Normal()

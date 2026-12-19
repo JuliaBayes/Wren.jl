@@ -1,0 +1,253 @@
+# Index consumers once, including uses in priors. An output-only track or
+# return can be evaluated on the original model after conditional draws.
+function record_uses!(uses, i, expr)
+    if expr isa Symbol
+        indices = get!(Vector{Int}, uses, expr)
+        (isempty(indices) || last(indices) != i) && push!(indices, i)
+    elseif expr isa Expr
+        for arg in expr.args
+            record_uses!(uses, i, arg)
+        end
+    end
+end
+
+function inference_sites(model)
+    stmts = original_statements(model)
+    scope = analyze(model.mod, model.args, model.conditioned, stmts)
+    scope === nothing && throw(ArgumentError("cannot prove the model's dependencies"))
+    priors = Dict{Symbol,NamedTuple}()
+    data = Dict{Int,NamedTuple}()
+    uses = Dict{Symbol,Vector{Int}}()
+    for (i, stmt) in pairs(stmts)
+        stmt isa LineNumberNode && continue
+        if !(
+            stmt isa ReturnStatement ||
+            (stmt isa TrackedQuantity && !stmt.always_evaluated)
+        )
+            record_uses!(uses, i, syntax(stmt))
+        end
+        if stmt isa ReturnStatement
+            simple_argument(stmt.expr) &&
+            !any(s -> !(s isa LineNumberNode), stmts[(i+1):end]) ||
+                throw(ArgumentError("expected one final return"))
+        elseif stmt isa TrackedQuantity || isexpr(stmt, :(=), 2)
+            expr = stmt isa TrackedQuantity ? stmt.expr : last(stmt.args)
+            simple_argument(expr) || throw(ArgumentError("unsupported assignment"))
+        elseif stmt isa AddLogLikelihood && simple_argument(stmt.expr)
+            continue
+        else
+            site = stmt isa IID ? stmt.tilde : stmt
+            if site isa Sample &&
+               site.lhs isa Symbol &&
+               !haskey(scope.conditioned, site.lhs)
+                name = site.lhs
+                scope.writes[name] == 1 && !haskey(scope.args, name) ||
+                    throw(ArgumentError("ambiguous binding for $name"))
+                prior = site_call(scope, stmt)
+                prior === nothing && throw(ArgumentError("unsupported prior for $name"))
+                priors[name] = (; prior..., i)
+            else
+                obs = observation(scope, stmt)
+                obs === nothing &&
+                    throw(ArgumentError("expected fixed observations over complete sites"))
+                data[i] = obs
+            end
+        end
+    end
+    return (; scope, stmts, priors, data, uses)
+end
+
+function uses_of(graph, name, definition)
+    return filter(!=(definition), graph.uses[name])
+end
+
+function match_block(graph, name)
+    (; scope, stmts, priors, data) = graph
+    prior = priors[name]
+    uses = uses_of(graph, name, prior.i)
+    isempty(uses) && return nothing
+    predictor = nothing
+    assigned = nothing
+    if length(uses) == 1 && !haskey(data, only(uses))
+        predictor = only(uses)
+        stmt = stmts[predictor]
+        if stmt isa TrackedQuantity
+            alias, assigned = stmt.name, syntax(stmt.expr)
+        elseif isexpr(stmt, :(=), 2)
+            alias, assigned = stmt.args[1], syntax(stmt.args[2])
+        else
+            return nothing
+        end
+        prior.i < predictor && scope.writes[alias] == 1 && !haskey(scope.args, alias) ||
+            return nothing
+        uses = uses_of(graph, alias, predictor)
+        length(uses) == 1 && predictor < only(uses) && haskey(data, only(uses)) ||
+            return nothing
+        obs = data[only(uses)]
+        obs.idx !== nothing &&
+        !isempty(obs.args) &&
+        first(obs.args) == :($alias[$(obs.idx)]) || return nothing
+        any(x -> WrenCore.occurs_in_expr(x, alias), obs.args[2:end]) && return nothing
+    end
+    all(i -> haskey(data, i) && i > prior.i, uses) || return nothing
+    result = if prior.shape == ()
+        if prior.D === WD.Normal && assigned === nothing && length(uses) == 1
+            pair = mean_variance(scope, prior, data[only(uses)])
+            pair === nothing || return (; pair..., uses, predictor)
+        end
+        scalar_update(scope, prior, ((data[i], assigned) for i in uses))
+    elseif length(uses) == 1
+        vector_update(scope, prior, data[only(uses)], assigned)
+    end
+    result === nothing && return nothing
+    return (; result..., uses, predictor)
+end
+
+function inference_model(model, scope, stmts)
+    return Model(
+        model.name,
+        model.args,
+        WrenStmts(stmts),
+        model.mod;
+        conditioned=scope.conditioned,
+        enzyme_copy_argnames=model.enzyme_copy_argnames,
+    )
+end
+
+function observed_value(obs)
+    site = obs.site
+    obs.idx === nothing || return OtherStatement(nothing)
+    site isa Observe && return OtherStatement(site.lhs)
+    value = obs.value
+    return OtherStatement(:($(site.lhs) = $(QuoteNode(value))))
+end
+
+"""
+    posterior(model::Model) -> Model
+
+Build a Wren model whose prior is the normalized joint posterior at the
+current observations. Draw with `parameters(posterior(model), rng)`.
+Throw `ArgumentError` if any factor cannot be accounted for exactly.
+"""
+function posterior(model::Model)
+    graph = inference_sites(model)
+    (; stmts, priors, data) = graph
+    any(s -> s isa AddLogLikelihood, stmts) &&
+        throw(ArgumentError("unmatched likelihood term"))
+    result = copy(stmts)
+    remaining = Set(keys(data))
+    for (name, prior) in pairs(priors)
+        block = match_block(graph, name)
+        if block === nothing
+            continue
+        elseif haskey(block, :variance)
+            parent = get(priors, block.variance, nothing)
+            parent !== nothing &&
+            parent.D === WD.InverseGamma &&
+            uses_of(graph, block.variance, parent.i) == [prior.i; block.uses] ||
+                throw(ArgumentError("no exact variance posterior for $(block.variance)"))
+            d = prior_law(graph.scope, parent)
+            d isa WD.InverseGamma ||
+                throw(ArgumentError("expected a fixed inverse gamma prior"))
+            law, _ = update(d, block.summary)
+            result[parent.i] = WrenCore._with_rhs(parent.site, QuoteNode(law))
+            result[prior.i] = WrenCore._with_rhs(prior.site, block.law)
+        elseif haskey(block, :fit)
+            scale = get(priors, block.scale, nothing)
+            scale !== nothing &&
+            scale.D === WD.PositiveFlat &&
+            scale.shape == () &&
+            uses_of(graph, block.scale, scale.i) == block.uses ||
+                throw(ArgumentError("no exact scale posterior for $(block.scale)"))
+            d = residual_scale(block.fit, data[only(block.uses)].y)
+            d === nothing && throw(ArgumentError("the scale posterior must be proper"))
+            # The scale must be drawn before its conditional coefficients.
+            scale_draw = WrenCore._with_rhs(scale.site, QuoteNode(d))
+            coefficients = WrenCore._with_rhs(prior.site, block.law)
+            if scale.i < prior.i
+                result[scale.i] = scale_draw
+                result[prior.i] = coefficients
+            else
+                result[prior.i] = WrenExpr(:block, Any[scale_draw, coefficients])
+                result[scale.i] = OtherStatement(nothing)
+            end
+        else
+            block.law isa QuoteNode ||
+                throw(ArgumentError("the likelihood for $name also depends on other sites"))
+            result[prior.i] = WrenCore._with_rhs(prior.site, block.law)
+        end
+        # Reconstruct a predictor only if the return or a track needs it.
+        if block.predictor !== nothing
+            stmt = stmts[block.predictor]
+            if isexpr(stmt, :(=), 2) && graph.scope.uses[first(stmt.args)] == 2
+                result[block.predictor] = OtherStatement(nothing)
+            end
+        end
+        for i in block.uses
+            i in remaining || throw(ArgumentError("overlapping likelihood factors"))
+            delete!(remaining, i)
+            result[i] = observed_value(data[i])
+        end
+    end
+    isempty(remaining) || throw(ArgumentError("no exact posterior for every observation"))
+    for prior in values(priors)
+        result[prior.i] === stmts[prior.i] || continue
+        prior.D <: Union{WD.Flat,WD.PositiveFlat,WD.TruncatedFlat} &&
+            throw(ArgumentError("unresolved flat prior"))
+    end
+    return inference_model(model, graph.scope, result)
+end
+
+"""
+    marginalize(model::Model, names::Symbol...) -> (; model, reconstruct)
+
+Integrate out complete conjugate blocks, or just the named sites. The smaller
+model scores the remaining parameters and the data, including all constants.
+Call `reconstruct(rng, params)` on its parameters to draw the omitted sites
+conditionally. Use the original model to evaluate tracked and returned values.
+"""
+function marginalize(model::Model, names::Symbol...)
+    graph = inference_sites(model)
+    (; stmts, priors, data) = graph
+    retained = copy(stmts)
+    draws = Sample[]
+    consumed = Set{Int}()
+    eliminated = Set{Symbol}()
+    for (i, obs) in data
+        line_block!(graph, i, obs, names, retained, draws, eliminated) && push!(consumed, i)
+    end
+    for name in (isempty(names) ? keys(priors) : unique(names))
+        name in eliminated && continue
+        haskey(priors, name) || throw(ArgumentError("unknown latent site $name"))
+        prior = priors[name]
+        block = match_block(graph, name)
+        if block === nothing || !isdisjoint(block.uses, consumed)
+            isempty(names) && continue
+            throw(ArgumentError("cannot integrate out $name"))
+        end
+        push!(draws, WrenCore._with_rhs(prior.site, block.law))
+        retained[prior.i] = OtherStatement(nothing)
+        block.predictor === nothing || (retained[block.predictor] = OtherStatement(nothing))
+        for i in block.uses
+            push!(consumed, i)
+            retained[i] = observed_value(data[i])
+        end
+        lastsite = last(block.uses)
+        term = AddLogLikelihood(data[lastsite].site.name, block.evidence)
+        retained[lastsite] = WrenExpr(:block, Any[retained[lastsite], term])
+    end
+    isempty(draws) && throw(ArgumentError("no conjugate site to integrate out"))
+    filter!(
+        s -> !(s isa ReturnStatement || (s isa TrackedQuantity && !s.always_evaluated)),
+        retained,
+    )
+    reduced = inference_model(model, graph.scope, [retained; ReturnStatement(nothing)])
+    conditional =
+        inference_model(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+    function reconstruct(rng, params)
+        values = WrenCore.parameters(reduced, params)
+        source = WrenCore.FromValues(values, WrenCore.FromPrior(rng))
+        return WrenCore.parameters(conditional, source)
+    end
+    return (; model=reduced, reconstruct)
+end

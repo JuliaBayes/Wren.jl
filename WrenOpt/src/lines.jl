@@ -1,0 +1,222 @@
+# Orthogonal projection leaves two scalar observations in each group.
+# The centered covariate measures the slope. The group mean measures a
+# combination of the slope and intercept. Everything else is pure noise.
+function line_logdensity(s, σ, a, b, am, ac, bm, bc)
+    μa, τa =
+        a isa Number ? (am * float(a) + ac, 0.0) : (am * float(a.μ) + ac, am * float(a.σ))
+    μb, τb =
+        b isa Number ? (bm * float(b) + bc, 0.0) : (bm * float(b.μ) + bc, bm * float(b.σ))
+    x = s.x0 + s.mx
+    # Condition the mean on the projection in units of observation noise.
+    # A constant column has q=0 and needs no special derivative branch.
+    q, t = τb * s.scale / σ, τb * x / σ
+    v = 1 + abs2(q)
+    w = s.n * (abs2(τa / σ) + abs2(t) / v)
+    delta = s.projection - μb * s.scale
+    divisor = ifelse(iszero(s.scale), one(s.scale), s.scale)
+    slope = ifelse(
+        abs(q) <= 1,
+        μb + τb * (q / v) * (delta / σ),
+        (s.projection - delta / v) / divisor,
+    )
+    z = ((s.y0 - μa) - slope * s.x0) + (s.my - slope * s.mx)
+    ss = abs2(delta / σ) / v + s.n * abs2(z / σ) / (1 + w)
+    norm = s.n * (log(σ) + WD.log2π / 2) + (log(v) + log1p(w)) / 2
+    if hasproperty(s, :count)
+        between =
+            abs2(s.spread / σ) / v +
+            s.n * (abs2((s.along - (q / v) * t * s.spread) / σ) + abs2(s.across / σ)) /
+            (1+w)
+        return -s.count * (norm + ss / 2) - (between + abs2(s.residual / σ)) / 2
+    end
+    return -norm - (ss + abs2(s.residual / σ)) / 2
+end
+
+# Equal designs have equal marginal covariance. Summarize the pairs of
+# projections and means once, keeping the original rows for reconstruction.
+function repeated_lines(rows)
+    length(rows) > 1 || return rows
+    keys = map(s -> (s.n, s.x0, s.mx, s.scale), rows)
+    groups = partition_rows(keys)
+    groups === nothing && return rows
+    result = map(collect(values(groups))) do indices
+        s = rows[first(indices)]
+        p = [rows[i].projection for i in indices]
+        y = [(rows[i].y0 - s.y0) + rows[i].my for i in indices]
+        fit = centered_line(p, y)
+        fit === nothing && return nothing
+        residual = sqrt(sum(i -> abs2(rows[i].residual), indices))
+        return (;
+            s.n,
+            s.x0,
+            s.mx,
+            s.scale,
+            s.y0,
+            my=fit.y0+fit.my,
+            projection=fit.x0+fit.mx,
+            count=fit.n,
+            spread=fit.scale,
+            along=fit.projection,
+            across=fit.residual,
+            residual,
+        )
+    end
+    return any(isnothing, result) ? rows : result
+end
+
+function line_evidence(rows, σ, a, b, transforms...)
+    if WD.within_compile()
+        names = keys(first(rows))
+        columns = map(name -> getproperty.(rows, name), names)
+        left = a isa WD.Normal ? Ref(a) : a
+        right = b isa WD.Normal ? Ref(b) : b
+        return sum(broadcast(left, right, columns...) do ai, bi, fields...
+            line_logdensity(NamedTuple{names}(fields), σ, ai, bi, transforms...)
+        end)
+    end
+    return sum(eachindex(rows)) do i
+        line_logdensity(rows[i], σ, group_value(a, i), group_value(b, i), transforms...)
+    end
+end
+
+group_value(d::WD.Normal, i) = d
+
+function line_conditional(rows, σ, a, b, am, ac, bm, bc, draw_slope, scalar)
+    laws = map(eachindex(rows)) do i
+        s, ai, bi = rows[i], group_value(a, i), group_value(b, i)
+        if draw_slope
+            ai = ai isa Number ? WD.Normal(ai, 0.0) : ai
+            x = s.x0 + s.mx
+            d = normal_step(bi, s.projection, σ, bm * s.scale, bc * s.scale)
+            width = hypot(σ / sqrt(s.n), am * float(ai.σ))
+            center = am * float(ai.μ) + ac
+            y = ((s.y0 - center) - bc * s.x0) + (s.my - bc * s.mx)
+            normal_step(d, y, width, bm * x, 0.0)
+        else
+            slope = bm * float(bi) + bc
+            y = (s.y0 - slope * s.x0) + (s.my - slope * s.mx)
+            normal_step(ai, y, σ / sqrt(s.n), am, ac)
+        end
+    end
+    return scalar ? only(laws) : WrenCore.independent(laws)
+end
+
+function line_effect(graph, name, predictor, groups, names)
+    (; scope, priors, stmts) = graph
+    name isa Symbol || return nothing
+    index = predictor
+    mult, shift = 1.0, 0.0
+    if !haskey(priors, name)
+        # Standardized effects may be exposed as a tracked affine transform.
+        index = findfirst(s -> s isa TrackedQuantity && s.name === name, stmts)
+        index !== nothing && index < predictor && !haskey(scope.args, name) ||
+            return nothing
+        scope.writes[name] == 1 && uses_of(graph, name, index) == [predictor] ||
+            return nothing
+        expr = syntax(stmts[index].expr)
+        isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
+        _, shift, product = expr.args
+        isexpr(product, :call, 3) && first(product.args) === :.* || return nothing
+        _, mult, name = product.args
+        parameter_shape(scope, mult) == () && parameter_shape(scope, shift) == () ||
+            return nothing
+    end
+    prior = get(priors, name, nothing)
+    prior !== nothing &&
+    prior.i < index &&
+    prior.D === WD.Normal &&
+    prior.shape == groups || return nothing
+    uses_of(graph, name, prior.i) == [index] || return nothing
+    d = prior_law(scope, prior)
+    d === nothing && return nothing
+    take = isempty(names) || name in names
+    return (; name, prior, index, mult, shift, law=take ? prior.rhs : name, take)
+end
+
+function line_block!(graph, i, obs, names, retained, draws, eliminated)
+    (; scope, stmts) = graph
+    (; D, args, idx, y) = obs
+    D === WD.Normal && idx !== nothing && length(args) == 2 || return false
+    rhs, σ = args[1], args[2]
+    isexpr(rhs, :ref, 2) && last(rhs.args) === idx || return false
+    σ !== idx && parameter_shape(scope, σ) == () || return false
+    alias = first(rhs.args)
+    alias isa Symbol && get(scope.writes, alias, 0) == 1 && !haskey(scope.args, alias) ||
+        return false
+    j = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
+    j === nothing && return false
+    pred = stmts[j]
+    isexpr(pred, :(=), 2) &&
+    first(pred.args) === alias &&
+    uses_of(graph, alias, j) == [i] || return false
+    expr = syntax(last(pred.args))
+    if isexpr(expr, :ref, 2)
+        left, right, x = coefficient(scope, expr), nothing, zeros(length(y))
+    elseif isexpr(expr, :call, 3) && first(expr.args) === :.+
+        _, offset, term = expr.args
+        isexpr(term, :call, 3) && first(term.args) === :.* || return false
+        _, slope, input = term.args
+        x = covariate(scope, input)
+        x isa Vector || ((slope, x) = (input, covariate(scope, slope)))
+        x isa Vector && length(x) == length(y) || return false
+        left, right = coefficient(scope, offset), coefficient(scope, slope)
+        right === nothing && return false
+    else
+        return false
+    end
+    left === nothing && return false
+    a, ga = left
+    b, gb = right === nothing ? (nothing, nothing) : right
+    a === b && return false
+    ga !== nothing && gb !== nothing && ga !== gb && return false
+    selector = ga === nothing ? gb : ga
+    selector === nothing || length(selector) == length(y) || return false
+    # A shared coefficient couples groups, so keep it in the outer model.
+    groups = selector === nothing ? () : (maximum(selector),)
+    α = ga === selector ? line_effect(graph, a, j, groups, names) : nothing
+    β = b !== nothing && gb === selector ? line_effect(graph, b, j, groups, names) : nothing
+    (α === nothing && ga === selector) && return false
+    (β === nothing && b !== nothing && gb === selector) && return false
+    any(e -> e !== nothing && e.take, (α, β)) || return false
+    rows = if selector === nothing
+        [centered_line(x, y)]
+    else
+        partition = partition_rows(selector)
+        partition !== nothing && length(partition) == only(groups) || return false
+        all(k -> haskey(partition, k), 1:only(groups)) || return false
+        [
+            centered_line(view(x, partition[k]), view(y, partition[k])) for
+            k in 1:only(groups)
+        ]
+    end
+    any(isnothing, rows) && return false
+    am, ac, da = α === nothing ? (1.0, 0.0, a) : (α.mult, α.shift, α.law)
+    bm, bc, db = β === nothing ? (1.0, 0.0, something(b, 0.0)) : (β.mult, β.shift, β.law)
+    stats = QuoteNode(rows)
+    shared = all(e -> e === nothing || e.take, (α, β))
+    data = shared ? QuoteNode(repeated_lines(rows)) : stats
+    score = :($line_evidence($data, $σ, $da, $db, $am, $ac, $bm, $bc))
+    retained[i] = AddLogLikelihood(obs.site.name, score)
+    retained[j] = OtherStatement(nothing)
+    for effect in (β, α)
+        (effect === nothing || !effect.take) && continue
+        push!(eliminated, effect.name)
+        retained[effect.prior.i] = OtherStatement(nothing)
+        retained[effect.index] = OtherStatement(nothing)
+        law = :($line_conditional(
+            $stats,
+            $σ,
+            $da,
+            $db,
+            $am,
+            $ac,
+            $bm,
+            $bc,
+            $(effect === β),
+            $(isempty(groups)),
+        ))
+        push!(draws, WrenCore._with_rhs(effect.prior.site, law))
+        db = effect.name
+    end
+    return true
+end
