@@ -2,20 +2,41 @@ module WrenCoreReactantTests
 
 @info "testing reactant.jl"
 
-using ADTypes: AutoReactant
+import ForwardDiff
 using Reactant
 using Test
 using WrenCore
 using WrenDists
+import PosteriorDB
 
-const offset = 0.3
-shift(x) = x + offset
+# submodel needs to be defined at top level so that it's visible
+@wren function inner()
+    x ~ Normal()
+    return x
+end
 
-const adtype = AutoReactant(DEFAULT_AD)
+# penelopeysm: I think it would be 'nicer' to test against Enzyme. But Enzyme notably can't
+# differentiate `@allowscalar`, so ForwardDiff it is.
+const REF_ADTYPE = AutoForwardDiff()
 
-@testset "Reactant" begin
+function test_reactant(model)
+    # Check that we can draw from the prior
+    model_rx = Reactant.to_rarray(model)
+    prior_rx = Reactant.@compile simulate(model_rx)
+    @test prior_rx(model_rx) isa ModelResult
+    # Check correctness on direct model evaluation at a given point
+    vnt = parameters(model)
+    simulate_rx = Reactant.@compile simulate(model_rx, vnt)
+    result_rx = simulate_rx(model_rx, vnt)
+    result = simulate(model, vnt)
+    @test Float64(logprior(result_rx)) ≈ logprior(result)
+    @test Float64(loglikelihood(result_rx)) ≈ loglikelihood(result)
+    # Check AD
+    @test test_ad(model, REACTANT_AD, reference=WithBackend(REF_ADTYPE)) isa Any
+end
 
-    @testset "compiled simulate" begin
+@testset "Reactant - direct model evaluation" begin
+    @testset "compiled simulate behaviour" begin
         @wren function two_normal(y)
             x ~ Normal()
             @observe y ~ Normal(x)
@@ -24,12 +45,12 @@ const adtype = AutoReactant(DEFAULT_AD)
 
         model = two_normal(y)
         model_rx = Reactant.to_rarray(model)
-        make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[1, 2]))
-        rng_rx = make_rng()
+        make_rng(seed) = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[seed, seed+1]))
+        rng_rx = make_rng(468)
         simulate_rx = Reactant.@compile simulate(model_rx, rng_rx)
 
         @testset "it runs" begin
-            @test simulate_rx(model_rx, make_rng()) isa Any
+            @test simulate_rx(model_rx, make_rng(468)) isa Any
         end
 
         @testset "without rng" begin
@@ -42,18 +63,22 @@ const adtype = AutoReactant(DEFAULT_AD)
         end
 
         @testset "obeys rng" begin
-            rng_rx = make_rng()
-
+            # These use the same rng so the first call should advance its state
+            rng_rx = make_rng(468)
             res1 = simulate_rx(model_rx, rng_rx)
             res2 = simulate_rx(model_rx, rng_rx)
             @test Float64(parameters(res1)[@vn(x)]) != Float64(parameters(res2)[@vn(x)])
 
-            res3 = simulate_rx(model_rx, make_rng())
-            res4 = simulate_rx(model_rx, make_rng())
+            # These use fresh RNG objects so they should produce the same result
+            res3 = simulate_rx(model_rx, make_rng(468))
+            res4 = simulate_rx(model_rx, make_rng(468))
             @test Float64(parameters(res3)[@vn(x)]) == Float64(parameters(res4)[@vn(x)])
+            # Using a different seed should produce a different result
+            res5 = simulate_rx(model_rx, make_rng(469))
+            @test Float64(parameters(res3)[@vn(x)]) != Float64(parameters(res5)[@vn(x)])
         end
 
-        @testset "log-densities are correct" begin
+        @testset "log-densities are correctly tabulated" begin
             for x in (-1.0, 0.0, 1.0)
                 vnt = VarNamedTuple(x=x)
                 expected_logprior = logdensityof(Normal(), x)
@@ -105,7 +130,7 @@ const adtype = AutoReactant(DEFAULT_AD)
         simulate_rx = @compile simulate(model1_rx)
         test_output_is_consistent(simulate_rx(model1_rx), y1)
 
-        @testset "with the same model but converted again" begin
+        @testset "with the same model but converted again (should work)" begin
             model1_rx_again = Reactant.to_rarray(g1(y1); track_numbers=true)
             test_output_is_consistent(simulate_rx(model1_rx_again), y1)
             # and with a different value of `y`. Note that we need track_numbers=true
@@ -115,7 +140,7 @@ const adtype = AutoReactant(DEFAULT_AD)
             test_output_is_consistent(simulate_rx(model1_rx_new_y), y2)
         end
 
-        @testset "with a different model" begin
+        @testset "with a different model (should throw)" begin
             # Reusing the compiled function with a different model should throw (under the
             # hood, the evaluation function is baked into the compiled function so we really
             # shouldn't reuse it!). We don't really care what it throws as long as it does.
@@ -142,7 +167,41 @@ const adtype = AutoReactant(DEFAULT_AD)
             @test Float64(retval_rx(m_rx)) == retval
         end
     end
+end
 
+@testset "Reactant - VecModel" begin
+    @testset "traced if is independent of VecModel preparation" begin
+        # This model is already tested elsewhere in this file, but the point of this testset
+        # is to additionally make sure that the result does not depend on the point at which
+        # we prepare the VecModel.
+        @wren function traced_if_again(y)
+            x ~ Normal()
+            @trace if x > 0
+                @observe y ~ Normal(x)
+            end
+        end
+
+        # we prepare the VecModel at a specific point
+        for prep_x in [-1.0, 2.0]
+            initial = FromValues(VarNamedTuple(x=prep_x))
+            vm_rx = VecModel(traced_if_again(2.0), REACTANT_AD; latent_source=initial)
+            vm_ref = VecModel(traced_if_again(2.0), REF_ADTYPE; latent_source=initial)
+
+            # the lp/grad should match ForwardDiff regardless of which branch we take.
+            for x in [-2.0, 2.0]
+                # test lp separately from lp_and_grad because they are different compiled
+                # functions.
+                @test lp(vm_rx, [x]) ≈ lp(vm_ref, [x])
+                lp_rx, grad_rx = lp_and_grad(vm_rx, [x])
+                lp_ref, grad_ref = lp_and_grad(vm_ref, [x])
+                @test lp_rx ≈ lp_ref
+                @test grad_rx ≈ grad_ref
+            end
+        end
+    end
+end
+
+@testset "Reactant - general model testing" begin
     @testset "handling of different key / value types" begin
         @wren function weird()
             x ~ Normal()
@@ -157,13 +216,33 @@ const adtype = AutoReactant(DEFAULT_AD)
                 k[i] ~ Normal()
             end
         end
-        model_rx = Reactant.to_rarray(weird())
-        simulate_rx = Reactant.@compile simulate(model_rx)
-        # TODO(penelopeysm): Instead of testing that this just _runs_, we should _really_
-        # like to test that the output (i.e. log-densities, when evaluated at a particular
-        # point) are correct. However, calling `to_rarray(parameters(weird()))` already
-        # fails. Much work is needed.
-        @test simulate_rx(model_rx) isa Any
+        test_reactant(weird())
+    end
+
+    @testset "conditioned model" begin
+        @wren function with_conditioned_scalar()
+            x ~ Normal()
+            y ~ Normal(x)
+        end
+        model = with_conditioned_scalar() | (; y=2.0)
+        test_reactant(model)
+
+        @wren function with_conditioned_array(y)
+            x ~ Normal()
+            @iid y ~ Normal(x)
+        end
+        model = with_conditioned_array(zeros(2)) | (; y=[2.0, 3.0])
+        test_reactant(model)
+    end
+
+    @testset "traced if" begin
+        @wren function traced_if(y)
+            x ~ Normal()
+            @trace if x > 0
+                @observe y ~ Normal(x)
+            end
+        end
+        test_reactant(traced_if(2.0))
     end
 
     @testset "parameter-dependent bounds" begin
@@ -172,154 +251,74 @@ const adtype = AutoReactant(DEFAULT_AD)
             rate ~ Uniform(0.0, upper)
             @observe count ~ Poisson(rate)
         end
+        test_reactant(bounded_model(3))
+    end
 
-        bounded = VecModel(
-            bounded_model(3),
-            adtype;
-            latent_source=FromValues(VarNamedTuple(upper=2.0, rate=0.75)),
+    @testset "traced for loop over observes" begin
+        @wren function linreg_trace(x, y)
+            σ ~ Exponential()
+            @allowscalar @trace for i in eachindex(y)
+                @observe y[i] ~ Normal(x[i], σ)
+            end
+        end
+        test_reactant(linreg_trace(randn(10), randn(10)))
+    end
+
+    @testset "batched for loop" begin
+        @wren function linreg_batch(x, y)
+            σ ~ Exponential()
+            @batch force=true for i in eachindex(y)
+                @observe y[i] ~ Normal(x[i], σ)
+            end
+        end
+        test_reactant(linreg_batch(randn(10), randn(10)))
+    end
+
+    @testset "submodel" begin
+        @testset "constructed directly in model" begin
+            @wren function outer_construct()
+                x = y ~ inner()
+                a ~ Normal(x)
+            end
+            test_reactant(outer_construct())
+        end
+
+        @testset "passed as argument" begin
+            @wren function outer_argument(inner_model)
+                x = y ~ inner_model
+                a ~ Normal(x)
+            end
+            test_reactant(outer_argument(inner()))
+        end
+
+        @testset "passed as part of a nasty struct" begin
+            # This mostly tests that `Reactant.to_rarray` is capable of recursively
+            # converting the weird model argument that has a submodel nested somewhere
+            # inside it.
+            struct Wut{M}
+                wut::Tuple{M}
+            end
+            @wren function outer_argument_struct(wut)
+                x = y ~ wut.wut[1]
+                a ~ Normal(x)
+            end
+            test_reactant(outer_argument_struct(Wut((inner(),))))
+        end
+    end
+
+    @testset "selected PosteriorDB models" begin
+        # The selection is very arbitrary. Feel free to suggest changes. But note that quite
+        # a few of them will fail for various reasons! Obviously this is not ideal, if you
+        # can fix them that's even better!
+        for model_name in (
+            "eight_schools-eight_schools_noncentered",
+            "eight_schools-eight_schools_centered",
+            "sblri-blr",
         )
-        x = [0.2, 0.5]
-        upper, fraction = exp(x[1]), 1 / (1 + exp(-x[2]))
-        rate = upper * fraction
-        value, gradient = lp_and_grad(bounded, x)
-        @test value ≈
-              -upper + x[1] + log(fraction) + log1p(-fraction) + 3log(rate) - rate -
-              log(6.0)
-        @test gradient ≈ [4 - upper - rate, 1 - 2fraction + (3 - rate) * (1 - fraction)]
-    end
-
-    @testset "repeated evaluation with mutable arguments" begin
-        @wren function mutating_model(buffer, count)
-            rate ~ Exponential()
-            @allowscalar begin
-                buffer[1] += rate
-                @observe count ~ Poisson(buffer[1])
-            end
-        end
-
-        mutating = VecModel(
-            mutating_model([2.0], 3),
-            adtype;
-            lp_function=loglikelihood,
-            latent_source=FromValues(VarNamedTuple(rate=1.5)),
-        )
-        x = [log(0.5)]
-        value, gradient = lp_and_grad(mutating, x)
-        repeated_value, repeated_gradient = lp_and_grad(mutating, x)
-        @test value ≈ repeated_value
-        @test gradient ≈ repeated_gradient
-    end
-
-    @testset "static and traced returns" begin
-        @wren function control_model(y, flag)
-            x ~ Normal()
-            if flag
-                return x
-            end
-            @trace if x > 0
-                if x > 1
-                    @observe y ~ Normal(x)
-                end
-            end
-        end
-
-        initial = FromValues(VarNamedTuple(x=1.0))
-        early = VecModel(control_model(0.2, true), adtype; latent_source=initial)
-        @test lp(early, [2.0]) ≈ logdensityof(Normal(), 2.0)
-        terminal = VecModel(control_model(0.2, false), adtype; latent_source=initial)
-        @test last(lp_and_grad(terminal, [2.0])) ≈ [-3.8]
-    end
-
-    @testset "model with branches" begin
-        @wren function branch_model(y)
-            x ~ Normal()
-            @trace mu = if x > 0
-                shift(x)
-            else
-                2x - 1
-            end
-            @trace for i in eachindex(y)
-                @trace if x > 0
-                    @allowscalar @observe y[i] ~ Normal(mu)
-                end
-            end
-            n = length(y)
-            @allowscalar @observe y[n] ~ Normal(mu, 2.0)
-        end
-
-        @testset "log density and gradient with branches" begin
-            @wren function reactant_submodel(inner)
-                x ~ inner
-            end
-            @wren function reactant_wrapped_submodel(wrapper)
-                x ~ only(wrapper)
-            end
-            @wren function array_branch(y)
-                beta ~ iid(Normal(), 2)
-                @allowscalar @trace if beta[1] > 0
-                    @observe y ~ Normal(sum(beta))
-                else
-                    @observe y ~ Normal(2beta[1] - beta[2])
-                end
-            end
-
-            initial = FromValues(VarNamedTuple(x=1.0))
-            y = [0.2, 0.4]
-            conditioned = branch_model(zeros(length(y))) | (; y)
-            branches = VecModel(conditioned, adtype; latent_source=initial)
-            nested = VecModel(
-                reactant_submodel(branch_model(y)),
-                adtype;
-                latent_source=FromValues(@vnt x.x := 1.0),
-            )
-            wrapped = VecModel(
-                reactant_wrapped_submodel((branch_model(y),)),
-                adtype;
-                latent_source=FromValues(@vnt x.x := 1.0),
-            )
-            for x in (-0.5, 0.5)
-                mu = x > 0 ? shift(x) : 2x - 1
-                expected =
-                    logdensityof(Normal(), x) + logdensityof(Normal(mu, 2.0), last(y))
-                expected_gradient = -x + (last(y) - mu) * (x > 0 ? 1 : 2) / 4
-                if x > 0
-                    expected += sum(logdensityof.(Ref(Normal(mu)), y))
-                    expected_gradient += sum(y .- mu)
-                end
-                @test lp(branches, [x]) ≈ expected
-                @test logjoint(simulate(branches, [x])) ≈ expected
-                for vm in (branches, nested, wrapped)
-                    value, gradient = lp_and_grad(vm, [x])
-                    @test value ≈ expected
-                    @test gradient ≈ [expected_gradient]
-                end
-            end
-
-            array_model = VecModel(
-                array_branch(0.2),
-                adtype;
-                latent_source=FromValues(VarNamedTuple(beta=[1.0, 0.5])),
-            )
-            @test last(lp_and_grad(array_model, [0.5, 0.2])) ≈ [-1.0, -0.7]
-        end
-
-        @testset "direct model conversion" begin
-            y = [0.2, 0.4]
-            model = branch_model(y)
-            function compile_joint(model, input)
-                converted = Reactant.to_rarray(model)
-                joint(m, x) =
-                    Reactant.@allowscalar logjoint(simulate(m, VarNamedTuple(x=x[1])))
-                return converted, Reactant.@compile joint(converted, input)
-            end
-            converted, compiled_joint = compile_joint(model, Reactant.to_rarray([0.5]))
-            for x in (-0.5, 0.5)
-                expected = logjoint(simulate(model, VarNamedTuple(x=x)))
-                @test Float64(compiled_joint(converted, Reactant.to_rarray([x]))) ≈ expected
-            end
+            model = WrenCore.posteriordb_model(model_name)
+            test_reactant(model)
         end
     end
-
 end
 
 end # module WrenCoreReactantTests

@@ -138,6 +138,7 @@ export @wren,
     TransformedValue,
     VecModel,
     DEFAULT_AD,
+    REACTANT_AD,
     VectorisedParamsAccumulator,
     vector_parameters,
     WithBackend,
@@ -198,7 +199,8 @@ using StatsAPI: loglikelihood
 export loglikelihood
 
 using DifferentiationInterface: AutoForwardDiff, AutoReverseDiff, AutoMooncake, AutoEnzyme
-export AutoForwardDiff, AutoReverseDiff, AutoMooncake, AutoEnzyme
+using ADTypes: AutoReactant
+export AutoForwardDiff, AutoReverseDiff, AutoMooncake, AutoEnzyme, AutoReactant
 
 using EnzymeCore: Forward, Reverse
 export Forward, Reverse
