@@ -2,11 +2,12 @@ using Random: Random
 using MCMCProgress:
     MCMCProgress, TermBackend, ProgressLoggingBackend, PlainTextBackend, AbstractBackend
 using ProgressLogging: ProgressLogging
+using TerminalLoggers: TerminalLoggers
 using Term: Term
 
 const ProgressSpec = Union{Bool,AbstractBackend,Tuple{Vararg{AbstractBackend}}}
 
-progress_backends(show_progress::Bool) = show_progress ? (TermBackend(),) : ()
+progress_backends(progress::Bool) = progress ? (TermBackend(),) : ()
 progress_backends(backend::AbstractBackend) = (backend,)
 progress_backends(backends::Tuple{Vararg{AbstractBackend}}) = backends
 

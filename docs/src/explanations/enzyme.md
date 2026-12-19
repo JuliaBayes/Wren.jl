@@ -30,62 +30,118 @@ WrenCore.set_auto_runtime_activity!
 
 ### When exactly is runtime activity required?
 
-The easiest way to trigger a need for runtime activity is to bundle differentiable and non-differentiable data into the same struct.
-Often there is not much you can do as a user to avoid this situation, which is precisely why Wren intentionally catches the error for you.
+You usually don't need to worry about this, since Wren will enable runtime activity for you when it is needed.
+However, if you want to understand why a particular model needs it (or avoid it), read on.
 
-Differentiable data, in the context of Wren, refers to the actual parameters of the model (i.e., the things we want to know gradients with respect to).
-For example, if you have `x ~ MvNormal(...)`, then `x` contains differentiable data during model evaluation.
-Non-differentiable data usually means constants that are supplied to the model.
-
-Consider, for example, the following model:
+Let's first write a short function to check whether a model requires runtime activity:
 
 ```@example enzyme-rta
-using Wren, Wren.Dists, Enzyme
+using WrenCore, Enzyme
 
-@wren function f_rta(sigma, y)
-    m ~ MvNormalScale(zeros(4), I)
-    y ~ MvNormalScale(m, Diagonal(sigma))
+# Wren enables runtime activity automatically when it is needed, so we just
+# check whether the resulting VecModel's adtype has it turned on.
+function needs_runtime_activity(model)
+    vm = VecModel(model, DEFAULT_AD)
+    return Enzyme.runtime_activity(vm.adtype.mode)
 end
 ```
 
-Here, `m` is differentiable data, whereas `sigma` is non-differentiable data.
-Mixing these two things in the same struct (i.e., `MvNormalScale`) will trigger Enzyme's runtime activity requirement.
+To differentiate a function, Enzyme needs to know, for every piece of memory, whether it can contain differentiable data.
+If it can, Enzyme gives it a _shadow_, which is where its gradient is accumulated.
+Wren always passes model arguments to Enzyme as `Enzyme.Const`, which means that they do not have a shadow.
 
-However, at the same time, it's clearly not possible to rewrite the model to avoid this.
-If the offending struct is only used as an observation distribution, then you can [manually write out the log-likelihood and use `@addloglikelihood`](@ref addloglike) and thus avoid making the struct, but this is less expressive and will make your model less usable.
+Runtime activity is required when Enzyme cannot work out _statically_ (i.e., at compile time) whether some piece of memory needs a shadow or not.
+In Wren models, the most common way for this to happen is for a struct (usually a distribution) to contain both:
 
-### Avoiding runtime activity by copying
+  - an array that was passed in as a model argument (i.e. known `Const`), and
+  - another array that Enzyme cannot prove to be constant.
 
-The need for runtime activity in the above case can also be overcome by creating a copy of `sigma` inside the model.
+Differentiable data, i.e., random variables in the model (or anything computed from them), certainly falls into the second category.
+However, arrays that are allocated inside the model, such as `zeros(4)`, can also fall into this category, even if their contents never depend on the model parameters.
+
+Now consider, for example, the following model:
+
+```@example enzyme-rta
+using WrenDists
+
+@wren function f_rta(sigma, y)
+    m ~ MvNormalScale(zeros(4), I)
+    @observe y ~ MvNormalScale(m, Diagonal(sigma))
+end
+```
+
+Here, the struct `MvNormalScale(m, Diagonal(sigma))` contains both a model argument (`sigma`) and differentiable data (`m`).
+
+```@example enzyme-rta
+needs_runtime_activity(f_rta(rand(4), randn(4)))
+```
+
+Perhaps more surprisingly, this next model can also require runtime activity, even though its `MvNormalScale` distribution does not contain differentiable data:
+
+```@example enzyme-rta
+@wren function f_fresh(sigma)
+    m ~ MvNormalScale(zeros(4), Diagonal(sigma))
+end
+
+needs_runtime_activity(f_fresh(rand(4)))
+```
+
+The culprit here is `zeros(4)`, which is freshly allocated and therefore has a shadow (as opposed to `sigma` which is a model argument and hence constant).
+Bundling those into a `MvNormalScale` struct triggers the runtime activity requirement.
+
+In the following model, runtime activity is not needed, even though `mu` is a `Const` array and `I` is created within the model.
+This is because `LinearAlgebra.I` is not an array, so `mu` is the only actual array in the struct:
+
+```@example enzyme-rta
+@wren function f_with_I(mu)
+    m ~ MvNormalScale(mu, I)
+end
+
+needs_runtime_activity(f_with_I(rand(4)))
+```
+
+Likewise, replacing `zeros(4)` with an array that does not allocate, such as `Zeros(4)` from [FillArrays.jl](https://github.com/JuliaArrays/FillArrays.jl) or an `SVector` from [StaticArrays.jl](https://github.com/JuliaArrays/StaticArrays.jl), will avoid the problem:
+
+```@example enzyme-rta
+using FillArrays: Zeros
+
+@wren function f_with_Zeros(sigma)
+    m ~ MvNormalScale(Zeros(4), Diagonal(sigma))
+end
+
+needs_runtime_activity(f_with_Zeros(rand(4)))
+```
+
+If the offending struct is only used as an observation distribution, then you can also [manually write out the log-likelihood and use `@addloglikelihood`](@ref addloglike) and thus avoid making the struct, but this is less expressive and will make your model less usable.
+
+### Runtime activity vs copying
+
+We mentioned above that Wren passes model arguments to Enzyme as `Enzyme.Const`, which means that they do not have a shadow.
+However, this is only partly true.
+Sometimes Wren will copy model arguments when evaluating a model with Enzyme, and a copy is a freshly allocated array, so it _will_ have a shadow.
+In such cases the above analysis may not apply.
+
+However, in general, Wren will [try to avoid copying model arguments](@ref enzyme-copy-elision).
+We do this because runtime activity is usually cheaper than copying, as we will see in the next section.
+
+If you want to circumvent this decision, you can instead copy `sigma` yourself inside the model.
+Wren won't remove a copy that's explicitly written in the model.
+Because of the new copy, both `m` and `Diagonal(copy(sigma))` are freshly allocated, and this model should therefore not require runtime activity:
 
 ```@example enzyme-rta
 @wren function f_copy(sigma, y)
     m ~ MvNormalScale(zeros(4), I)
-    y ~ MvNormalScale(m, Diagonal(copy(sigma)))
+    @observe y ~ MvNormalScale(m, Diagonal(copy(sigma)))
 end
+
+needs_runtime_activity(f_copy(rand(4), randn(4)))
 ```
-
-We can prove that this doesn't need runtime activity by setting `WrenCore.set_auto_runtime_activity!(false)` (which will error if runtime activity is required):
-
-```@example enzyme-rta
-sigma, y = rand(4), randn(4)
-
-WrenCore.set_auto_runtime_activity!(false)
-VecModel(f_copy(sigma, y), DEFAULT_AD)
-```
-
-You can also see that the second type parameter of `EnzymeCore.ReverseMode` is `false`, which indicates that runtime activity was not enabled.
 
 Conversely, the original model (without the copy) will require runtime activity:
 
 ```@example enzyme-rta
-# Reenable this, or else it'll error!
-WrenCore.set_auto_runtime_activity!(true)
-
-VecModel(f_rta(sigma, y), DEFAULT_AD)
+needs_runtime_activity(f_rta(rand(4), randn(4)))
 ```
-
-The second type parameter is now `true`.
 
 Is the copy or the runtime activity the better solution?
 We can [benchmark](@ref benchmarking) to see which is faster:
@@ -97,7 +153,9 @@ sigma, y = rand(4), randn(4)
 ```
 
 ```@example enzyme-rta
-@bmodel f_rta(sigma, y) DEFAULT_AD
+using Enzyme: set_runtime_activity
+
+@bmodel f_rta(sigma, y) AutoEnzyme(; mode=set_runtime_activity(Reverse))
 ```
 
 In this case we can see that using the copy slows things down.
@@ -110,10 +168,11 @@ Wren sometimes copies model arguments when evaluating models with Enzyme.
 
 ### Why do we need copies?
 
-When originally written, Wren would never copy any model arguments during model evaluation (it would copy them when _creating_ the model, but not when _evaluating_ it, since the latter is usually done many more times).
+As discussed in the [Working with `Model`s](@ref copying-arguments) page, Wren does not copy any model arguments during model evaluation (it copies them when _creating_ the model, but not when _evaluating_ it, since the latter is usually done many more times).
 
-This very simple rule had to (sadly) be changed because it could silently cause incorrect results with Enzyme.
+This very simple rule is actually not always true: avoiding copies can, in rare cases, silently cause incorrect results with Enzyme.
 Specifically, this could happen if differentiable data was written into a model argument, and then read out again.
+(Outside of Enzyme, this is not a problem and the simple rule is correct.)
 
 Consider the following model, which is only slightly modified from the previous section's to get rid of `sigma`:
 
@@ -180,7 +239,7 @@ To see which model arguments will be copied when using Enzyme, you can call the 
 WrenCore._copied_args(model)
 ```
 
-### Eliding copies
+### [Eliding copies](@id enzyme-copy-elision)
 
 Wren attempts to save you from this performance cost by eliding copies where possible.
 

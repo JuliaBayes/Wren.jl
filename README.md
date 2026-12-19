@@ -5,7 +5,18 @@
 Wren is a library for defining and evaluating probabilistic models through staged compilation.
 It is designed with performance on large models in mind, with a `@batch` macro for syntax-level vectorisation, as well as first-class support for Enzyme and Reactant.
 
+To get a taster of Wren, check out [our introductory blog post](https://juliabayes.org/news/posts/2026-12-01-announcing-wren/), or [our extensive (hand-written!) documentation](https://juliabayes.org/Wren.jl/).
+
 ## Quick start
+
+### Installation
+
+```julia
+import Pkg
+Pkg.add("Wren")
+```
+
+### Defining a model
 
 ```julia
 using Wren, Wren.Dists
@@ -25,7 +36,11 @@ J = 8
     return (mu, tau)
 end
 model = eight_schools(y, sigma, J)
+```
 
+### Simulating and sampling
+
+```julia
 # Draw from the prior
 simulate(model)
 
@@ -49,3 +64,9 @@ nuts(model, 1000, 4)
 │  Tuple{Float64, Float64}  return_value                           │
 ╰──────────────────────────────────────────────────────────────────╯
 ```
+
+## Why Wren?
+
+Wren takes its name from the small, agile songbird known for exploring complex environments through a succession of short hops and occasional longer flights—a fitting metaphor for sampling from complex probability distributions.
+
+Also, the developer team just likes birds and the name is short and easy to say!

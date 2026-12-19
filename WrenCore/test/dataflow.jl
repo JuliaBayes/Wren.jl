@@ -71,6 +71,31 @@ end
     @test get_lhs_index_symbols(:(x[f(i)])) == Set{Symbol}([:f, :i])
     @test get_lhs_index_symbols(:(x[x[1]])) == Set{Symbol}([:x])
     @test get_lhs_index_symbols(:(x[1[x]])) == Set{Symbol}([:x])
+    @test get_lhs_index_symbols(nothing) == Set{Symbol}()
+end
+
+@testset "same_expr" begin
+    same_expr = WrenCore.same_expr
+    lowered(expr) = lower_to_wren(expr, @__MODULE__)
+    @test same_expr(:(x[i]), :(x[i]))
+    @test same_expr(:(x[i]), lowered(:(x[i])))
+    @test same_expr(lowered(:(f(x[i], 1))), :(f(x[i], 1)))
+    @test !same_expr(:(x[i]), lowered(:(x[j])))
+    @test !same_expr(:(x[i]), lowered(:(x[i, j])))
+    @test !same_expr(:(x[i]), lowered(:(x[i-1])))
+    @test !same_expr(:(x[i]), :x)
+end
+
+@testset "erase_subexprs" begin
+    erase_subexprs = WrenCore.erase_subexprs
+    @test erase_subexprs(:(x[i] + y[i]), [:(x[i])]) == :($nothing + y[i])
+    @test erase_subexprs(:(f(x[i], x[j]) * x[i-1]), [:(x[i]), :(x[j])]) ==
+          :(f($nothing, $nothing) * x[i-1])
+    @test erase_subexprs(:(x[i]), [:(x[i])]) === nothing
+    @test erase_subexprs(:(x[i] + 1), []) == :(x[i] + 1)
+    # lowered expressions are erased based on raw targets
+    erased = erase_subexprs(lower_to_wren(:(Normal(x[i] + 1)), @__MODULE__), [:(x[i])])
+    @test get_used_symbols(erased) == Set([:Normal, :+])
 end
 
 @testset "sample lhs reuse analysis" begin

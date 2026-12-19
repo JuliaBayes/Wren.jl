@@ -12,8 +12,6 @@ using Test
 const RUN_REACTANT = !Sys.iswindows()
 
 if RUN_REACTANT
-    using Pkg
-    Pkg.add("Reactant")
     using Reactant
 end
 
@@ -30,7 +28,7 @@ test_dist(
         Distributions.Normal(0.0, 1.0),
         Distributions.Normal(3.0, 0.5),
     ]);
-    test_reactant=false, # array-of-struct problem
+    test_reactant=RUN_REACTANT,
     other_ad_testcases=(
         let
             f(x) = logdensityof(

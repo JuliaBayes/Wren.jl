@@ -1,18 +1,29 @@
 """
+    PoissonLog{R}(logλ)
+    PoissonLog{R}()
     PoissonLog(logλ)
     PoissonLog()
 
 Poisson distribution with rate `exp(logλ)` (default `logλ = 0.0`, i.e. rate 1.0).
 
+The type parameter `R` is the type that `rand()` will return; by default it is equal to
+`typeof(logλ)`. To force `rand` to return an integer, one can use `PoissonLog{Int}(logλ)`.
+As with [`Poisson`](@ref), with an integer return type, invalid parameters cause `rand` to
+return an arbitrary invalid value (currently `$INVALID_INT_VALUE`) instead of `NaN`. **If
+you are using an integer return type, you should be aware of this behaviour.**
+
 **Customised batched implementations**: Yes
 """
-struct PoissonLog{L<:Number} <: DiscreteUnivariateDist
+struct PoissonLog{R<:Number,L<:Number} <: DiscreteUnivariateDist
     logλ::L
 end
 
+PoissonLog{R}(logλ::Number) where {R} = PoissonLog{R,typeof(logλ)}(logλ)
+PoissonLog(logλ::Number) = PoissonLog{float(typeof(logλ)),typeof(logλ)}(logλ)
+PoissonLog{R}() where {R} = PoissonLog{R}(0.0)
 PoissonLog() = PoissonLog(0.0)
 
-Base.eltype(::Type{PoissonLog{L}}) where {L} = float(L)
+Base.eltype(::Type{<:PoissonLog{R}}) where {R} = R
 
 @inline function insupport(::PoissonLog, x::Number)
     return isinteger(x) & (x >= zero(x))
@@ -99,24 +110,33 @@ end
     end
 end
 
-@inline Base.rand(rng::AbstractRNG, d::PoissonLog) = rand(rng, Poisson(exp(d.logλ)))
+@inline function Base.rand(rng::AbstractRNG, d::PoissonLog{R}) where {R}
+    return rand(rng, Poisson{R}(exp(d.logλ)))
+end
 
 # --- Batched PoissonLog ---
 
-struct BatchedPoissonLog{L<:AbstractArray} <: DiscreteBatchedUnivariate
+struct BatchedPoissonLog{R<:Number,L<:AbstractArray} <: DiscreteBatchedUnivariate
     logλ::L
 end
+BatchedPoissonLog{R}(logλ::AbstractArray) where {R} =
+    BatchedPoissonLog{R,typeof(logλ)}(logλ)
+BatchedPoissonLog(logλ::AbstractArray) =
+    BatchedPoissonLog{float(eltype(logλ)),typeof(logλ)}(logλ)
+
 Base.size(d::BatchedPoissonLog) = size(d.logλ)
-Base.rand(rng::AbstractRNG, d::BatchedPoissonLog) = rand.(Ref(rng), PoissonLog.(d.logλ))
-function DensityInterface.logdensityof(d::BatchedPoissonLog, x)
+function Base.rand(rng::AbstractRNG, d::BatchedPoissonLog{R}) where {R}
+    return rand.(Ref(rng), PoissonLog{R}.(d.logλ))
+end
+function DensityInterface.logdensityof(d::BatchedPoissonLog{R}, x) where {R}
     logλ = d.logλ
     return if within_compile()
-        sum(((logλi, xi) -> logdensityof(PoissonLog(logλi), xi)).(logλ, x))
+        sum(((logλi, xi) -> logdensityof(PoissonLog{R}(logλi), xi)).(logλ, x))
     else
         T = float(promote_type(eltype(x), eltype(logλ)))
         s = zero(T)
         for i in eachindex(x, logλ)
-            s += logdensityof(PoissonLog(logλ[i]), x[i])
+            s += logdensityof(PoissonLog{R}(logλ[i]), x[i])
         end
         s
     end

@@ -4,9 +4,25 @@ using RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
+    EvaluationFn(rgf)
+
+A thin callable wrapper around a model's RuntimeGeneratedFunction. This exists so that
+we can overload Reactant methods, see the extension for details.
+"""
+struct EvaluationFn{F}
+    rgf::F
+end
+@inline (f::EvaluationFn)(args...) = f.rgf(args...)
+
+"""
     WrenCore.Model
 
 A Wren model.
+
+!!! warning "Internal and not covered by semver"
+
+    Note that all of the constructors, fields, and type parameters of `Model` are considered internal and may have breaking changes even in patch releases.
+    You can however use `WrenCore.Model` as a type for dispatch.
 
 $(TYPEDFIELDS)
 """
@@ -16,7 +32,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     "Positional and keyword arguments passed to the model."
     args::A
     "The model's AST, stored as Wren's probabilistic IR"
-    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+    stmts::WrenStmts
     "Module that the model was defined in. Required to make RGF resolve globals / functions
     defined in that module."
     mod::Module
@@ -36,18 +52,18 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
     function Model(
         name::Symbol,
         args::NamedTuple,
-        stmts::Vector{<:Union{AbstractWrenExpr,LineNumberNode}},
+        stmts::WrenStmts,
         mod::Module;
         enzyme_copy_argnames::Val=Val{sort(keys(args))}(),
         conditioned::NamedTuple=NamedTuple(),
-        _unsafe_reuse_evaluation_fn=nothing,
+        _unsafe_reuse_evaluation_fn::Union{Nothing,EvaluationFn}=nothing,
         _unsafe_skip_dealias::Bool=false,
     )
         # Copy arguments upon model construction.
         dealiased_args = _unsafe_skip_dealias ? args : map(_dealias, args)
         # Regenerate the evaluation function if it wasn't provided.
         evaluation_fn = if _unsafe_reuse_evaluation_fn === nothing
-            make_evaluation_fn(keys(args), stmts, mod)
+            make_evaluation_fn(keys(args), stmts.stmts, mod)
         else
             _unsafe_reuse_evaluation_fn
         end
@@ -67,6 +83,13 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         )
     end
 end
+
+"""
+    _model_stmts(model::Model)
+
+Return the model's statements as a `Vector`.
+"""
+_model_stmts(model::Model) = model.stmts.stmts
 
 """
     _dealias
@@ -226,17 +249,26 @@ to overload `_needs_copy`, as the generated function only has access to the meth
 `_needs_copy` that were present at the compilation world age.
 """
 @inline _maybe_dealias(::EvalContext{true}, ::Val{S}, ::Val{name}, v::V) where {S,name,V} =
-    name in S && _needs_copy(V) ? _dealias(v) : v
+    (name in S && _needs_copy(V)) ? _dealias(v) : v
 @inline _maybe_dealias(::EvalContext{false}, ::Val, ::Val, v) = v
 
-function make_evaluation_fn(
+function evaluation_fn_expr(
     argnames::Tuple{Vararg{Symbol}},
     stmts::Vector{<:Union{AbstractWrenExpr,LineNumberNode}},
-    mod::Module,
 )
     body = Expr(:block)
-    @gensym model_args enzyme_copy_argnames ctx
-    @gensym accs conditioned latent_source parameter_space retval
+    # Reactant's @trace ignores names starting with # when tracking branch outputs.
+    fn_args = ntuple(_ -> Symbol(:wren, gensym()), 7)
+    (
+        latent_source,
+        parameter_space,
+        accs,
+        model_args,
+        conditioned,
+        enzyme_copy_argnames,
+        ctx,
+    ) = fn_args
+    retval = gensym()
     for k in argnames
         # Conditioning an argument replaces it, so the model sees one value for `k`.
         push!(
@@ -260,28 +292,24 @@ function make_evaluation_fn(
         emit_statements(stmts, accs, conditioned, latent_source, parameter_space, ctx)
     push!(body.args, :($retval = $model_body))
     push!(body.args, :(return ($retval, $accs)))
-    return RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
-        mod,
-        mod,
-        :(
-            function (
-                $latent_source,
-                $parameter_space,
-                $accs,
-                $model_args,
-                $conditioned,
-                $enzyme_copy_argnames,
-                $ctx,
-            )
-                $body
-            end
+    return Expr(:function, Expr(:tuple, fn_args...), body)
+end
+
+function make_evaluation_fn(argnames, stmts, mod::Module)
+    expr = evaluation_fn_expr(argnames, stmts)
+    # Expand macros before RGF converts their closures to opaque closures.
+    return EvaluationFn(
+        RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
+            mod,
+            mod,
+            macroexpand(mod, expr),
         ),
     )
 end
 
 # for debugging
 function view_evaluation_fn(m::Model)
-    return RuntimeGeneratedFunctions.get_expression(m.evaluation_fn)
+    return RuntimeGeneratedFunctions.get_expression(m.evaluation_fn.rgf)
 end
 
 ## macro stuff
@@ -338,7 +366,7 @@ function Base.show(io::IO, ::MIME"text/plain", model::Model)
     entries = (
         "arguments" => Base.structdiff(model.args, model.conditioned),
         "conditioned" => model.conditioned,
-        "expressions" => model.stmts,
+        "expressions" => _model_stmts(model),
     )
     for (i, (label, value)) in enumerate(entries)
         last = i == length(entries)
@@ -465,52 +493,30 @@ function _wren(expr::Expr, mod::Module; internal_to_ir::Bool=false)
     # Sorted so that the same set of arguments always gives the same type.
     enzyme_copy_argnames = Val(Tuple(sort!(collect(args_to_copy))))
 
-    # At macro definition time, we generate a new symbol to store the evaluation function
-    # corresponding to the AST *as defined in the macro*. It's possible that users can
-    # instantiate a Model and modify it, thus necessitating a new evaluation function.
-    # That can be handled separately. However, we don't want *every* call to `model()` to
-    # generate a new RGF because it should always use the RGF that corresponds to the
-    # macro's contents. This RGF is stored as a module-level constant in order to ensure
-    # type stability.
+    # We build the RGF for the model once at macro expansion time and interpolate it into
+    # the model constructor as a literal. This is safe because every new call to
+    # `model(...)` must use the same RGF.
     #
-    # TODO(penelopeysm): I wonder if it would be possible to store the RGF in an IdDict, and
-    # make the model constructor, i.e., `model()`, a generated function, so that the type
-    # instability is limited to compile time. This would be kind of similar to the way
-    # autodiff works: already-derived rules are stored in a cache and looked up at compile
-    # time, which can be type unstable, but the resulting rule is type stable.
-    evaluation_fn_name = gensym(Symbol(fname, :_evaluation_fn))
+    # This approach avoids re-building the RGF in every model instantiation, which can be
+    # very problematic with submodels. See https://github.com/JuliaBayes/Wren.jl/issues/36.
+    #
+    # A previous version of this created the RGF and stored it in a module-level const, but
+    # this broke Pluto notebooks. See https://github.com/JuliaBayes/Wren.jl/issues/366
 
-    # These two `eval`s need to be separate. The first `eval` calls `RGF.init()`, which
-    # itself does the same trick that we do here by installing a new module-level const. See
-    #
+    # `RGF.init` installs a module-level const, which we require for `make_evaluation_fn`.
+    # See
     # https://github.com/SciML/RuntimeGeneratedFunctions.jl/blob/73411b2dad5e37815e678b7f6733fb9303600170/src/RuntimeGeneratedFunctions.jl#L387
-    #
-    # That definition causes the world age to be incremented...
     mod.eval(:($(RuntimeGeneratedFunctions.init)($(QuoteNode(mod)))))
+    # Creating that `const` binding increments the world age, and we can only access it
+    # using `invokelatest`
+    evaluation_fn = Base.invokelatest(make_evaluation_fn, (fargs...,), model_exprs, mod)
 
-    # ...and because `make_evaluation_fn` generates an RGF, which uses that exact const that
-    # `RGF.init` installed, we have to make sure to eval it in a newer world age so that we
-    # have access to that binding.
-    mod.eval(
-        quote
-            const $evaluation_fn_name = $make_evaluation_fn(
-                ($(QuoteNode.(fargs)...),),
-                $model_exprs,
-                $(QuoteNode(mod)),
-            )
-        end,
-    )
-
-    # This is the model constructor: it just looks up the cached RGF.
-    evaluation_fn_ref = GlobalRef(mod, evaluation_fn_name)
     function_body = :($(Model)(
         $(QuoteNode(fname)),
         $model_args,
-        $model_exprs,
+        $(WrenStmts(model_exprs)),
         @__MODULE__;
-        # Safe as the cached RGF is always correct for a given model instantiation, i.e.
-        # `f(arg1, arg2)` and `f(arg3, arg4)` should always use the same RGF.
-        _unsafe_reuse_evaluation_fn=($evaluation_fn_ref),
+        _unsafe_reuse_evaluation_fn=($evaluation_fn),
         enzyme_copy_argnames=($enzyme_copy_argnames),
     ))
     function_expr = Expr(:function, esc(signature), function_body)

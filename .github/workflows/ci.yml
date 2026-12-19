@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  workflow_dispatch: 
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -17,21 +17,95 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') || github.ref == 'refs/heads/main' }}
 
-jobs:
-  test:
-    name: ${{ matrix.project }} (${{ matrix.runner.os }}, Julia ${{ matrix.runner.version }})
-    runs-on: ${{ matrix.runner.os }}
-    env:
-      # Sampling multiple chains is multithreaded
-      JULIA_NUM_THREADS: 2
-    strategy:
-      fail-fast: false
+env:
+  # Sampling multiple chains is multithreaded
+  JULIA_NUM_THREADS: 2
 
+jobs:
+  # Decide which subpackages need testing, to save on runners. On PRs:
+  #
+  #  - Wren is tested only if the PR touches Wren, WrenCore, or WrenDists (Wren
+  #    depends on both).
+  #  - WrenCore is tested only if the PR touches WrenCore or WrenDists (WrenCore's
+  #    tests use WrenDists).
+  #  - WrenDists is tested only if the PR touches WrenDists.
+  #  - Changes outside the subpackage, docs, and bench folders (e.g. the
+  #    top-level Manifest.toml, or this file) cause everything to be tested.
+  #
+  # On top of that, the PR labels 'CI: skip Wren', 'CI: skip WrenCore', 'CI:
+  # skip WrenDists' and 'CI: docs only' turn off testing for the given
+  # subpackage(s). Labels are fetched when this job runs (not taken from the
+  # event payload), so after changing a label you can re-run all jobs to pick
+  # it up.
+  #
+  # Pushes to main and manual runs always test everything.
+  setup:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      wren: ${{ steps.pick.outputs.wren }}
+      core: ${{ steps.pick.outputs.core }}
+      dists: ${{ steps.pick.outputs.dists }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          wren=true
+          core=true
+          dists=true
+
+          if [ -n "$PR" ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename'); then
+              wren=false
+              core=false
+              dists=false
+              while read -r f; do
+                case "$f" in
+                  docs/*|bench/*) ;;
+                  Wren/*) wren=true ;;
+                  WrenCore/*) wren=true; core=true ;;
+                  # WrenDists/ itself, or any shared file
+                  *) wren=true; core=true; dists=true ;;
+                esac
+              done <<< "$files"
+            else
+              echo "Could not list changed files; testing everything"
+            fi
+
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name')
+            echo "PR labels:"
+            echo "$labels"
+            if grep -qxF 'CI: skip Wren' <<< "$labels"; then wren=false; fi
+            if grep -qxF 'CI: skip WrenCore' <<< "$labels"; then core=false; fi
+            if grep -qxF 'CI: skip WrenDists' <<< "$labels"; then dists=false; fi
+            if grep -qxF 'CI: docs only' <<< "$labels"; then
+              wren=false
+              core=false
+              dists=false
+            fi
+          fi
+
+          echo "Testing: Wren=$wren WrenCore=$core WrenDists=$dists"
+          {
+            echo "wren=$wren"
+            echo "core=$core"
+            echo "dists=$dists"
+          } >> "$GITHUB_OUTPUT"
+
+  # The three test jobs below are identical apart from their names and
+  # conditions. The project to test is taken from the job id (github.job).
+  WrenCore:
+    needs: setup
+    if: needs.setup.outputs.core == 'true'
+    name: WrenCore (${{ matrix.runner.os }}, Julia ${{ matrix.runner.version }})
+    runs-on: ${{ matrix.runner.os }}
+    strategy: &strategy
+      fail-fast: false
       matrix:
-        project:
-          - WrenCore
-          - Wren
-          - WrenDists
         runner:
           # Ubuntu (note workspace support only goes back to 1.12, so 1.10/1.11
           # might have to wait until it's registered in General, as it's a faff
@@ -46,20 +120,67 @@ jobs:
           # macOS
           - version: '1'
             os: macos-latest
-
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
 
-      - uses: julia-actions/setup-julia@fa02766e078afaaf09b14210362cee14137e6a32 # 3.0.2
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # 3.0.3
         with:
           version: ${{ matrix.runner.version }}
 
-      - uses: julia-actions/cache@a45e8fa8be21c18a06b7177052533149e61e9b38 # 3.1.0
+      # Make caches reusable across runners with different CPUs. See
+      # https://github.com/JuliaBayes/Wren.jl/pull/421
+      - name: Set JULIA_CPU_TARGET
+        if: runner.arch == 'X64'
+        shell: bash
+        run: |
+          echo 'JULIA_CPU_TARGET=generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)' >> "$GITHUB_ENV"
+
+      - name: Set JULIA_CPU_TARGET (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo 'JULIA_CPU_TARGET=apple-m1' >> "$GITHUB_ENV"
+
+      # See https://github.com/JuliaBayes/Wren.jl/pull/422. This only
+      # affects ParallelTestRunner and hence WrenDists -- WrenCore and Wren
+      # are unaffected.
+      - name: Use a single test worker on small macOS runners
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          memsize=$(sysctl -n hw.memsize)
+          echo "Memory: $memsize bytes"
+          if [ "$memsize" -le $((8 * 1024 * 1024 * 1024)) ]; then
+            echo "memory < 8 GB detected; using a single test worker"
+            echo 'PTR_NUM_JOBS=1' >> "$GITHUB_ENV"
+            echo 'JULIA_TEST_MAXRSS_MB=100000' >> "$GITHUB_ENV"
+          fi
+
+      - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
+        with:
+          # Reduce cache size to reduce premature evictions.
+          cache-artifacts: false
 
       - uses: julia-actions/julia-runtest@e89ac6c957d7c4d7e0cb3162f12d8290a008f9d1 # 1.13.0
         with:
-          project: ${{ matrix.project }}
+          project: ${{ github.job }}
           # TODO(penelopeysm): maybe enable this one day. We don't use the
           # coverage data, so enabling it would just make CI slower for no
           # reason.
           coverage: false
+
+  Wren:
+    needs: setup
+    if: needs.setup.outputs.wren == 'true'
+    name: Wren (${{ matrix.runner.os }}, Julia ${{ matrix.runner.version }})
+    runs-on: ${{ matrix.runner.os }}
+    strategy: *strategy
+    steps: *steps
+
+  WrenDists:
+    needs: setup
+    if: needs.setup.outputs.dists == 'true'
+    name: WrenDists (${{ matrix.runner.os }}, Julia ${{ matrix.runner.version }})
+    runs-on: ${{ matrix.runner.os }}
+    strategy: *strategy
+    steps: *steps

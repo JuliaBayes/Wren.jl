@@ -43,16 +43,38 @@ However, we recommend developing on 1.13, as precompilation is much faster on 1.
 Once you have made your changes, you should run the package tests.
 You can do this the traditional way with `]test` from the Julia REPL in each package one by one.
 
+Note that when adding tests, you should ensure that each test file is self-contained.
+This means, for example, you should _not_ import some identifier in `test/runtests.jl`, and then use it in a different file that is included in `runtests.jl`.
+The reason for this is to make sure that each test file can be run independently, e.g. with [TestPicker.jl](https://github.com/theogf/TestPicker.jl).
+It also allows WrenDists tests to be run in parallel using [ParallelTestRunner.jl](https://github.com/JuliaTesting/ParallelTestRunner.jl).
+
 !!! note "Save time by running targeted tests"
 
     If you are making a change in WrenCore, for example, you probably don't need to run the WrenDists tests.
     In such cases you should just skip it.
 
-    You can go even further and only run specific test files or testsets of a package.
-    To do this, you will need to install [TestPicker.jl](https://github.com/theogf/TestPicker.jl); the tests in all Wren packages are already set up to use it.
+    You can go even further and only run specific test files or testsets of a package, using TestPicker.jl.
+    To do so, first install TestPicker (e.g. in your global Julia environment), launch the Julia REPL with the package environment, and then press `!` from the Julia REPL.
+    This will prompt you to select a file that you want to run.
 
 When you are happy with your changes, you can push to your fork and open a pull request on GitHub.
 GitHub will run tests for all the packages in the repo.
+
+!!! note "Save GitHub runners by running targeted tests"
+
+    By default, if your PR makes no changes to WrenDists, then WrenDists CI will not run.
+    Likewise, if your PR makes no changes to WrenCore _or_ WrenDists, then WrenCore CI will not run.
+    Finally, if your PR makes no changes to WrenCore, WrenDists, or Wren, then Wren CI will not run.
+
+    You cannot override these defaults to _increase_ the number of jobs run.
+    However, you can apply further labels to _reduce_ the number of jobs run.
+    For example, if you made a change in a docstring to WrenDists, the rules above would run all the tests for WrenDists, WrenCore, and Wren.
+    The following labels can be applied to your PR to reduce the number of jobs run:
+
+      - `CI: docs only` will skip all the tests and run only the docs job.
+      - `CI: skip WrenDists` will skip the WrenDists tests.
+      - `CI: skip WrenCore` will skip the WrenCore tests.
+      - `CI: skip Wren` will skip the Wren tests.
 
 ## Formatting
 

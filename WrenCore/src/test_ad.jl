@@ -378,10 +378,10 @@ $(TYPEDFIELDS)
 struct BenchmarkResult{M<:VecModel}
     "The vectorised model that was benchmarked. The parameters used are in `vecmodel.sample`."
     vecmodel::M
-    "Benchmark for drawing a sample from the model with [`parameters`](@ref)."
-    parameters_bench::Chairmarks.Sample
-    "Benchmark for evaluating the log-joint density with [`logjoint`](@ref)."
-    logjoint_bench::Chairmarks.Sample
+    "Benchmark for drawing a sample from the model with [`parameters`](@ref), or `nothing` if `extras=false`."
+    parameters_bench::Union{Nothing,Chairmarks.Sample}
+    "Benchmark for evaluating the log-joint density with [`logjoint`](@ref), or `nothing` if `extras=false`."
+    logjoint_bench::Union{Nothing,Chairmarks.Sample}
     "Benchmark for evaluating the vectorised log-density with [`lp`](@ref)."
     lp_bench::Chairmarks.Sample
     "Benchmark for [`lp_and_grad`](@ref), or `nothing` if no AD backend was given."
@@ -403,8 +403,12 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::BenchmarkResult)
     lines = _model_lines(result.vecmodel)
-    push!(lines, "parameters" => _show_sample(result.parameters_bench))
-    push!(lines, "logjoint" => _show_sample(result.logjoint_bench))
+    if result.parameters_bench !== nothing
+        push!(lines, "parameters" => _show_sample(result.parameters_bench))
+    end
+    if result.logjoint_bench !== nothing
+        push!(lines, "logjoint" => _show_sample(result.logjoint_bench))
+    end
     push!(lines, "lp" => _show_sample(result.lp_bench))
     if result.lp_and_grad_bench !== nothing
         push!(lines, "lp_and_grad" => _show_sample(result.lp_and_grad_bench))
@@ -423,15 +427,16 @@ end
         latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
         parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
         seconds::Real=1,
-        verbose::Bool=(!isinteractive()),
+        extras::Bool=false,
     ) -> BenchmarkResult
 
-Benchmark a model at multiple levels:
+Benchmark a model. By default this benchmarks:
 
-- **Model level**: [`parameters`](@ref) (sampling from the prior) and [`logjoint`](@ref)
-  (log-joint density evaluation).
-- **VecModel level**: [`lp`](@ref) (log-density of the vectorised model) and, if `adtype`
-  is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+- [`lp`](@ref) (log-density of the vectorised model), and
+- if `adtype` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+
+If `extras=true`, it also benchmarks [`parameters`](@ref) (sampling from the prior) and
+[`logjoint`](@ref) (log-joint density evaluation without vectorisation).
 
 Note that if `adtype` is given, the corresponding backend package must be loaded first.
 
@@ -452,7 +457,7 @@ function benchmark_model(
     latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     seconds::Real=1,
-    verbose::Bool=(!isinteractive()),
+    extras::Bool=false,
 )
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
@@ -464,10 +469,16 @@ function benchmark_model(
     )
     params = vecmodel.sample
 
-    # Model level
-    rng = Xoshiro(468) # avoid mutating global RNG
-    parameters_bench = _min_bench(() -> parameters(model, rng), seconds)
-    logjoint_bench = _min_bench(() -> logjoint(model, vnt_params), seconds)
+    # Model level (optional)
+    parameters_bench, logjoint_bench = if extras
+        rng = Xoshiro(468) # avoid mutating global RNG
+        (
+            _min_bench(() -> parameters(model, rng), seconds),
+            _min_bench(() -> logjoint(model, vnt_params), seconds),
+        )
+    else
+        nothing, nothing
+    end
 
     # VecModel level
     lp_bench = _min_bench(() -> lp(vecmodel, params), seconds)
@@ -477,31 +488,56 @@ function benchmark_model(
         _min_bench(() -> lp_and_grad(vecmodel, params), seconds)
     end
 
-    result = BenchmarkResult(
+    return BenchmarkResult(
         vecmodel,
         parameters_bench,
         logjoint_bench,
         lp_bench,
         lp_and_grad_bench,
     )
-    if verbose
-        show(stdout, MIME"text/plain"(), result)
-        println()
-    end
-    return result
 end
 
 """
-    @bmodel model
-    @bmodel model adtype
+    @bmodel model [key=value ...]
+    @bmodel model adtype [key=value ...]
 
 Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument form
-benchmarks `parameters`, `logjoint`, and `lp` only. The two-argument form also benchmarks
-`lp_and_grad` with the given AD backend.
+benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
+backend.
+
+Two keyword arguments are accepted, and passed on to `benchmark_model`:
+
+- `seconds=5` to run each benchmark for roughly 5 seconds
+- `extras=true` to also benchmark `parameters` and `logjoint`
+
+For the other keyword arguments, use [`benchmark_model`](@ref) directly.
 """
-macro bmodel(model)
-    return :(benchmark_model($(esc(model))))
-end
-macro bmodel(model, adtype)
-    return :(benchmark_model($(esc(model)), $(esc(adtype))))
+macro bmodel(model, args...)
+    positional = Any[]
+    kwargs = Any[]
+    for arg in args
+        if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
+            key = arg.args[1]
+            key in (:seconds, :extras) || throw(
+                ArgumentError(
+                    "@bmodel: unsupported keyword argument `$key`; only `seconds` and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
+                ),
+            )
+            push!(kwargs, Expr(:kw, key, esc(arg.args[2])))
+        else
+            push!(positional, esc(arg))
+        end
+    end
+    length(positional) <= 1 || throw(
+        ArgumentError(
+            "@bmodel: expected at most one positional argument (the AD type) after the model",
+        ),
+    )
+    return Expr(
+        :call,
+        :benchmark_model,
+        Expr(:parameters, kwargs...),
+        esc(model),
+        positional...,
+    )
 end

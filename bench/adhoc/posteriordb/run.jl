@@ -181,7 +181,7 @@ function bench(mod, pdb_name)
 
     # -- Wren primals + gradients --
     wren_enzyme_result = _try() do
-        benchmark_model(wren_model, enzyme; verbose=false)
+        benchmark_model(wren_model, enzyme)
     end
     wren_primal =
         wren_enzyme_result isa Exception ? wren_enzyme_result :
@@ -190,7 +190,7 @@ function bench(mod, pdb_name)
         wren_enzyme_result isa Exception ? wren_enzyme_result :
         wren_enzyme_result.lp_and_grad_bench.time
     wren_mooncake = _try() do
-        r = benchmark_model(wren_model, mooncake; verbose=false)
+        r = benchmark_model(wren_model, mooncake)
         r.lp_and_grad_bench.time
     end
 
@@ -235,11 +235,10 @@ function bench(mod, pdb_name)
             # Timed the same way as in `benchmark_model`.
             Wren.WrenCore._min_bench(() -> lp(vecmodel, params), 1).time
         end
-    wren_reactant_grad =
-        !REACTANT ? nothing : _try() do
-            r = benchmark_model(wren_model, reactant; verbose=false)
-            r.lp_and_grad_bench.time
-        end
+    wren_reactant_grad = !REACTANT ? nothing : _try() do
+        r = benchmark_model(wren_model, reactant)
+        r.lp_and_grad_bench.time
+    end
 
     return BenchResult(
         name,
