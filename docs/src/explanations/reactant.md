@@ -63,8 +63,7 @@ This can be used inside Wren models to ensure that Reactant is aware of this con
 end
 ```
 
-A full explanation of this is beyond the scope of this tutorial.
-However, briefly speaking, Reactant works by _tracing_ the execution of the model one time.
+Briefly speaking, Reactant works by _tracing_ the execution of the model one time.
 This means that if you write a naive `if x > 0 ... else ... end` block, Reactant will only ever see the branch that got taken, which in turn depends on the value of `x` that was sampled.
 If you then rerun the model with a different value of `x`, Reactant will still run the same branch as before, even though that branch may no longer be valid.
 
@@ -96,7 +95,7 @@ Sometimes Wren will report that it can't perform the batching, and will fall bac
 In such cases you should probably just remove the `@batch` annotation (as it's not gaining you anything) and replace it with `@trace`.
 It's also worth pointing out that, when calling `@trace for`, Reactant is also often able to perform its own vectorisation of the loop, so you may not even need to use `@batch` at all.
 
-However, `@trace for ... end` does not currently work with sampling statements inside the loop (though you should check back to see if [this issue](https://github.com/JuliaBayes/Wren.jl/issues/445) has been fixed).
+On the other hand, `@trace for ... end` does not currently work with sampling statements inside the loop (though you should check back to see if [this issue](https://github.com/JuliaBayes/Wren.jl/issues/445) has been fixed).
 (Observations work, though: either using `@observe x[i] ~ ...` or conditioning on `x` will be fine.)
 You should probably use `@iid` or `@batch` for loops that contain sampling statements.
 Also, when using `@trace` you will probably need to apply `@allowscalar` when writing statements such as `x[i] ~ ...` (see the next section).
@@ -105,7 +104,7 @@ There are almost certainly more subtleties to this, and some experimentation wil
 
 ### `@allowscalar`
 
-any scalar indexing operations (i.e. `x[i]`, where `i` is a single index), or any functions that call these, must be annotated with `@allowscalar` in order to be compatible with Reactant.
+Any scalar indexing operations (i.e. `x[i]`, where `i` is a single index), or any functions that call these, must be annotated with `@allowscalar` in order to be compatible with Reactant.
 Wren does not do this for you; it is essentially up to the user to annotate relevant parts of the model themselves.
 
 If you want to unconditionally wrap the entire model in `@allowscalar`, you can do so with a `begin ... end` block:
@@ -118,12 +117,13 @@ If you want to unconditionally wrap the entire model in `@allowscalar`, you can 
 end
 ```
 
-In general, for performance, it is often better to have as few `@allowscalar` annotations as possible (e.g. annotate one entire for-loop instead of each individual indexing operation inside the loop).
+In general, for performance, it is often better to have as few `@allowscalar` annotations as possible
+For example, you should annotate one entire for-loop instead of each individual indexing operation inside the loop.
 
 !!! note "Enzyme and `@allowscalar`"
 
     Note that, unfortunately, adding `@allowscalar` to the model causes Enzyme to fail when differentiating it.
-    (This refers to 'normal', non-Reactant, differentiation with Enzyme; *not* the Enzyme within Reactant.)
+    (This refers to 'normal', non-Reactant, differentiation with Enzyme; *not* the Enzyme-within-Reactant.)
     Consequently, if you want to use both normal Enzyme and Reactant with the same model, you will need to make sure that it does not need `@allowscalar` annotations, or otherwise make two versions of the model.
 
     This is fundamentally an upstream issue, but we have [some plans to allow users to work around it](https://github.com/JuliaBayes/Wren.jl/issues/447).
@@ -197,26 +197,26 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
     If you use the same model but with different values inside it (e.g. `eight_schools` but called with different arguments, conditioned values), Reactant will just ignore them and use the values that were present when it was compiled.
 
   - **Performance.**
-
     Even though we shouldn't _need_ to call `to_rarray` on the Wren model, sometimes you might find that _not_ tracking the Wren model can lead to performance problems.
+
     For example, [this issue](https://github.com/EnzymeAD/Reactant.jl/issues/3195) demonstrates a matrix multiplication where not tracking the arguments leads to dramatically worse compilation.
     In such cases, you might want to call `to_rarray` on the model _anyway_.
     If you only want to track specific arguments to the model, you can call `to_rarray` on them before constructing the model from them.
 
   - **RNG handling.**
-
     In this case, we were careful to explicitly add the RNG to the compiled function call.
     We can also run `@compile simulate(model)` without the RNG argument, in which case Wren defaults to `Random.default_rng()`.
+
     However, the value of the resulting RNG will be baked into the compiled function, meaning that each time we run the compiled function, it will give the same value.
-    This is different from the behaviour outside of Reactant, where each call to `simulate(model)` will return a different result!
 
     ```@example reactant
     simulate_no_rng_rx = @compile simulate(model)
     logjoint(simulate_no_rng_rx(model)) == logjoint(simulate_no_rng_rx(model))
     ```
 
-  - **Tracking scalars.**
+    This is different from the behaviour outside of Reactant, where each call to `simulate(model)` will return a different result!
 
+  - **Tracking scalars.**
     When you call `to_rarray` on a value that contains a scalar (e.g. a `Float64` or an `Int`), if you want the scalar to also be tracked, you need to pass `track_numbers=true` to `to_rarray`.
 
     Here's an example where we compile `logjoint(model, vnt)` for a very simple model.
@@ -241,7 +241,8 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
     logjoint_rx(model, params2_rx)
     ```
 
-    The reason is because `x` here is a scalar, but we didn't enable `track_numbers=true`.
+    The reason is because `x` here is a scalar, but we didn't enable `track_numbers=true`, meaning that `x` was essentially untracked.
+
     If we recompile the function with this, it should now behave correctly:
 
     ```@example reactant
@@ -255,10 +256,16 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
 
 ### `VecModel` interface
 
-Although the direct `@compile` approach is very powerful, it can also be tricky to use (as evidenced by all the information above!)
+Although the direct `@compile` approach is very powerful, it can also be tricky to use (as evidenced by all the information above!).
+
 To make things simpler, Wren allows you to also create a `VecModel`, i.e. linearised model, which uses Reactant for its log-density and gradient evaluations.
 Because this struct obeys the LogDensityProblems.jl interface, this does still allow for compatibility with a wide range of packages that expect this interface!
-In particular, you can use Reactant with Wren's [`nuts`](@ref) sampler (which uses DynamicHMC under the hood).
+
+!!! note "NUTS"
+
+    In particular, you can use Reactant with Wren's [`nuts`](@ref) sampler (which uses DynamicHMC under the hood).
+    To do so, just call `nuts(model, ...; adtype=REACTANT_AD)`; the rest will be handled for you.
+    (But please *do* read the 'limitations' section below.)
 
 To enable Reactant, you have to pass an `AutoReactant{<:AutoEnzyme}` as the second argument to `VecModel` (i.e., as the `AbstractADType` argument).
 Wren exports `REACTANT_AD` which is a convenient shorthand for `AutoReactant(DEFAULT_AD)`.
@@ -279,7 +286,7 @@ res1 = lp_and_grad(vm, p)  # Evaluate log density and gradient with Reactant
 
     The equivalent LogDensityProblems.jl interface functions also work the same way, so you can pass this Reactant-enabled `VecModel` object to any package that expects a LogDensityProblems.jl interface.
 
-When using Reactant we recommend that you do check the results against a non-Reactant implementation, to make sure that the results are consistent.
+When using Reactant we recommend that you check the results against a non-Reactant implementation, to make sure that the results are consistent.
 
 ```@example reactant
 vm_base = VecModel(model, DEFAULT_AD) # For comparison.
@@ -327,9 +334,9 @@ That is more or less the same thing as having a Reactant-compatible NUTS sampler
 
 In principle, as described in the `@compile` section, you shouldn't need to call `to_rarray` on the Wren model or its arguments, because the model object inside a `VecModel` is never going to change.
 Unfortunately, at the present moment there are a handful of issues which cause Reactant to grind to a halt when performing matrix multiplications with untraced arrays.
-(See the WrenCore source code for more details.)
+(See the 'performance' bullet point in the `@compile` section above.)
 Consequently, the `VecModel` interface currently unconditionally calls `to_rarray` on the model and its arguments, which is not semantically the correct thing to do.
-(In contrast, the `@compile` approach allows you to choose for yourself.)
+In contrast, the `@compile` approach allows you to choose for yourself.
 
 It is our hope that these can be fixed soon, which will allow us to remove this unconditional `to_rarray` call and potentially improve performance.
 
