@@ -16,7 +16,8 @@ using MCMCProgress: Determinate, advance!, chain_at, close_phase!, open_phase!
 Sample from the prior distribution of a Wren model.
 
 Configure `progress` displays by passing a backend, or several as a tuple. The default
-`progress=true` uses `TermBackend`, and setting `progress=false` skips progress displays.
+`progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and
+setting `progress=false` skips progress displays.
 
 By default, all tracked quantities will be included in the returned chain. To include only
 one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
