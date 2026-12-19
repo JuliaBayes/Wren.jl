@@ -7,6 +7,7 @@ using Reactant
 using Test
 using WrenCore
 using WrenDists
+using FillArrays: Fill
 import PosteriorDB
 
 # submodel needs to be defined at top level so that it's visible
@@ -170,6 +171,18 @@ end
 end
 
 @testset "Reactant - VecModel" begin
+    @testset "can pass different array types as argument" begin
+        @wren function prep_model()
+            x ~ Normal()
+        end
+        vecmodel = VecModel(prep_model(), REACTANT_AD)
+        params = vector_parameters(vecmodel)
+        @test lp(vecmodel, view(params, :)) isa Float64
+        @test lp_and_grad(vecmodel, view(params, :)) isa Tuple{Float64,Vector{Float64}}
+        @test lp(vecmodel, Fill(1.0, 1)) isa Float64
+        @test lp_and_grad(vecmodel, Fill(1.0, 1)) isa Tuple{Float64,Vector{Float64}}
+    end
+
     @testset "traced if is independent of VecModel preparation" begin
         # This model is already tested elsewhere in this file, but the point of this testset
         # is to additionally make sure that the result does not depend on the point at which
