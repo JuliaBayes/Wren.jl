@@ -1,15 +1,3 @@
-# 0.3.2
-
-Allow globally setting the progress backend by passing an `AbstractBackend` or a tuple thereof to `set_progress_backend!`. (#438)
-
-The default varies depending on the environment Julia is running in.
-
-  - Pluto and VSCode `ProgressLoggingBackend`
-  - IJulia and non-terminal stdout `PlainTextBackend`
-  - otherwise `TermBackend`.
-
-Use `reset_progress_backend!()` to reset progress displays to the default, and `disable_progress_backend!()` to disable progress displays for this session.
-
 # 0.3.1
 
 When using `VecModel`s created with Reactant, convert parameter inputs back to the type that the `lp` and `lp_and_grad` functions were compiled with. (#439)
