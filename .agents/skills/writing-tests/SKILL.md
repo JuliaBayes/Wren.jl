@@ -8,7 +8,7 @@ description: How to write high-quality tests for Wren
 When adding new tests, always strive to test user-facing behaviour rather than package internals.
 
 In general, tests should be thought of as enforcing the public API of Wren (i.e. 'what'), rather than the implementation details (i.e. 'how').
-Equivalently, if this is that if something is not officially guaranteed behaviour by Wren, you should not generally write a test for it.
+Equivalently, if something is not officially guaranteed behaviour by Wren, you should not generally write a test for it.
 
 As an example, if you want to test that `@batch` is doing the correct thing, you should not write tests that check that `batched(...)` is being dispatched to the correct overload.
 The exact way in which Wren performs batching is (largely) an implementation detail.
