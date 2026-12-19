@@ -136,7 +136,8 @@ end
             # A tuple as default
             set_progress_backend!((TermBackend(), PlainTextBackend()))
             @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
-            # Test `progress_backends`
+            # Test `progress_backends` (and a bit of `reset_progress_backend`)
+            reset_progress_backend!()
             @test length(Wren.progress_backends(true)) == 1
             @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
                   ProgressLoggingBackend
