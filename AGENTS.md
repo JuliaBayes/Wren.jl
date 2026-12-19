@@ -69,12 +69,3 @@ v = vector_parameters(vecmodel) # draws a vector
 
   - `lp(vecmodel, v)` computes the log density.
   - `lp_and_grad(vecmodel, v)` computes a (logdensity, gradient) tuple.
-
-# Benchmarking models
-
-Wren provides nice macros for this:
-
-```
-@bmodel model         # no AD
-@bmodel model adtype  # with AD
-```
