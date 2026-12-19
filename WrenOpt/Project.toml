@@ -1,0 +1,19 @@
+name = "WrenOpt"
+uuid = "31588de9-5ba0-4f75-8ae2-f785ac004c79"
+version = "0.1.0"
+authors = ["Jessica Cox <bcox@mpp.mpg.de>"]
+
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+WrenCore = "008b59e7-bbda-4991-901b-b08f5cfc584d"
+WrenDists = "2ad4af40-d7c9-42b2-92b0-e09d37d1e75a"
+
+[sources]
+WrenCore = {path = "../WrenCore"}
+WrenDists = {path = "../WrenDists"}
+
+[compat]
+LinearAlgebra = "1"
+WrenCore = "0.3.1"
+WrenDists = "0.1.7"
+julia = "1.10"

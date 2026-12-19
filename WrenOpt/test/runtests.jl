@@ -1,0 +1,821 @@
+module WrenOptTests
+
+using Test
+using Random: Xoshiro
+using WrenCore
+using WrenDists
+using WrenOpt
+import Enzyme, ForwardDiff, Reactant
+
+const IntegerPoisson = Poisson{Int}
+
+struct Sites <: AbstractAccumulator
+    entries::Vector{Any}
+end
+WrenCore.accumulator_name(::Type{Sites}) = :Sites
+function WrenCore.accumulate_observe!!(acc::Sites, value, vn, dist, template, name)
+    push!(acc.entries, (name, vn, value, typeof(dist)))
+    return acc
+end
+
+# Differentiate the original, row-wise model independently of either target.
+function check_model(model; backends=(DEFAULT_AD, REACTANT_AD))
+    fast = optimize_model(model)
+    @test fast isa Model
+    @test fast !== model
+    @test typeof(fast.args) === typeof(model.args)
+    @test fast.args == model.args
+    @test typeof(conditioned(fast)) === typeof(conditioned(model))
+    @test conditioned(fast) == conditioned(model)
+    @test optimize_model(fast) === fast
+    initial = FromPrior(Xoshiro(42))
+    reference = VecModel(model, AutoForwardDiff(); latent_source=initial)
+    v = reference.sample
+    values = parameters(reference, v)
+    @test logprior(fast, values) == logprior(model, values)
+    @test loglikelihood(fast, values) ≈ loglikelihood(model, values)
+    for ad in backends
+        vm = VecModel(fast, ad; latent_source=FromValues(values))
+        @test typeof(vector_parameters(vm, values)) === typeof(v)
+        @test vector_parameters(vm, values) ≈ v
+        for point in (v, v .+ 0.4)
+            expected, gradient = lp_and_grad(reference, point)
+            actual, result = lp_and_grad(vm, point)
+            @test typeof(actual) === typeof(expected)
+            @test typeof(result) === typeof(gradient)
+            @test lp(vm, point) ≈ expected
+            @test actual ≈ expected
+            @test result ≈ gradient
+        end
+    end
+    return fast
+end
+
+@testset "WrenOpt" begin
+    @testset "Gaussian moments, shape and observables" begin
+        @wren function location(y)
+            μ ~ Normal()
+            σ ~ Exponential()
+            @track variance = σ^2
+            @observe @iid y ~ Normal(μ, σ)
+            return (μ, y)
+        end
+        model = location([0.3 1.2; 1.7 2.5])
+        fast = check_model(model)
+        a = simulate(model, Xoshiro(21))
+        b = simulate(fast, Xoshiro(21))
+        @test typeof(a) === typeof(b)
+        @test parameters(a) == parameters(b)
+        @test tracked_quantities(a) == tracked_quantities(b)
+        @test return_value(a) == return_value(b)
+        @test logjoint(a) ≈ logjoint(b)
+
+        device_model = Reactant.to_rarray(fast)
+        params = parameters(a)
+        compiled = Reactant.@compile simulate(device_model, params)
+        @test Float64(logjoint(compiled(device_model, params))) ≈ logjoint(a)
+
+        model = location(1e14 .+ [0.0, 0.015625, 0.015625, 0.03125])
+        values = VarNamedTuple(μ=1e14, σ=0.02)
+        @test loglikelihood(optimize_model(model), values) ≈ loglikelihood(model, values)
+    end
+
+    @testset "Conditioning and implicit returns" begin
+        @wren function draws(n)
+            m ~ Normal()
+            y ~ iid(Normal(m), n)
+        end
+        data = [1.0, -0.5, 0.8]
+        model = draws(3) | (; y=data)
+        fast = check_model(model)
+        values = VarNamedTuple(m=0.2)
+        @test return_value(fast, values) == data
+        @test return_value(simulate(fast, values)) == data
+        replacement = (; y=reverse(data) .+ 1)
+        changed = fast | replacement
+        @test logjoint(changed, values) ≈ logjoint(model | replacement, values)
+        @test logjoint(optimize_model(changed), values) ≈ logjoint(changed, values)
+        @test simulate(decondition(fast), Xoshiro(7)) == simulate(draws(3), Xoshiro(7))
+
+        @wren function batches(x)
+            θ ~ Normal()
+            @batch for i in eachindex(x)
+                x[i] ~ Normal(θ)
+            end
+        end
+        batch = batches(zeros(3)) | (; x=data)
+        optimized = optimize_model(batch)
+        @test optimized !== batch
+        @test logjoint(optimized, Xoshiro(3)) ≈ logjoint(batch, Xoshiro(3))
+        @test simulate(decondition(optimized), Xoshiro(3)) ==
+              simulate(decondition(batch), Xoshiro(3))
+    end
+
+    @testset "Discrete likelihoods and normalizing constants" begin
+        @wren function counts(x, y, trials)
+            p ~ Beta(2.0, 3.0)
+            η ~ Normal()
+            for i in eachindex(x)
+                @observe x[i] ~ Bernoulli(p)
+            end
+            @observe @iid x ~ BernoulliLogit(η)
+            @observe @iid y ~ Binomial(trials, p)
+            @observe @iid y ~ BinomialLogit(trials, η)
+            @observe @iid y ~ Geometric(p)
+            @observe @iid y ~ Poisson(p)
+            @observe @iid y ~ PoissonLog(η)
+        end
+        check_model(counts(Bool[0, 1, 0, 1], [0, 2, 4, 5], 5))
+
+        @wren function rate(k, n)
+            p ~ Uniform()
+            @observe k ~ Binomial(n, p)
+        end
+        check_model(rate(5, 12))
+        @wren function fixed_trials(y, trials)
+            @iid η ~ Normal() size=length(y)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(trials, η[i])
+            end
+        end
+        check_model(fixed_trials([0, 3, 5], 5))
+        invalid = rate(6, 5)
+        @test optimize_model(invalid) === invalid
+
+        @wren function low_probability(k)
+            @observe k ~ Binomial(100_000, 1.0f-5)
+        end
+        low = low_probability(1)
+        @test loglikelihood(optimize_model(low), Xoshiro(1)) ==
+              loglikelihood(low, Xoshiro(1))
+
+        @wren function varying_counts(y, trials, x)
+            b ~ Normal()
+            @track η = x .* b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(trials[i], η[i])
+            end
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+            return η
+        end
+        varying = varying_counts([0, 1, 4, 2], [0, 3, 4, 6], [-1.0, 2.0, 0.0, 1.0])
+        fast = check_model(varying)
+        a = simulate(varying, Xoshiro(12))
+        b = simulate(fast, Xoshiro(12))
+        @test return_value(a) == return_value(b)
+        @test tracked_quantities(a) == tracked_quantities(b)
+
+        @wren function large_counts(y)
+            @iid η ~ Normal(0.0f0, 1.0f0) size=2
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+        end
+        high = large_counts(fill(1_000_000, 2))
+        point = fill(Float32(log(1e6)), 2)
+        @test lp_and_grad(VecModel(high, DEFAULT_AD), point) ==
+              lp_and_grad(VecModel(optimize_model(high), DEFAULT_AD), point)
+
+        @wren function coin(x, p)
+            @observe @iid x ~ Bernoulli(p)
+        end
+        for p in (0.0, 1.0)
+            model = optimize_model(coin(fill(p, 4), p))
+            @test loglikelihood(model, Xoshiro(1)) == 0
+            @test loglikelihood(optimize_model(coin(fill(1 - p, 4), p)), Xoshiro(1)) == -Inf
+        end
+
+        @wren function categories(y)
+            @iid weights ~ Exponential() size=3
+            p = weights ./ sum(weights)
+            @observe @iid y ~ Categorical(p)
+        end
+        check_model(categories([1, 3, 1, 1, 3, 2, 2]))
+
+        @wren function mixture(y, group)
+            @iid p ~ Dirichlet(ones(3)) size=2
+            @iid q ~ Dirichlet(ones(2)) size=2
+            probabilities = p * q
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Categorical(probabilities[:, group[i]])
+            end
+        end
+        # Test the compiled likelihood directly. The simplex transform in the
+        # original model needs scalar indexing.
+        model = mixture([3, 1, 3, 1, 3], [2, 1, 2, 1, 1])
+        fast = check_model(model; backends=(DEFAULT_AD,))
+        params = parameters(model, Xoshiro(42))
+        device_model = Reactant.to_rarray(fast)
+        compiled = Reactant.@compile loglikelihood(device_model, params)
+        @test Float64(compiled(device_model, params)) ≈ loglikelihood(model, params)
+        invalid = mixture([1, 4], [1, 1])
+        @test optimize_model(invalid) === invalid
+
+        @wren function repeated(y)
+            p ~ Beta(2.0, 3.0)
+            @observe @iid y ~ IntegerPoisson(p)
+            @observe @iid y ~ NegativeBinomial(1.5, p)
+        end
+        check_model(repeated([0, 4, 0, 4, 0, 0]))
+
+        @wren function rates(x, η)
+            @observe @iid x ~ PoissonLog(η)
+        end
+        for (x, η) in ((zeros(Int, 5), -Inf), ([10^9, 10^9 + 1], log(1e9)))
+            model = rates(x, η)
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
+                  loglikelihood(model, Xoshiro(1))
+        end
+    end
+
+    @testset "Positive and bounded observations" begin
+        @wren function positive(y)
+            a ~ Exponential()
+            b ~ Exponential()
+            @observe @iid y ~ HalfNormal(a, b)
+            @observe @iid y ~ LogNormal(a, b)
+            @observe @iid y ~ Exponential(a)
+            @observe @iid y ~ Gamma(a, b)
+            @observe @iid y ~ InverseGamma(a, b)
+            @observe @iid y ~ Beta(a, b)
+            @observe @iid y ~ Uniform(0, 1 + b)
+        end
+        check_model(positive([0.1, 0.3, 0.6, 0.8]))
+    end
+
+    @testset "Powers, bounds and repeated values" begin
+        @wren function durations(y)
+            scale ~ Exponential()
+            @observe @iid y ~ Weibull(1.7, scale)
+        end
+        check_model(durations([0.25, 0.75, 1.0, 3.0]))
+        @wren function mixed_weibull(y)
+            @observe @iid y ~ Weibull(1.7f0, 2)
+        end
+        model = mixed_weibull([1, 2])
+        @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
+              loglikelihood(model, Xoshiro(1))
+        for y in ([0.0, 1.0], [-1.0, 1.0])
+            model = durations(y)
+            @test optimize_model(model) === model
+        end
+
+        @wren function failures(y, p)
+            @observe @iid y ~ NegativeBinomial(2.5, p)
+        end
+        for y in (zeros(Int, 4), [0, 1, 2, 3], [0, 4, 1000]), p in (0.25, 1.0)
+            model = failures(y, p)
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
+                  loglikelihood(model, Xoshiro(1))
+        end
+
+        @wren function bounds_only(y)
+            @observe @iid y ~ TruncatedFlat(0, 2)
+            @observe @iid y ~ PositiveFlat()
+            @observe @iid y ~ Flat()
+        end
+        for y in ([0.0, 1.0, 2.0], [-1.0, 0.0, 0.0], [1.0, 3.0, 1.0])
+            model = bounds_only(y)
+            @test optimize_model(model) !== model
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) ==
+                  loglikelihood(model, Xoshiro(1))
+        end
+
+        @wren function rounded(y)
+            m ~ Normal()
+            s ~ Exponential()
+            @observe @iid y ~ Cauchy(m, s)
+            @observe @iid y ~ Logistic(m, s)
+        end
+        check_model(rounded([0.2, 0.2, 0.2, 0.5]))
+        distinct = rounded([0.2, 0.3, 0.4, 0.5])
+        @test optimize_model(distinct) === distinct
+
+        @wren function limits(y, group, lo)
+            for i in eachindex(y)
+                @observe y[i] ~ TruncatedFlat(lo[group[i]], 2.0)
+            end
+        end
+        model = limits(zeros(4), [1, 1, 1, 2], [-1.0, 1.0])
+        @test loglikelihood(optimize_model(model), Xoshiro(1)) == -Inf
+    end
+
+    @testset "Independent vector observations" begin
+        @wren function compositions(y, n)
+            @iid α ~ Exponential() size=3
+            @observe @iid y ~ Dirichlet(α) size=n
+        end
+        y = [0.2 0.3; 0.5 0.6; 0.3 0.1]
+        check_model(compositions(y, 2))
+        for model in
+            (compositions(y, 3), compositions(zeros(3, 2), 2), compositions(y ./ 2, 2))
+            @test optimize_model(model) === model
+        end
+        wrong_size = compositions(fill(0.5, 2, 3), 3)
+        @test_throws DimensionMismatch loglikelihood(optimize_model(wrong_size), Xoshiro(1))
+        nonnative = compositions(y, Int32(2))
+        @test optimize_model(nonnative) === nonnative
+
+        @wren function repeated_counts(y)
+            @iid w ~ Exponential() size=3
+            p = w ./ sum(w)
+            @observe y ~ iid(Multinomial(5, p), (2, 2))
+        end
+        counts = reshape(repeat([1 0; 3 4; 1 1], 1, 2), 3, 2, 2)
+        check_model(repeated_counts(counts))
+        counts[1, 1, 2] += 1
+        invalid = repeated_counts(counts)
+        @test optimize_model(invalid) === invalid
+
+        @wren function deterministic(y, p, n)
+            @observe @iid y ~ Multinomial(n, p) size=6
+        end
+        n = 1_000_002
+        for p in (Float32[1, 0], Float64[1, 0])
+            model = deterministic(repeat([n, 0], 1, 6), p, n)
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) == 0
+        end
+
+        @wren function correlated(y, L)
+            @iid μ ~ Normal() size=2
+            @observe @iid y ~ MvNormalScale(μ, L) size=size(y, 2)
+        end
+        x = collect(1.0:12)
+        check_model(correlated(permutedims(hcat(x, 2x)), [2.0 0.0; 0.4 1.5]))
+    end
+
+    @testset "Repeated selectors" begin
+        @wren function grouped(y, group)
+            @iid m ~ Normal() size=maximum(group)
+            s ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(m[group[i]], s)
+            end
+        end
+        check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3], [3, 1, 3, 3, 1]))
+
+        @wren function indexed(y, group)
+            @iid m ~ Normal() size=2
+            μ = m[group]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(indexed([0.3, 1.2, 0.7, 1.5, 2.3], [2, 1, 2, 2, 1]))
+
+        @wren function slopes(y, group, x)
+            @iid a ~ Normal() size=2
+            @iid b ~ Normal() size=2
+            μ = a[group] .+ b[group] .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(slopes(collect(1.0:6.0), [1, 2, 1, 1, 1, 2], [1, 1, 2, 1, 2, 1]))
+        unique_rows = slopes(zeros(3), [1, 1, 2], [1, 2, 3])
+        @test optimize_model(unique_rows) === unique_rows
+
+        @wren function shifted(y, group, x, offset)
+            a ~ Normal()
+            @iid b ~ Normal() size=2
+            μ = a .+ (x .- offset) .* b[group]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(shifted([1, 2, 3, 5, 6, 8], [2, 1, 2, 1, 2, 1], collect(1:6), 3))
+
+        @wren function two_features(y, group, x, z)
+            @iid a ~ Normal() size=2
+            @iid b ~ Normal() size=2
+            μ = a[group] .+ b[1] .* x .+ b[2] .* z
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(
+            two_features(
+                collect(1:6),
+                [1, 2, 1, 2, 1, 1],
+                [1, 2, 1, 2, 1, 1],
+                [0, 0, 1, 0, 0, 1],
+            ),
+        )
+
+        @wren function tuple_element(y, b, x)
+            a = (b, b)
+            μ = a[1] .+ x
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        rows = tuple_element(zeros(4), collect(1.0:4.0), zeros(4))
+        @test optimize_model(rows) === rows
+    end
+
+    @testset "Crossed effects" begin
+        @wren function grid(y, g, h)
+            @iid a ~ Normal() size=2
+            @iid b ~ Normal() size=3
+            σ ~ Exponential()
+            @track μ = a[g] .+ b[h]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+        end
+        g = [1, 2, 1, 2, 1, 2]
+        h = [2, 3, 1, 2, 3, 1]
+        y = sin.(1:12)
+        model = grid(y, repeat(g, 2), repeat(h, 2))
+        fast = check_model(model)
+        @test tracked_quantities(simulate(fast, Xoshiro(17))) ==
+              tracked_quantities(simulate(model, Xoshiro(17)))
+        b = 1e14 .+ [0.0, 0.015625, 0.03125]
+        shifted = grid(b[h], g, h)
+        params = VarNamedTuple(a=zeros(2), b=b, σ=0.01)
+        @test loglikelihood(optimize_model(shifted), params) ≈
+              loglikelihood(shifted, params)
+        # Matching marginal counts alone does not guarantee a balanced grid.
+        unbalanced = grid(y[1:6], g, [1, 2, 1, 3, 2, 3])
+        @test optimize_model(unbalanced) === unbalanced
+
+        @wren function invalid_gather(x, g)
+            z ~ Normal()
+            a = exp(z)
+            @track pred = a[g]
+            @batch for i in eachindex(x)
+                @observe x[i] ~ Normal(pred[i])
+            end
+        end
+        invalid = invalid_gather(ones(4), ones(Int, 4))
+        @test optimize_model(invalid) === invalid
+    end
+
+    @testset "Known observation scales" begin
+        @wren function scaled(y, σ)
+            @iid θ ~ Normal() size=length(y)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(θ[i], σ[i])
+            end
+        end
+        check_model(scaled([1, 3, 6], [1.0, 3.0, 2.0]))
+        invalid = scaled([1, 2], [0.0, 1.0])
+        @test optimize_model(invalid) === invalid
+    end
+
+    @testset "Binary regression" begin
+        @wren function logistic_model(y, X)
+            a ~ Normal()
+            @iid β ~ Normal() size=size(X, 2)
+            η = X * β .+ a
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BernoulliLogit(η[i])
+            end
+        end
+        X = [0.2 0.1; -0.5 0.4; 1.0 0.0]
+        check_model(logistic_model([0, 1, 0], X))
+        invalid = logistic_model([0, 2, 1], X)
+        @test optimize_model(invalid) === invalid
+
+        @wren function live(y, X)
+            @iid β ~ Normal() size=size(X, 2)
+            η = X * β
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BernoulliLogit(η[i])
+            end
+            return η
+        end
+        model = live([0, 1, 0], X)
+        @test optimize_model(model) === model
+
+        @wren function before_sample(X, β, y)
+            η = X * β
+            for i in eachindex(y)
+                @observe y[i] ~ BernoulliLogit(η[i])
+            end
+            @iid β ~ Normal() size=1
+        end
+        shadowed = before_sample(ones(2, 1), zeros(1, 2), [0, 1])
+        @test optimize_model(shadowed) === shadowed
+    end
+
+    @testset "Gaussian regression" begin
+        @wren function regression(y, X)
+            @iid β ~ Normal() size=size(X, 2)
+            a ~ Normal()
+            σ ~ Exponential()
+            μ = a .+ X * β
+            @batch for i in eachindex(y)
+                @observe y[i] ~ WrenDists.Normal(μ[i], σ)
+            end
+        end
+        x = collect(range(-2.0, 2.0; length=30))
+        check_model(regression(sin.(x), hcat(x, 2x)))
+
+        @wren function line(x, y)
+            a ~ Normal()
+            b ~ Normal()
+            σ ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(x[i] * b + a, σ)
+            end
+        end
+        check_model(line(x, sin.(x)))
+
+        # A large offset should not dominate the residual of an exact fit.
+        @wren function exact_line(x, y, a, b)
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(a + x[i] * b, 0.001)
+            end
+        end
+        shifted_x = 1.0e12 .+ collect(1:12) ./ 4
+        exact = exact_line(shifted_x, 2 .* shifted_x .- 1.0e12, -1.0e12, 2.0)
+        fast = optimize_model(exact)
+        @test fast !== exact
+        @test loglikelihood(fast, Xoshiro(1)) ≈ loglikelihood(exact, Xoshiro(1))
+
+        @wren function broadcast_line(x, y)
+            a ~ Normal()
+            b ~ Normal()
+            μ = a .+ x .* b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(broadcast_line(collect(1:30), sin.(x)))
+        # Rounding the QR factor can create a nonzero residual at an exact fit.
+        single = line(fill(1.0f6, 12), fill(3.0f6, 12))
+        @test optimize_model(single) === single
+    end
+
+    @testset "Absolute and scaled residuals" begin
+        @wren function deviations(y)
+            m ~ Normal()
+            s ~ Exponential()
+            @observe @iid y ~ Laplace(m, s)
+            @addloglikelihood Base.:(-)(sum(abs, (y .- m) ./ s)) - sum(abs.(y .- m))
+            @addloglikelihood -sum(abs2, (m .- y) ./ s)
+        end
+        y = [3.0, 0.0, -2.0, 0.0, 3.0]
+        model = deviations(y)
+        fast = check_model(model)
+        for m in (-8.0, -2.0, 0.0, 3.0, 4.0)
+            values = VarNamedTuple(; m, s=0.3)
+            @test loglikelihood(fast, values) ≈ loglikelihood(model, values)
+        end
+        # Compare each backend to its own convention for the derivative at zero.
+        for ad in (DEFAULT_AD, AutoForwardDiff())
+            a, b = VecModel(model, ad), VecModel(fast, ad)
+            @test last(lp_and_grad(a, zeros(2))) ≈ last(lp_and_grad(b, zeros(2)))
+        end
+    end
+
+    @testset "Squared residuals" begin
+        @wren function penalty(y)
+            μ ~ Normal()
+            @addloglikelihood name=:penalty -sum(abs2, y .- μ) / 2
+        end
+        check_model(penalty([0.3 1.2; 1.7 2.5]))
+
+        @wren function least_squares(y, X)
+            @iid β ~ Normal() size=2
+            a ~ Normal()
+            @addloglikelihood -sum(abs2, y .- (a .+ X * β)) / 2
+        end
+        x = collect(1.0:12)
+        check_model(least_squares(sin.(x), hcat(x, 2x)))
+
+        @wren function scaled(y, μ, s)
+            @addloglikelihood -sum(abs2, (y .- μ) ./ s)
+        end
+        for m in (scaled([1.0, 3.0], 2.0, 0.0), scaled(fill(1.0f8, 2), 100000001, 2.0))
+            @test loglikelihood(optimize_model(m), Xoshiro(1)) ==
+                  loglikelihood(m, Xoshiro(1))
+        end
+
+        @wren function squares(y, μ)
+            @addloglikelihood -(sum((μ .- y) .^ 2) + sum(abs2.(y .- μ)))
+        end
+        data = Float32[1, 4, 8]
+        model = squares(data, 3.0f0)
+        fast = optimize_model(model)
+        @test fast !== model
+        @test loglikelihood(fast, Xoshiro(1)) ≈ -60
+        for μ in (reverse(data), fill(3.0f0))
+            vector = squares(data, μ)
+            @test optimize_model(vector) === vector
+        end
+
+        @wren function bounds(y)
+            s = sum(abs2, y .- 0.0)
+            @addloglikelihood -Int(sum(abs2, y .- 0.0))
+            @observe s ~ Uniform(0, 2)
+        end
+        model = bounds([-1.0, 1.0])
+        @test loglikelihood(optimize_model(model), Xoshiro(1)) == -2 - log(2)
+    end
+
+    @testset "Transforms of repeated inputs" begin
+        @wren function kernel(distances)
+            s ~ Exponential()
+            K = exp.(-0.5 .* distances ./ s^2)
+            @addloglikelihood -sum(K) - sum(tanh.(distances .+ s))
+            return K
+        end
+        x = 1:8
+        model = kernel((x .- x') .^ 2)
+        fast = check_model(model)
+        values = VarNamedTuple(s=1.5)
+        @test return_value(simulate(fast, values)) == return_value(simulate(model, values))
+
+        @wren function mixed_inputs(x, y)
+            s ~ Normal()
+            @addloglikelihood -sum(exp.(x .+ y .+ s))
+        end
+        mixed = mixed_inputs(zeros(4), collect(1:4))
+        @test optimize_model(mixed) === mixed
+
+        @wren function implicit(x)
+            m ~ Normal()
+            exp.(x .+ m)
+        end
+        model = implicit([0.0, 1.0, 1.0, 0.0])
+        @test simulate(optimize_model(model), Xoshiro(3)) == simulate(model, Xoshiro(3))
+
+        @wren function batched(x)
+            @batch for i in eachindex(x)
+                θ ~ Normal()
+            end
+            @addloglikelihood -sum(tanh.(x .+ θ))
+        end
+        model = batched(zeros(4))
+        @test optimize_model(model) === model
+    end
+
+    @testset "Redundant computations" begin
+        @wren function repeated_sum(y)
+            m ~ Normal()
+            a = sum(exp.(y .- m))
+            b = sum(exp.(y .- m))
+            @addloglikelihood -(a + b)
+            @track total = b
+            return a
+        end
+        data = [1.0, 3.0, -2.0]
+        model = repeated_sum(data)
+        fast = check_model(model)
+        @test simulate(fast, Xoshiro(2)) == simulate(model, Xoshiro(2))
+
+        @wren function ignored(y)
+            _ = sum(exp.(y))
+            s = sum(exp.(y))
+            @addloglikelihood -s
+        end
+        @test loglikelihood(optimize_model(ignored(data)), Xoshiro(1)) == -sum(exp.(data))
+
+        @wren function unused(y)
+            a = exp.(y)
+            b = abs2.(a)
+            x = exp.(y)
+            z = exp.(y)
+            @track saved = x
+            @addloglikelihood -sum(z)
+            result = (x, z)
+        end
+        model = unused(data)
+        fast = optimize_model(model)
+        @test fast !== model
+        result = simulate(fast, Xoshiro(1))
+        @test result == simulate(model, Xoshiro(1))
+        x, z = return_value(result)
+        @test x !== z
+
+        @wren function changed(y)
+            v = y
+            a = sum(exp.(v))
+            v = -y
+            b = sum(exp.(v))
+            @addloglikelihood -(a + b)
+        end
+        model = changed(data)
+        @test optimize_model(model) === model
+
+        @wren function discarded(X, β)
+            μ = X * β
+            ss = sum(abs2, μ)
+            @addloglikelihood -sum(β)
+        end
+        model = discarded(ones(4, 3), data)
+        @test optimize_model(model) !== model
+        @test loglikelihood(optimize_model(model), Xoshiro(1)) == -sum(data)
+        bad = discarded(ones(3, 4), data)
+        @test_throws DimensionMismatch simulate(optimize_model(bad), Xoshiro(1))
+
+        @wren function guarded(y)
+            a = log.(y)
+            b = exp.(y)
+            result = abs2.(y)
+        end
+        @test_throws DomainError simulate(optimize_model(guarded(data)), Xoshiro(1))
+        @test return_value(simulate(optimize_model(guarded(abs.(data))), Xoshiro(1))) ==
+              abs2.(data)
+    end
+
+    @testset "Site names, types and scalar precision" begin
+        @wren function named(y)
+            for i in 1:length(y)
+                @observe y[i] ~ Normal(0.5f0, 0.75f0) name=:measurement
+            end
+        end
+        model = named(Float32[0.3, 0.7, 0.5])
+        fast = optimize_model(model)
+        @test fast !== model
+        function recorded(m, observers...)
+            accs = AccumulatorTuple(LogLikelihoodAccumulator{Float32}(), observers...)
+            return last(
+                evaluate(m, FromPrior(), OriginalSpace(), accs, EvalContext{false}()),
+            )
+        end
+        @test loglikelihood(recorded(fast)) isa Float32
+        @test loglikelihood(recorded(fast)) ≈ loglikelihood(recorded(model))
+        before = recorded(model, Sites(Any[]))[:Sites].entries
+        after = recorded(fast, Sites(Any[]))[:Sites].entries
+        @test length(before) == 3
+        @test before == after
+
+        @wren function mixed_scales(y, μ, σ)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ[i])
+            end
+        end
+        scales = mixed_scales(Float32[1, 2], zeros(Float32, 2), [1, 2])
+        result = loglikelihood(recorded(optimize_model(scales)))
+        @test result isa typeof(loglikelihood(recorded(scales)))
+        @test result ≈ loglikelihood(recorded(scales))
+
+        # A Float64 response does not widen a Float32 predictor until after
+        # the small increments have rounded away.
+        @wren function small_steps(a, b, x, y)
+            μ = a .+ b .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], 0.01f0)
+            end
+        end
+        @wren function grouped_steps(a, b, x, y, g, σ)
+            μ = a[g] .+ b .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+        end
+        for m in (
+            small_steps(1.0f6, 0.01f0, repeat([1, 2], 4), fill(1e6, 8)),
+            grouped_steps(Float32[1e6], 0.01f0, [1, 2], fill(1e6, 2), [1, 1], 0.01f0),
+            grouped_steps(Float32[0], 1.0f0, [1, 2], [1, 2], [1, 1], 2),
+        )
+            @test loglikelihood(recorded(optimize_model(m))) === loglikelihood(recorded(m))
+        end
+    end
+
+    @testset "Unsupported expressions retain their semantics" begin
+        @wren function mutable_input(y)
+            y[1] = 3.0
+            @observe @iid y ~ Normal()
+        end
+        @wren function mismatched(y)
+            @observe y ~ iid(Normal(), 3)
+        end
+        @wren function unsupported(y)
+            @observe @iid y ~ LogNormal()
+        end
+        @wren function partial(y)
+            for i in 2:length(y)
+                @observe y[i] ~ Normal()
+            end
+        end
+        @wren function dependent(y)
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(y[max(i - 1, 1)])
+            end
+        end
+        @wren function shadowed(y, Normal)
+            @observe @iid y ~ Normal()
+        end
+        for model in (
+            mutable_input(ones(2)),
+            unsupported([-1.0, 1.0]),
+            partial(ones(3)),
+            dependent(ones(3)),
+            shadowed(ones(3), WrenDists.LogNormal),
+        )
+            @test optimize_model(model) === model
+        end
+        @test_throws DimensionMismatch loglikelihood(
+            optimize_model(mismatched(ones(2))),
+            Xoshiro(1),
+        )
+    end
+end
+
+end # module WrenOptTests
