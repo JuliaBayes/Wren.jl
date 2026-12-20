@@ -238,16 +238,19 @@ The [tracer](src/trace.jl) separates those three costs. The native evaluator
 can accumulate the terms directly and skip allocating a vector of scores.
 
 At setup WrenOpt reads Julia's lowered code for a single method. It follows
-field reads, arithmetic and a short list of functions through one broadcast
-and a final sum. It never runs the model to guess which branch it will take.
-A branch, an unknown call or ambiguous dispatch keeps the original method.
+field reads, arithmetic and a short list of functions through a broadcast
+and a final sum. A scalar comparison can choose between two such returns.
+An early `return -Inf` can guard the support. The test stays live at each
+proposal. Unknown calls, ambiguous dispatch and branches that rejoin in
+the middle of a calculation keep the original method.
 
 This rule covers a direct observation or a conditioned array, including a
 conditioned site one `@wren` submodel deep. The actual constructor still runs.
 A submodel uses the prepared code only when its evaluator matches the definition
 WrenOpt inspected. The current rule requires dense `Float64` data and distribution
 fields that are scalars or arrays of the same shape. Reactant uses the original
-density. Changing a method requires a fresh call to `optimize_model`.
+density, so that method must already support device tracing. After editing a
+method, call `optimize_model` on the original model again.
 
 ### How does WrenOpt choose a calculation?
 
@@ -273,6 +276,29 @@ to build a graph of all equivalent expressions.
 A fixed Boolean argument can also guard a regression, as in `if !prior_only`.
 WrenOpt keeps the condition and optimizes the active branch. A skipped branch
 can contain data that would fail a dimension check.
+
+When a proposal decides the branch, WrenOpt can prepare both likelihoods.
+For example, consider observations with a scale that depends on the sign of a latent mean.
+
+```julia
+if μ > 0
+    @observe @iid y ~ Normal(μ, 2.0)
+else
+    @observe @iid y ~ Normal(μ, 0.5)
+end
+return μ
+```
+
+The same count, mean and residual sum of squares work on either side of zero.
+The [branch rule](src/rewrite.jl) can select the scale with `ifelse` and score
+one summary. This also lets Reactant trace the comparison. The rule requires
+two fixed scalar alternatives and a shared likelihood whose return value is unused.
+
+For distinct observation blocks, the native evaluator keeps the `if` and runs
+only the selected block. The two paths can have different normalizing constants.
+Dropping those constants would change the posterior odds across the threshold.
+WrenOpt keeps them even with `aggressive=true`. The branch rule leaves changes
+to the set of latent variables alone.
 
 For small binary regressions, a [fixed-size dot product](src/predictors.jl)
 avoids allocating both the predictor and its reverse-mode derivative.

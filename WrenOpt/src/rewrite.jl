@@ -24,7 +24,7 @@ function rewrite(scope, stmts; threaded=true)
         elseif stmt isa AddLogLikelihood
             fuse_penalty!(scope, output, definitions, stmt, i)
         elseif isexpr(stmt, :if)
-            output[i] = rewrite_branch(scope, stmt)
+            output[i] = rewrite_branch(scope, stmt, i == final)
         end
         previous = i
     end
@@ -59,25 +59,78 @@ function fixed_switch(scope, condition)
     flag = fixed(scope, negated ? last(condition.args) : condition)
     return flag isa Bool ? flag != negated : nothing
 end
-function rewrite_branch(scope, stmt)
-    flag = fixed_switch(scope, first(stmt.args))
-    flag isa Bool || return stmt
-    k = flag ? 2 : 3
-    k <= length(stmt.args) || return stmt
-    body = stmt.args[k]
-    output = Any[body.args...]
-    previous = nothing
-    for (i, s) in pairs(output)
-        s isa LineNumberNode && continue
-        if s isa Batch && !independent_batch(s)
-            output[i] = rewrite_loop(scope, s, output, previous, Dict{Symbol,Int}(), i)
+# If the only difference is one fixed parameter, select it before scoring.
+# This shares a summary and lets an array backend trace the comparison.
+function select_parameter(scope, stmt)
+    condition, left, right = stmt.args
+    a, b = loop_body(left), loop_body(right)
+    length(a) == length(b) == 1 || return nothing
+    x, y = observation(scope, only(a)), observation(scope, only(b))
+    (x === nothing || y === nothing) && return nothing
+    x.D === y.D &&
+    x.D <: WD.UnivariateDist &&
+    parentmodule(x.D) === WD &&
+    x.y === y.y &&
+    x.y isa Vector{Float64} &&
+    length(x.y)>1 &&
+    length(x.args)==length(y.args) || return nothing
+    args = copy(x.args)
+    changed = false
+    for i in eachindex(args)
+        t, f = args[i], y.args[i]
+        t !== x.idx && f !== y.idx || return nothing
+        if t === f
+            (t isa Symbol || t isa DataNumber) && parameter_shape(scope, t)==() ||
+                return nothing
+        else
+            changed && return nothing
+            l, r = fixed(scope, t), fixed(scope, f)
+            l isa Float64 && r isa Float64 || return nothing
+            args[i] = :($ifelse($(syntax(condition)), $t, $f))
+            changed = true
         end
-        previous = i
     end
-    all(i -> output[i] === body.args[i], eachindex(output)) && return stmt
+    changed || return nothing
+    stats = summarize(x.D, x.y)
+    stats === nothing && return nothing
+    value = summary_expr(Expr(:call, x.D, args...), stats)
+    return AddLogLikelihood(x.site.name, value)
+end
+
+function rewrite_branch(scope, stmt, final)
+    flag = fixed_switch(scope, first(stmt.args))
+    if !final && flag === nothing && length(stmt.args)==3
+        selected = select_parameter(scope, stmt)
+        selected === nothing || return selected
+    end
     args = Any[stmt.args...]
-    args[k] = WrenExpr(:block, output)
-    return WrenExpr(:if, args)
+    changed = false
+    for k in 2:length(args)
+        flag isa Bool && k != (flag ? 2 : 3) && continue
+        # The probability of taking a branch can depend on the proposal.
+        # Even a data-only normalizer then changes the posterior. Isolate
+        # read counts so a rewrite cannot prune work on another path.
+        local_scope = Scope(
+            scope.mod,
+            scope.args,
+            scope.conditioned,
+            scope.writes,
+            copy(scope.uses),
+            scope.samples,
+            scope.calls,
+            scope.buffers,
+            scope.observed,
+            flag isa Bool && scope.aggressive,
+            flag isa Bool && scope.drop_constants,
+        )
+        body = args[k].args
+        # A generated block can have a narrow element type, such as IID.
+        output = rewrite(local_scope, Any[body...]; threaded=false)
+        all(i -> output[i] === body[i], eachindex(body)) && continue
+        args[k] = WrenExpr(:block, output)
+        changed = true
+    end
+    return changed ? WrenExpr(:if, args) : stmt
 end
 
 # Independent reductions read fixed data and write one output slot each.

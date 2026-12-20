@@ -25,6 +25,18 @@ end
     return y
 end
 
+struct Threshold{T}
+    mean::T
+end
+function WrenCore.logdensityof(d::Threshold, y)
+    m = d.mean
+    if m > 0
+        return sum(@. -abs2(y - m) - log(y + 1))
+    else
+        return sum(@. -abs2(y + m) - sqrt(y + 1) - 0.3)
+    end
+end
+
 struct BranchedPenalty{T}
     mean::T
 end
@@ -1703,7 +1715,81 @@ end
         alias = residuals(0.7) | (; y, other=y)
         @test optimize_model(alias) === alias
         conditional = branched() | (; y)
-        @test optimize_model(conditional) === conditional
+        guarded = optimize_model(conditional)
+        @test guarded !== conditional
+        for μ in (-0.4, 0.0, 0.8)
+            point = VarNamedTuple(; μ)
+            @test logjoint(guarded, point) ≈ logjoint(conditional, point)
+        end
+    end
+
+    @testset "Proposal-dependent branches" begin
+        @wren function split_law(y)
+            m ~ Normal()
+            @observe y ~ Threshold(m)
+        end
+        @wren function split_batch(y)
+            m ~ Normal()
+            if m > 0
+                @observe @iid y ~ Normal(m, 2.0)
+            else
+                @batch for i in eachindex(y)
+                    @observe y[i] ~ Normal(m, 0.5)
+                end
+            end
+            return m
+        end
+        @wren function split_loop(y)
+            m ~ Normal()
+            if m > 0
+                for i in eachindex(y)
+                    @observe y[i] ~ Normal(m, 2.0)
+                end
+            else
+                @observe @iid y ~ Normal(m, 0.5)
+            end
+            return m
+        end
+        @wren function split_path(y)
+            m ~ Normal()
+            if m > 0
+                @addloglikelihood 2.0
+                @observe @iid y ~ Normal(m, 2.0)
+            end
+            return m
+        end
+        y = collect(range(0.1, 0.7; length=24))
+        for model in (split_loop(y), split_batch(y), split_law(y), split_path(y))
+            ref = VecModel(model, AutoForwardDiff(); latent_source=FromPrior(Xoshiro(2)))
+            native = VecModel(model, DEFAULT_AD; latent_source=FromPrior(Xoshiro(2)))
+            for aggressive in (false, true)
+                fast = optimize_model(model; aggressive)
+                @test fast !== model
+                vm = VecModel(fast, DEFAULT_AD; latent_source=FromPrior(Xoshiro(2)))
+                for m in (-0.8, 0.0, 0.4)
+                    point = VarNamedTuple(; m)
+                    @test logjoint(fast, point) ≈ logjoint(model, point)
+                    @test return_value(simulate(fast, point)) ==
+                          return_value(simulate(model, point))
+                    # At a discontinuity ForwardDiff breaks a tie with the tangent.
+                    # Compare the selected path with the original native evaluator.
+                    expected, gradient = lp_and_grad(iszero(m) ? native : ref, [m])
+                    actual, result = lp_and_grad(vm, [m])
+                    @test actual ≈ expected
+                    @test result ≈ gradient
+                end
+            end
+        end
+        # The two scales select one shared density on the device.
+        raw = split_batch(y)
+        vm = VecModel(optimize_model(raw), REACTANT_AD; latent_source=FromPrior(Xoshiro(2)))
+        ref = VecModel(raw, DEFAULT_AD; latent_source=FromPrior(Xoshiro(2)))
+        for m in (-0.8, 0.0, 0.4)
+            expected, gradient = lp_and_grad(ref, [m])
+            actual, result = lp_and_grad(vm, [m])
+            @test actual ≈ expected
+            @test result ≈ gradient
+        end
     end
 
     @testset "Gaussian regression" begin

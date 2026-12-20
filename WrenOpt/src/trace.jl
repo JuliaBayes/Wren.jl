@@ -160,9 +160,9 @@ function trace_broadcast(op, args)
     return Expr(:call, density_term, op, args...)
 end
 
-# Trace only a sum of one fused broadcast. Follow SSA uses and local
-# field bindings. A jump, an unknown call or a second reduction ends the
-# trace. Never run the model at a guessed point to choose a branch.
+# Follow field bindings and a fused broadcast ending in a sum. A scalar
+# test may select two independent returns. Keep that test in the generated
+# code. Never use a sample point to decide which branch is reachable.
 function density_rows(scope, D, y)
     code = single_body(logdensityof, Tuple{D,typeof(y)})
     code === nothing && return nothing
@@ -171,15 +171,35 @@ function density_rows(scope, D, y)
     length(fields) == 1 && first(fields).module === Base || return nothing
     values =
         Dict{Any,Any}(Core.SlotNumber(2)=>DENSITY_ARG, Core.SlotNumber(3)=>QuoteNode(y))
+    return trace_return(scope, D, code, values, 1, length(code))
+end
+
+function trace_return(scope, D, code, values, lo, hi)
+    lo <= hi || return nothing
+    # Julia can leave an unreachable jump after an early return.
+    code[hi] isa Core.GotoNode && (hi -= 1)
+    lo <= hi && code[hi] isa Core.ReturnNode && isdefined(code[hi], :val) || return nothing
     function resolve(x)
         if x isa GlobalRef
             f = binding(scope, x)
-            return f isa Function ? f : nothing
+            return f isa Function || f === Inf ? f : nothing
         end
         return x isa Union{Int,Float64,QuoteNode} ? x : get(values, x, nothing)
     end
-    for (i, stmt) in pairs(code)
-        stmt isa Core.ReturnNode && return nothing
+    for i in lo:(hi-1)
+        stmt = code[i]
+        if stmt isa Core.GotoIfNot
+            condition = resolve(stmt.cond)
+            isexpr(condition, :call, 3) &&
+            any(op -> first(condition.args) === op, (<, <=, >, >=, ==, !=)) ||
+                return nothing
+            i < stmt.dest <= hi || return nothing
+            yes = trace_return(scope, D, code, copy(values), i+1, stmt.dest-1)
+            yes === nothing && return nothing
+            no = trace_return(scope, D, code, values, stmt.dest, hi)
+            no === nothing && return nothing
+            return Expr(:if, condition, yes, no)
+        end
         assignment = isexpr(stmt, :(=), 2)
         assignment && !(first(stmt.args) isa Core.SlotNumber) && return nothing
         x = assignment ? last(stmt.args) : stmt
@@ -192,16 +212,24 @@ function density_rows(scope, D, y)
                 :($getfield($DENSITY_ARG, $field))
             elseif f === Base.broadcasted && length(args) >= 2
                 trace_broadcast(first(args), args[2:end])
-            elseif f === Base.materialize && length(args) == 1 && i == length(code)-2
+            elseif f === Base.materialize && length(args) == 1 && i == hi-2
                 only(args)
-            elseif f === sum && length(args) == 1 && i == length(code)-1
-                last(code) isa Core.ReturnNode &&
-                isdefined(last(code), :val) &&
-                last(code).val === Core.SSAValue(i) &&
+            elseif f === sum && length(args) == 1 && i == hi-1
                 last(x.args) === Core.SSAValue(i-1) || return nothing
                 rows = only(args)
-                rows isa Expr && first(rows.args) === density_term || return nothing
-                return rows
+                isexpr(rows, :call) && first(rows.args) === density_term ||
+                    return nothing
+                :($density_sum($rows))
+            elseif f === (-) && length(args) == 1 && only(args) === Inf
+                -Inf
+            elseif length(args) == 2 && any(op -> f === op, (<, <=, >, >=, ==, !=))
+                all(
+                    a ->
+                        a isa Union{Int,Float64} ||
+                        (isexpr(a, :call) && first(a.args) === getfield),
+                    args,
+                ) || return nothing
+                Expr(:call, f, args...)
             end
         else
             resolve(x)
@@ -210,16 +238,19 @@ function density_rows(scope, D, y)
         values[Core.SSAValue(i)] = v
         assignment && (values[first(stmt.args)] = v)
     end
-    return nothing
+    value = resolve(code[hi].val)
+    value isa Float64 && return value
+    return isexpr(value, :call) && first(value.args) === density_sum ? value : nothing
 end
 
-# Keep Wren's observe path. Consume each term once without materializing
-# its broadcast. The ordinary distribution still reaches custom accumulators.
-struct DensitySum{T}
-    rows::T
+# Both arms return a score of the same type even when their broadcasts
+# have different shapes. Wren still handles the observed value and site.
+struct DensitySum
+    value::Float64
 end
-function WrenCore.logdensityof(d::DensitySum, y)
-    rows = d.rows
+WrenCore.logdensityof(d::DensitySum, y) = d.value
+
+function density_sum(rows)
     rows isa Number && return sum(rows)
     total = 0.0
     for i in CartesianIndices(axes(rows))
@@ -236,8 +267,8 @@ function trace_density(scope, site, y)
     isstructtype(D) &&
     !known_function(D) &&
     parentmodule(D) === scope.mod || return site
-    rows = density_rows(scope, D, y)
-    rows === nothing && return site
+    value = density_rows(scope, D, y)
+    value isa Expr || return site
     # The wrapper may stand in for the distribution only when Wren uses
     # the standard observation methods. Preserve specialized dispatch.
     types = Tuple{StandardAccumulator,typeof(y),Any,D,typeof(y),Val{site.name}}
@@ -258,7 +289,7 @@ function trace_density(scope, site, y)
     rhs = :(
         let $DENSITY_ARG = $(syntax(site.rhs))
             if $valid
-                $DensitySum($rows)
+                $DensitySum($value)
             else
                 $DENSITY_ARG
             end

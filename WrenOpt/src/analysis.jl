@@ -192,15 +192,18 @@ end
 function scan_statement!(scope, stmt)
     # A nested return needs the control flow check in independent_statements.
     stmt isa ReturnStatement && return scan!(scope, stmt.expr)
-    if isexpr(stmt, :if) && fixed_switch(scope, first(stmt.args)) isa Bool
-        scan!(scope, first(stmt.args)) || return false
+    if isexpr(stmt, :if)
+        simple_argument(first(stmt.args)) && scan!(scope, first(stmt.args)) || return false
         for branch in stmt.args[2:end]
             isexpr(branch, :block) || return false
             for s in branch.args
                 s isa LineNumberNode && continue
-                if s isa Batch
-                    all(x -> x isa Union{Observe,LineNumberNode}, s.body.args) ||
-                        return false
+                if s isa Batch || isexpr(s, :for, 2)
+                    body = s isa Batch ? s.body : last(s.args)
+                    isexpr(body, :block) &&
+                    all(x -> x isa Union{Observe,LineNumberNode}, body.args) || return false
+                elseif s isa IID
+                    s.tilde isa Observe || return false
                 elseif !isexpr(s, :(=), 2) && !(s isa Union{Observe,AddLogLikelihood})
                     return false
                 end
@@ -255,7 +258,7 @@ end
 # Check identity, including for user functions with a custom == method.
 const KNOWN_CALLS = let calls = Base.IdSet{Any}()
     union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess, dot, !))
-    union!(calls, (vcat, transpose, adjoint))
+    union!(calls, (vcat, transpose, adjoint, <, <=, >, >=, ==, !=, iszero, isfinite))
     union!(
         calls,
         (+, -, *, /, ^, (:), eachindex, length, size, axes, firstindex, lastindex),
