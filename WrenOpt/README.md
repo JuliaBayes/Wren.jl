@@ -224,10 +224,24 @@ whole rewrite. Exact inference requires all factors to be accounted for.
 
 ### How does WrenOpt choose a calculation?
 
-WrenOpt revisits a sum when folding a fixed input reveals another rule.
-In `sum(exp.(abs.(log.(x)) .- t))`, folding the logarithms exposes the absolute
-values. Folding those exposes a common shift. Only one exponential remains per proposal.
-Each step removes an operation. Unrelated statements and their summaries need no new pass.
+WrenOpt rewrites a likelihood sum until no local rule applies. For example,
+the following steps all happen during one call to `optimize_model`.
+
+```julia
+sum(abs, abs2.(abs.(y .- μ)))
+sum(abs2, abs.(y .- μ))
+sum(abs2, y .- μ)
+```
+
+A square is nonnegative, and squaring a real difference removes its sign.
+The last line needs only the count, mean and centered sum of squares of `y`.
+Two successive squares would give a fourth power, so that rule stops.
+
+A fixed input can expose another rule too. In `sum(exp.(abs.(log.(x)) .- t))`,
+folding the logarithms exposes the absolute values, then the common shift.
+Only one exponential remains per proposal. Each step removes an operation.
+WrenOpt leaves unrelated statements and their summaries alone. It never needs
+to build a graph of all equivalent expressions.
 
 A fixed Boolean argument can also guard a regression, as in `if !prior_only`.
 WrenOpt keeps the condition and optimizes the active branch. A skipped branch
@@ -569,6 +583,18 @@ For a sum that contributes directly to the likelihood, it can instead weight eac
 Even distinct inputs can share work in `sum(exp.(x .+ a))`. With fixed `x` and scalar `a`,
 WrenOpt stores `m = maximum(x)` and `sum(exp.(x .- m))`. Each evaluation multiplies
 that sum by `exp(m + a)`. Subtracting the maximum keeps the fixed terms bounded by one.
+
+With `aggressive=true`, a chain of scalar shifts can share this calculation.
+For `sum(exp.(a .- (x .+ b)))`, subtracting the array reverses its order.
+WrenOpt starts at the minimum of `x` and computes `sum(exp.(minimum(x) .- x))` once.
+The remaining factor is `exp(a - (minimum(x) + b))`.
+
+A sum or sum of squares can also absorb scalar products and division by a
+fixed nonzero scalar. For example, take `sum(abs2, (y .- μ .- bias) ./ 2.0)`.
+The shifts change the mean. Division halves both the mean and the norm of
+the centered observations. The new sum of squares is the squared norm plus
+the count times the squared mean. A reciprocal such as `a ./ (y .+ b)`
+does not have this property. WrenOpt keeps the original calculation.
 
 For deterministic assignments, WrenOpt checks the input shapes and counts references.
 It removes unused calculations in reverse order and shares repeated scalar expressions.

@@ -151,27 +151,61 @@ function simplify_penalty(scope, x)
     return WrenExpr(:call, args)
 end
 
-# A shared shift factors out of a sum of exponentials. Subtract the largest
-# fixed term first, since exp(x) can overflow even when exp(x + a) is small.
-function shifted_exponentials(scope, expr)
-    unary_broadcast(expr) && binding(scope, first(expr.args)) === exp || return nothing
-    input = only(expr.args[2].args)
+# Follow the array operand of each affine broadcast. A scalar on the left of
+# subtraction reverses the order, so the largest exponent can start at the
+# smallest observation. Only replay the operations on the summary, in order.
+function affine_sum(scope, f, input)
     isexpr(input, :call, 3) || return nothing
-    f, a, b = input.args
-    f in (:.+, :.-) || return nothing
-    left = parameter_shape(scope, a) == ()
-    x, shift = left ? (fixed(scope, b), a) : (fixed(scope, a), b)
-    x isa Array{Float64} && length(x) > 1 && parameter_shape(scope, shift) == () ||
-        return nothing
-    lo, hi = extrema(x)
-    isfinite(lo) && isfinite(hi) || return nothing
-    if left && f === :.-
-        mass = sum(v -> exp(lo - v), x)
-        return :($(*)($mass, $(exp)($(-)($shift, $lo))))
+    steps = Tuple{Symbol,Bool,Any}[]
+    reversed = false
+    while isexpr(input, :call, 3)
+        op, a, b = input.args
+        op in (:.+, :.-) || (f !== exp && op in (:.*, :./)) || return nothing
+        left = parameter_shape(scope, a) == ()
+        input, t = left ? (b, a) : (a, b)
+        left || parameter_shape(scope, t) == () || return nothing
+        value = fixed(scope, t)
+        value isa Real && !isfinite(value) && return nothing
+        if op === :./
+            # A zero divisor can change a mixture of Inf and NaN to Inf.
+            !left && value isa Real && !iszero(value) || return nothing
+        end
+        reversed ⊻= left && op === :.-
+        push!(steps, (op, left, t))
+        scope.aggressive || break
     end
-    mass = sum(v -> exp(v - hi), x)
-    op = f === :.+ ? (+) : (-)
-    return :($(*)($mass, $(exp)($op($hi, $shift))))
+    data = fixed(scope, input)
+    data isa Array{Float64} && length(data) > 1 || return nothing
+    # Pass summaries through the evaluator's data slots. New observations
+    # of the same type can then reuse the compiled scalar expression.
+    if f === exp
+        lo, hi = extrema(data)
+        isfinite(lo) && isfinite(hi) || return nothing
+        center = QuoteNode(reversed ? lo : hi)
+        mass = reversed ? sum(v -> exp(lo - v), data) : sum(v -> exp(v - hi), data)
+    else
+        s = centered_moments(data; mean_only=f === identity)
+        s === nothing && return nothing
+        center = QuoteNode(s.origin)
+        offset = QuoteNode(reversed ? -s.offset : s.offset)
+        f === abs2 && (spread = QuoteNode(sqrt(s.ss)))
+    end
+    for (op, left, t) in Iterators.reverse(steps)
+        if op in (:.+, :.-)
+            shift = op === :.+ ? (+) : (-)
+            center = left ? :($shift($t, $center)) : :($shift($center, $t))
+        else
+            scale = op === :.* ? (*) : (/)
+            center = :($scale($center, $t))
+            offset = :($scale($offset, $t))
+            f === abs2 && (spread = :($scale($spread, $t)))
+        end
+    end
+    f === exp && return :($(*)($(QuoteNode(mass)), $(exp)($center)))
+    n = QuoteNode(s.n)
+    μ = :($(+)($center, $offset))
+    f === identity && return :($(*)($n, $μ))
+    return :($(+)($(*)($n, $(abs2)($μ)), $(abs2)($spread)))
 end
 
 # Factor a scalar out of a whole reduction. The result can feed a product
@@ -179,22 +213,11 @@ end
 function factored_sum(scope, f, input)
     isexpr(input, :call, 3) || return nothing
     op, a, b = input.args
-    op in (:.+, :.-, :.*, :./) || return nothing
+    op in (:.*, :./) || return nothing
     left = parameter_shape(scope, a) == ()
     data, t = left ? (fixed(scope, b), a) : (fixed(scope, a), b)
     data isa Array{Float64} && length(data) > 1 && parameter_shape(scope, t) == () ||
         return nothing
-    if op in (:.+, :.-)
-        f === identity || return nothing
-        s = centered_moments(data; mean_only=true)
-        s === nothing && return nothing
-        if op === :.+
-            return :($(*)($(s.n), $(+)($(+)($(s.origin), $t), $(s.offset))))
-        elseif left
-            return :($(*)($(s.n), $(-)($(-)($t, $(s.origin)), $(s.offset))))
-        end
-        return :($(*)($(s.n), $(+)($(-)($(s.origin), $t), $(s.offset))))
-    end
     if f === log
         all(positive_scale, data) || return nothing
         base = sum(log, data)
@@ -212,35 +235,45 @@ function factored_sum(scope, f, input)
     return :($f($scale($total, $t)))
 end
 
+# Both spellings occur under a reduction, including square powers.
+function magnitude(scope, x)
+    if unary_broadcast(x)
+        f = binding(scope, first(x.args))
+        (f === abs || f === abs2) && return (f, only(x.args[2].args))
+    elseif isexpr(x, :call, 3) && first(x.args) === :.^ && last(x.args) === 2
+        return (abs2, x.args[2])
+    end
+    return nothing
+end
+
 function reduce_residuals(scope, expr)
     if length(expr.args) == 3 && binding(scope, expr.args[2]) in (abs, abs2)
         f = binding(scope, expr.args[2])
         residual = last(expr.args)
     elseif length(expr.args) == 2
         square = last(expr.args)
-        if isexpr(square, :call, 3) && first(square.args) === :.^ && last(square.args) === 2
-            f = abs2
-            residual = square.args[2]
-        elseif isexpr(square, :., 2) &&
-               isexpr(square.args[2], :tuple, 1) &&
-               binding(scope, first(square.args)) in (abs, abs2)
-            f = binding(scope, first(square.args))
-            residual = only(square.args[2].args)
-        elseif isexpr(square, :., 2) && isexpr(square.args[2], :tuple, 1)
-            if scope.aggressive && binding(scope, first(square.args)) === log
-                factored = factored_sum(scope, log, only(square.args[2].args))
+        power = magnitude(scope, square)
+        if power !== nothing
+            f, residual = power
+        elseif unary_broadcast(square)
+            op = binding(scope, first(square.args))
+            input = only(square.args[2].args)
+            if scope.aggressive && op === log
+                factored = factored_sum(scope, log, input)
                 factored === nothing || return factored
+            elseif op === exp
+                shifted = affine_sum(scope, exp, input)
+                shifted === nothing || return shifted
             end
-            shifted = shifted_exponentials(scope, square)
-            shifted === nothing || return shifted
             reduced = repeated_map(scope, square; summed=true)
             return reduced === square ? expr : reduced
-        elseif scope.aggressive &&
-               isexpr(square, :call, 3) &&
-               first(square.args) in (:.+, :.-)
-            return something(factored_sum(scope, identity, square), expr)
-        elseif isexpr(square, :call, 3) && first(square.args) in (:./, :.*)
+        elseif isexpr(square, :call, 3)
             op, a, b = square.args
+            if scope.aggressive &&
+               (op in (:.+, :.-) || isexpr(a, :call) || isexpr(b, :call))
+                return something(affine_sum(scope, identity, square), expr)
+            end
+            op in (:./, :.*) || return expr
             data = fixed(scope, a)
             data isa Array{Float64} &&
             length(data) > 1 &&
@@ -256,9 +289,28 @@ function reduce_residuals(scope, expr)
     else
         return expr
     end
-    if scope.aggressive
+    # abs(abs(x)), abs2(abs(x)) and abs(abs2(x)) each remove one map.
+    # Keep both squares in abs2(abs2(x)). Commit only if the resulting
+    # reduction proves that the underlying array is numeric.
+    while true
+        power = magnitude(scope, residual)
+        power === nothing && break
+        g, inner = power
+        f === abs2 && g === abs2 && break
+        f === abs && (f = g)
+        residual = inner
+    end
+    if scope.aggressive && isexpr(residual, :call, 3)
         factored = factored_sum(scope, f, residual)
         factored === nothing || return factored
+        if f === abs2 && (
+            first(residual.args) === :.+ ||
+            isexpr(residual.args[2], :call) ||
+            isexpr(residual.args[3], :call)
+        )
+            summary = affine_sum(scope, f, residual)
+            summary === nothing || return summary
+        end
     end
     scale = 1
     if isexpr(residual, :call, 3) && first(residual.args) === :./

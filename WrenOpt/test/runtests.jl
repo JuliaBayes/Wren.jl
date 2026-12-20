@@ -1607,6 +1607,76 @@ end
         @test optimize_model(model) === model
     end
 
+    @testset "Nested likelihood sums" begin
+        @wren function deviations(y)
+            a ~ Normal()
+            d = abs.(y .- a)
+            @addloglikelihood -sum(abs, abs2.(abs.(d)))
+        end
+        y = [0.0, -0.5, 0.25, 1.0]
+        m = deviations(y)
+        fast = check_model(m)
+        point = VarNamedTuple(a=0.25)
+        @test loglikelihood(fast, point) ≈ -sum(abs2, y .- 0.25)
+
+        @wren function squares(y)
+            a ~ Normal()
+            @addloglikelihood -sum(abs.((y .+ a) .^ 2))
+        end
+        m = squares(y)
+        fast = optimize_model(m; aggressive=true)
+        @test fast !== m
+        @test loglikelihood(fast, point) ≈ -sum(abs2, y .+ 0.25)
+
+        @wren function fourth(y)
+            a ~ Normal()
+            @addloglikelihood -sum(abs2, abs2.(y .- a))
+        end
+        m = fourth(y)
+        @test loglikelihood(optimize_model(m; aggressive=true), point) ≈
+              -sum((y .- 0.25) .^ 4)
+
+        @wren function translated(x)
+            a ~ Normal()
+            b ~ Normal()
+            @addloglikelihood -sum(exp.(a .- (x .+ b))) - sum(exp.(a .- (b .- x)))
+        end
+        m = translated(y)
+        fast = check_model(m; aggressive=true)
+        point = VarNamedTuple(a=0.4, b=-0.3)
+        other = translated([0.3, 1.0, 3.5])
+        @test loglikelihood(optimize_model(other; aggressive=true), point) ≈
+              loglikelihood(other, point)
+        @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+
+        @wren function affine(x)
+            a ~ Normal()
+            b ~ Normal()
+            c ~ Normal()
+            y = a .- (x .* b .+ c)
+            @addloglikelihood -sum(abs2, abs.(y ./ 2.0)) + sum(b .* (a .- (x .+ c)))
+        end
+        m = affine(y)
+        fast = check_model(m; aggressive=true)
+        for b in (-1.5, 0.0, 0.8)
+            point = VarNamedTuple(a=0.25, b=b, c=-0.5)
+            @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+        end
+        @wren function inverse(x)
+            a ~ Normal()
+            @addloglikelihood -sum(abs2, a ./ (x .+ 1.0))
+        end
+        m = inverse(y)
+        @test optimize_model(m; aggressive=true) === m
+        @wren function weights(x, k)
+            a ~ Normal()
+            @addloglikelihood -sum(abs2, (x .- a) .* k)
+        end
+        m = weights([-1.0, 1.0], Inf)
+        @test loglikelihood(optimize_model(m; aggressive=true), VarNamedTuple(a=0.0)) ==
+              -Inf
+    end
+
     @testset "Single-use likelihood calculations" begin
         @wren function nested_maps(x)
             t ~ Normal()
