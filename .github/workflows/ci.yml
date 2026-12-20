@@ -29,12 +29,14 @@ jobs:
   #  - WrenCore is tested only if the PR touches WrenCore or WrenDists (WrenCore's
   #    tests use WrenDists).
   #  - WrenDists is tested only if the PR touches WrenDists.
-  #  - Changes outside the subpackage, docs, and bench folders (e.g. the
+  #  - The gallery is tested only if the PR touches the gallery, WrenCore, or
+  #    WrenDists (the gallery models use both).
+  #  - Changes outside the subpackage, gallery, docs, and bench folders (e.g. the
   #    top-level Manifest.toml, or this file) cause everything to be tested.
   #
   # On top of that, the PR labels 'CI: skip Wren', 'CI: skip WrenCore', 'CI:
   # skip WrenDists' and 'CI: docs only' turn off testing for the given
-  # subpackage(s). Labels are fetched when this job runs (not taken from the
+  # subpackage(s). 'CI: docs only' also turns off the gallery tests. Labels are fetched when this job runs (not taken from the
   # event payload), so after changing a label you can re-run all jobs to pick
   # it up.
   #
@@ -47,6 +49,7 @@ jobs:
       wren: ${{ steps.pick.outputs.wren }}
       core: ${{ steps.pick.outputs.core }}
       dists: ${{ steps.pick.outputs.dists }}
+      gallery: ${{ steps.pick.outputs.gallery }}
     steps:
       - id: pick
         env:
@@ -57,19 +60,22 @@ jobs:
           wren=true
           core=true
           dists=true
+          gallery=true
 
           if [ -n "$PR" ]; then
             if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename'); then
               wren=false
               core=false
               dists=false
+              gallery=false
               while read -r f; do
                 case "$f" in
                   docs/*|bench/*) ;;
                   Wren/*) wren=true ;;
-                  WrenCore/*) wren=true; core=true ;;
+                  WrenCore/*) wren=true; core=true; gallery=true ;;
+                  gallery/*) gallery=true ;;
                   # WrenDists/ itself, or any shared file
-                  *) wren=true; core=true; dists=true ;;
+                  *) wren=true; core=true; dists=true; gallery=true ;;
                 esac
               done <<< "$files"
             else
@@ -86,14 +92,16 @@ jobs:
               wren=false
               core=false
               dists=false
+              gallery=false
             fi
           fi
 
-          echo "Testing: Wren=$wren WrenCore=$core WrenDists=$dists"
+          echo "Testing: Wren=$wren WrenCore=$core WrenDists=$dists gallery=$gallery"
           {
             echo "wren=$wren"
             echo "core=$core"
             echo "dists=$dists"
+            echo "gallery=$gallery"
           } >> "$GITHUB_OUTPUT"
 
   # The three test jobs below are identical apart from their names and
@@ -121,7 +129,8 @@ jobs:
           - version: '1'
             os: macos-latest
     steps: &steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
 
       - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # 3.0.3
         with:
@@ -129,7 +138,8 @@ jobs:
 
       # Make caches reusable across runners with different CPUs. See
       # https://github.com/JuliaBayes/Wren.jl/pull/421
-      - name: Set JULIA_CPU_TARGET
+      - &cpu-target
+        name: Set JULIA_CPU_TARGET
         if: runner.arch == 'X64'
         shell: bash
         run: |
@@ -156,7 +166,8 @@ jobs:
             echo 'JULIA_TEST_MAXRSS_MB=100000' >> "$GITHUB_ENV"
           fi
 
-      - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
+      - &cache
+        uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
         with:
           # Reduce cache size to reduce premature evictions.
           cache-artifacts: false
@@ -184,3 +195,22 @@ jobs:
     runs-on: ${{ matrix.runner.os }}
     strategy: *strategy
     steps: *steps
+
+  # The gallery is not a package, so Pkg.test (and hence julia-runtest) cannot
+  # be used. Instead, the test script is run directly. It runs only on Ubuntu
+  # with the latest Julia, and shares the setup steps above that apply there.
+  gallery:
+    needs: setup
+    if: needs.setup.outputs.gallery == 'true'
+    name: gallery
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # 3.0.3
+        with:
+          version: '1'
+      - *cpu-target
+      - *cache
+      - name: Run gallery tests
+        shell: bash
+        run: julia --color=yes --project=gallery -e 'using Pkg; Pkg.instantiate(); include("gallery/runtests.jl")'

@@ -8,6 +8,7 @@ using Documenter
 using DocumenterCodeBlocks
 using DocumenterInterLinks
 using DocumenterMermaid
+using DocumenterSnippets
 
 # To get docstrings from extensions, we need to load their triggers.
 import Pathfinder
@@ -20,6 +21,7 @@ links = InterLinks(
     "Plaice" => "https://juliabayes.org/Plaice.jl/stable/",
     "VarNames" => "https://juliabayes.org/VarNames.jl/stable/",
 )
+snippets = Snippets(; gallery="../gallery")
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
 
@@ -73,11 +75,12 @@ makedocs(;
         ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
+        "Gallery" => ["gallery/stochastic_volatility.md"],
     ],
     checkdocs=:exports,
     warnonly=false,
     doctest=false,
-    plugins=[CodeBlocks(), links],
+    plugins=[CodeBlocks(), links, snippets],
 )
 
 Documenter.deploydocs(;

@@ -4,6 +4,7 @@
 # volatility written as the cumulative sum of iid steps.
 module StochasticVolatility
 
+# snippet: begin contents
 using WrenCore, WrenDists
 
 # Daily S&P 500 returns in percent, from https://github.com/pyro-ppl/datasets
@@ -40,5 +41,9 @@ end
 
 const centered = stochastic_volatility_centered(data["returns"])
 const noncentered = stochastic_volatility_noncentered(data["returns"])
+# snippet: end contents
+
+# Models tested by `gallery/runtests.jl`.
+const MODELS = (; centered, noncentered)
 
 end
