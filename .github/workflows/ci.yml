@@ -65,7 +65,8 @@ jobs:
               dists=false
               while read -r f; do
                 case "$f" in
-                  docs/*|bench/*) ;;
+                  # WrenOpt runs in its own workflow.
+                  docs/*|bench/*|WrenOpt/*|.github/workflows/wrenopt.yml) ;;
                   Wren/*) wren=true ;;
                   WrenCore/*) wren=true; core=true ;;
                   # WrenDists/ itself, or any shared file
