@@ -24,7 +24,7 @@ This backend is more widely tested and robust than `TermBackend`, but slightly l
 <script src="https://asciinema.org/a/fNKy0Ph9sTc7Y2bg.js" id="asciicast-fNKy0Ph9sTc7Y2bg" async="true"></script>
 ```
 
-Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI).
+Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI, or if stdout has been redirected to a file, as would be the case on a HPC cluster with a job scheduler).
 Like the name suggests, it simply prints text updates:
 
 ```@raw html
@@ -43,4 +43,4 @@ Should you want to disable progress for the current session, there is `disable_p
 ## Multiple progress backends
 
 It's possible to pass multiple backends in a tuple `(TermBackend(), PlainTextBackend())` to sample with multiple progress displays.
-This works for both the `progress` keyword argument in `nuts` and `prior` and `set_progress_backend!`.
+This works for both the `progress` keyword argument in `nuts` and `prior`, as well as `set_progress_backend!`.
