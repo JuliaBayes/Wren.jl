@@ -4,7 +4,7 @@ module GLMBinomial
 using LogExpFunctions: logistic
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -16,12 +16,12 @@ const data = let
 end
 
 @wren function glm_binomial_model(counts, trials, year, year_squared)
-    alpha ~ WD.Normal(0.0, 100.0)
-    beta1 ~ WD.Normal(0.0, 100.0)
-    beta2 ~ WD.Normal(0.0, 100.0)
+    alpha ~ Normal(0.0, 100.0)
+    beta1 ~ Normal(0.0, 100.0)
+    beta2 ~ Normal(0.0, 100.0)
     @track logit_p = alpha .+ beta1 .* year .+ beta2 .* year_squared
     @batch for i in eachindex(counts)
-        @observe counts[i] ~ WD.BinomialLogit(trials[i], logit_p[i])
+        @observe counts[i] ~ BinomialLogit(trials[i], logit_p[i])
     end
     @track p = logistic.(logit_p)
     return nothing

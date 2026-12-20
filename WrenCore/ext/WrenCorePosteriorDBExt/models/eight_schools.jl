@@ -4,7 +4,7 @@ module EightSchools
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -16,22 +16,22 @@ const data = let
 end
 
 @wren function eight_schools_centered(y, sigma, J)
-    mu ~ WD.Normal(0.0, 5.0)
-    tau ~ WD.HalfCauchy(0.0, 5.0)
-    @iid theta ~ WD.Normal(mu, tau) size=J
+    mu ~ Normal(0.0, 5.0)
+    tau ~ HalfCauchy(0.0, 5.0)
+    @iid theta ~ Normal(mu, tau) size=J
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(theta[i], sigma[i])
+        @observe y[i] ~ Normal(theta[i], sigma[i])
     end
     return nothing
 end
 
 @wren function eight_schools_noncentered(y, sigma, J)
-    mu ~ WD.Normal(0.0, 5.0)
-    tau ~ WD.HalfCauchy(0.0, 5.0)
-    @iid theta_trans ~ WD.Normal(0.0, 1.0) size=J
+    mu ~ Normal(0.0, 5.0)
+    tau ~ HalfCauchy(0.0, 5.0)
+    @iid theta_trans ~ Normal(0.0, 1.0) size=J
     @track theta = theta_trans .* tau .+ mu
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(theta[i], sigma[i])
+        @observe y[i] ~ Normal(theta[i], sigma[i])
     end
     return nothing
 end
