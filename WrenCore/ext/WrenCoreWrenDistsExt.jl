@@ -9,6 +9,7 @@ using WrenDists:
     BatchedBinomial,
     BatchedBinomialLogit,
     BatchedCategorical,
+    BatchedCategoricalLogit,
     BatchedExponential,
     BatchedGamma,
     BatchedInverseGamma,
@@ -25,6 +26,7 @@ using WrenDists:
     Binomial,
     BinomialLogit,
     Categorical,
+    CategoricalLogit,
     Exponential,
     Gamma,
     IIDTDist,
@@ -236,6 +238,32 @@ function WrenCore.batched(
 )
     # indexed.data has dimensions (categories, batch_size), so we are good
     return BatchedCategorical(indexed.data)
+end
+
+# CategoricalLogit: same layouts as Categorical, but each column holds logits.
+function WrenCore.batched(
+    iters,
+    ::Val{CategoricalLogit},
+    indexed::WrenCore.Indexed{1,1,<:AbstractVector{<:AbstractVector}};
+    _kwargs...,
+)
+    return BatchedCategoricalLogit(stack(indexed.data))
+end
+function WrenCore.batched(
+    iters,
+    ::Val{CategoricalLogit},
+    indexed::WrenCore.Indexed{1,2,<:AbstractMatrix};
+    _kwargs...,
+)
+    return BatchedCategoricalLogit(permutedims(indexed.data))
+end
+function WrenCore.batched(
+    iters,
+    ::Val{CategoricalLogit},
+    indexed::WrenCore.Indexed{2,2,<:AbstractMatrix};
+    _kwargs...,
+)
+    return BatchedCategoricalLogit(indexed.data)
 end
 
 end # module WrenCoreWrenDistsExt
