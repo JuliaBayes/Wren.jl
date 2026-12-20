@@ -1,9 +1,5 @@
 # Testing
 
-```@meta
-Draft = false
-```
-
 As part of writing good code, you should (in general) ensure that your changes are covered by tests.
 However, there are many ways to approach this, some of which are more appropriate than others!
 
