@@ -3,8 +3,7 @@
 
 Dirichlet distribution with concentration parameter vector `α`.
 
-**Customised batched implementations**: Not yet (will fall back to a product of scalar
-distributions)
+Independent draws with the same concentration vector share one normalizing constant.
 """
 struct Dirichlet{V<:AbstractVector{<:Number}} <: MultivariateDist
     α::V
@@ -60,6 +59,36 @@ function DensityInterface.logdensityof(d::Dirichlet, x::AbstractVector{<:Number}
     length(x) == length(d.α) || return convert(T, -Inf)
     value = -logmvbeta(d, T) + sum(xlogy.(convert.(T, d.α) .- one(T), convert.(T, x)))
     return select(insupport(d, x) & checkparams(d), () -> value, () -> convert(T, -Inf))
+end
+
+# The normalizer and the parameter checks are shared across simplex draws.
+# Mask each draw separately, since another draw may have infinite density.
+@inline function dirichlet_term(a, x)
+    # Keep the derivative in a at one for every positive x.
+    return (a - one(a)) * log(ifelse(isone(a) & iszero(x), one(x), x))
+end
+
+function _iid_logdensityof(d::Dirichlet, x::AbstractArray{<:Number})
+    n = prod(Base.tail(size(x)))
+    iszero(n) && return _zero_logdensity(d, x)
+    T = float(promote_type(eltype(d.α), eltype(x)))
+    valid = checkparams(d)
+    logb = logmvbeta(d, T)
+    draws = reshape(x, length(d.α), n)
+    if within_compile()
+        tol = sqrt(eps(basefloat(float(eltype(x)))))
+        ok =
+            valid .& (minimum(draws; dims=1) .>= 0) .&
+            (abs.(sum(draws; dims=1) .- 1) .<= tol)
+        terms = dirichlet_term.(convert.(T, d.α), convert.(T, draws))
+        return sum(ifelse.(ok, sum(terms; dims=1) .- logb, convert(T, -Inf)))
+    end
+    return sum(eachcol(draws)) do col
+        value = sum(eachindex(d.α, col)) do i
+            dirichlet_term(convert(T, d.α[i]), convert(T, col[i]))
+        end
+        select(valid & insupport(d, col), () -> value - logb, () -> convert(T, -Inf))
+    end
 end
 
 #=
