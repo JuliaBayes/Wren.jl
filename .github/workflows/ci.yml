@@ -196,9 +196,10 @@ jobs:
     strategy: *strategy
     steps: *steps
 
-  # The gallery is not a package, so Pkg.test (and hence julia-runtest) cannot
-  # be used. Instead, the test script is run directly. It runs only on Ubuntu
-  # with the latest Julia, and shares the setup steps above that apply there.
+  # The gallery tests are run through WrenGallery's `@main` entry point
+  # (`julia -m WrenGallery --test`), not Pkg.test, so julia-runtest is not used.
+  # It runs only on Ubuntu with the latest Julia, and shares the setup steps
+  # above that apply there.
   gallery:
     needs: setup
     if: needs.setup.outputs.gallery == 'true'
@@ -213,4 +214,6 @@ jobs:
       - *cache
       - name: Run gallery tests
         shell: bash
-        run: julia --color=yes --project=gallery -e 'using Pkg; Pkg.instantiate(); include("gallery/runtests.jl")'
+        run: |
+          julia --color=yes --project=gallery -e 'using Pkg; Pkg.instantiate()'
+          julia --color=yes --project=gallery -m WrenGallery --test

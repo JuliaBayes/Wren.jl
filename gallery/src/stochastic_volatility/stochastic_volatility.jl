@@ -43,7 +43,4 @@ const centered = stochastic_volatility_centered(data["returns"])
 const noncentered = stochastic_volatility_noncentered(data["returns"])
 # snippet: end contents
 
-# Models tested by `gallery/runtests.jl`.
-const MODELS = (; centered, noncentered)
-
 end

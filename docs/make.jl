@@ -21,7 +21,7 @@ links = InterLinks(
     "Plaice" => "https://juliabayes.org/Plaice.jl/stable/",
     "VarNames" => "https://juliabayes.org/VarNames.jl/stable/",
 )
-snippets = Snippets(; gallery="../gallery")
+snippets = Snippets(; gallery="../gallery/src")
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
 
