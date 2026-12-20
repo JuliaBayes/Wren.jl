@@ -12,7 +12,11 @@ function rewrite(scope, stmts; threaded=true)
             previous = i
             continue
         elseif stmt isa Union{IID,Observe,Sample}
-            output[i] = rewrite_iid(scope, stmt, i == final)
+            reduced = rewrite_iid(scope, stmt, i == final)
+            if reduced === stmt && previous !== nothing && isexpr(output[previous], :(=), 2)
+                reduced = gram_likelihood(scope, stmt, output, previous)
+            end
+            output[i] = reduced
         elseif independent_batch(stmt)
             output[i] = rewrite_batch(scope, stmt, output, definitions, i)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
@@ -34,6 +38,7 @@ function rewrite(scope, stmts; threaded=true)
         end
         if isexpr(output[i], :(=), 2)
             name = first(output[i].args)
+            name isa Symbol || continue
             if scope.uses[name] == 1 && get(scope.observed, name, nothing) !== nothing
                 output[i] = OtherStatement(nothing)
                 continue
@@ -154,6 +159,10 @@ function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
         reduced = hoist_broadcast(scope, x)
         reduced === x || return reduced
         f = binding(scope, first(x.args))
+        if (f === (*) || f === cumsum) && length(x.args) == 3
+            product = fixed_selection(scope, x, f === cumsum)
+            product === nothing || return product
+        end
         if length(x.args) == 2 && f in (sum, mean, prod, minimum, maximum)
             input = last(x.args)
             data = if unary_broadcast(input)
@@ -214,6 +223,14 @@ function rewrite_iid(scope, stmt, final)
     end
     y = observations(scope, site, name)
     y isa DataNumber || (y isa DataArray && length(y) > 1) || return stmt
+    if stmt === site && y isa DataArray
+        plan = independent_counts(scope, site, y)
+        if plan !== nothing
+            result = site isa Sample ? :($name = $(QuoteNode(y))) : name
+            block = WrenExpr(:block, Any[AddLogLikelihood(site.name, plan.value), result])
+            return Rewrite(stmt, block, scope, plan.guard)
+        end
+    end
     info = site_call(scope, stmt)
     info === nothing && return stmt
     (; D, rhs, shape, dims) = info
@@ -340,6 +357,12 @@ end
 function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false)
     loop = observation_loop(scope, stmt)
     if loop === nothing
+        if isexpr(stmt, :for, 2)
+            result = lagged_score(scope, stmt)
+            result === nothing || return result
+            result = lazy_categories(scope, stmt)
+            result === nothing || return result
+        end
         if !(stmt isa Batch) && !isempty(scope.buffers)
             plan = normal_loop(scope, stmt, output, previous)
             plan === nothing || return plan
@@ -350,6 +373,10 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     length(y) > 1 || return stmt
     D = distribution(scope, site.rhs)
     D === nothing && return stmt
+    if !split && !isempty(scope.buffers) && previous !== nothing
+        result = stream_observations(scope, stmt, loop, output, previous)
+        result === nothing || return result
+    end
     rhs = syntax(fold_data(scope, site.rhs))
     if !WrenCore.occurs_in_expr(rhs, idx)
         return shared_loop(scope, stmt, loop, D, rhs, split)
@@ -390,7 +417,7 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
         end
     elseif isexpr(prior, :(=), 2)
         name, expr = prior.args
-        if scope.writes[name] == 1 && scope.uses[name] == 2
+        if name isa Symbol && scope.writes[name] == 1 && scope.uses[name] == 2
             if indexed(parameter, idx) === name
                 assigned = expr
             elseif D === WD.Categorical && length(rhs.args) == 2
@@ -402,7 +429,16 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
             end
         end
     end
-    term = y isa Vector ? fixed_rows(scope, D, rhs, idx, y, assigned) : nothing
+    term = if D === WD.Normal && y isa Matrix{Float64} && assigned !== nothing
+        factor_rows(scope, assigned, rhs, first(site.lhs.args), y)
+    elseif D === WD.NegativeBinomial &&
+           length(rhs.args) == 3 &&
+           fixed(scope, rhs.args[2]) === nothing &&
+           parameter_shape(scope, rhs.args[2]) == ()
+        shared_shape(scope, rhs.args, idx, y, assigned)
+    elseif y isa Vector
+        fixed_rows(scope, D, rhs, idx, y, assigned)
+    end
     if term === nothing && D in (WD.Normal, WD.LogNormal)
         term = regression(scope, D, assigned, rhs, idx, y)
         if term === nothing && producer < i && assigned !== nothing

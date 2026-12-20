@@ -240,6 +240,82 @@ function scaled_rows(scope, D, args, idx, y)
     return (; value, guard=true)
 end
 
+# The shape is shared, but every probability can differ. Keep the
+# probability calculation intact, including its rounding at zero and one.
+function shared_shape(scope, args, idx, y, assigned)
+    _, r, p = args
+    r === idx && return nothing
+    if assigned === nothing
+        x = indexed(p, idx)
+        parameter_shape(scope, x) == size(y) || return nothing
+        probabilities = x
+    else
+        binding(scope, :/) === (/) && binding(scope, :+) === (+) || return nothing
+        isexpr(assigned, :call, 3) &&
+        first(assigned.args) === :./ &&
+        assigned.args[2] === r || return nothing
+        denom = last(assigned.args)
+        isexpr(denom, :call, 3) && first(denom.args) === :.+ && denom.args[2] === r ||
+            return nothing
+        x = last(denom.args)
+        parameter_shape(scope, x) == size(y) || return nothing
+        probabilities = :($(Base.broadcasted)($(/), $r, $(Base.broadcasted)($(+), $r, $x)))
+    end
+    return count_plan(y, r, x, probabilities)
+end
+
+# independent(NegativeBinomial.(r, p)) places the entire array at one
+# site. A vector-valued shape or a broadcasted scalar p needs the original
+# distribution, even when the number of observations happens to agree.
+function independent_counts(scope, site, y)
+    rhs = site.rhs
+    isexpr(rhs, :call, 2) && binding(scope, first(rhs.args)) === WrenCore.independent ||
+        return nothing
+    law = last(rhs.args)
+    isexpr(law, :., 2) &&
+    binding(scope, first(law.args)) === WD.NegativeBinomial &&
+    isexpr(last(law.args), :tuple, 2) || return nothing
+    r, p = last(law.args).args
+    r isa Symbol && p isa Symbol || return nothing
+    return count_plan(y, r, p, p)
+end
+
+function count_plan(y, r, x, probabilities)
+    y isa Array || return nothing
+    all(k -> isinteger(k) && 0 <= k <= 10_000, y) || return nothing
+    stats = (; y, offset=map(k -> WD.loggamma(Float64(k) + 1), y))
+    guard = :($regular_counts($r, $x, $(QuoteNode(size(y)))))
+    value = :($failure_score($r, $probabilities, $(QuoteNode(stats))))
+    return (; value, guard)
+end
+
+# Preserve the log-beta implementation for very large arguments where
+# subtracting log-gamma terms can lose the entire log mass.
+function regular_counts(r, x, dims)
+    return !WD.within_compile() &&
+           r isa Float64 &&
+           x isa Array{Float64} &&
+           size(x) == dims &&
+           0 < r <= 10_000
+end
+
+function failure_score(r, probabilities, stats)
+    (; y, offset) = stats
+    shape = WD.loggamma(r)
+    total = zero(shape)
+    for i in CartesianIndices(y)
+        k = Float64(y[i])
+        p = probabilities[i]
+        term = r * log(p)
+        if !iszero(k)
+            coefficient = WD.loggamma(k + r) - shape - offset[i]
+            term += coefficient + k * log1p(-p)
+        end
+        total += term
+    end
+    return total
+end
+
 function failure_rows(scope, args, idx, y, assigned)
     r = fixed(scope, args[2])
     r isa Real || (r = indexed_vector(scope, args[2], idx, length(y)))

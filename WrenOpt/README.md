@@ -447,6 +447,26 @@ at setup and computes the scale once per evaluation. For simple loops with one o
 and directly indexed vectors, Reactant can broadcast the scalar density across rows.
 This keeps the scalar distribution's rules for numeric types and support.
 
+### Counts with different probabilities
+
+For `NegativeBinomial(r, p[i])`, each row can have its own probability.
+The count `k` contributes the following term when it is positive.
+
+```math
+\log\Gamma(k+r) - \log\Gamma(r) - \log\Gamma(k+1)
++ r \log p_i + k \log(1-p_i).
+```
+
+WrenOpt stores the log factorials and evaluates `loggamma(r)` once per proposal.
+For a zero count only `r * log(p[i])` remains, even if `p[i] == 1`.
+Keeping that cancellation local prevents a long series of zeros from accumulating rounding error.
+
+A loop can read `p` directly or compute it from a mean vector with
+`p = r ./ (r .+ μ)`. A single conditioned `independent(NegativeBinomial.(r, p))`
+can also use the native rule. Large shapes or counts retain WrenDists' log-beta
+calculation. For Reactant use the `@batch` form, which avoids allocating an array
+of distribution objects.
+
 ### Gaussian regression and groups
 
 The regression rule recognizes `Normal(a + b*x[i], σ)` and the corresponding broadcast predictor.
@@ -461,10 +481,27 @@ It preserves the original arithmetic for Float32 slopes.
 With an intercept, WrenOpt centers the design and response before QR and adjusts the
 intercept inside the likelihood. The caller still supplies the original coefficients.
 
-A conditional Gaussian AR(p) model fits this rule. Use the first `p` observations
-as initial values. Build the lag matrix `X = [y[t-k] for t in (p+1):length(y), k in 1:p]`
-once, then regress `y[(p+1):end]` on `X`. An estimated moving-average coefficient
-changes the past innovations at every proposal. Those columns cannot use a fixed QR.
+A conditional Gaussian AR(p) model fits this rule. In the following loop
+the first `p` observations supply the history. Only later rows contribute to the score.
+
+```julia
+for t in (p+1):length(y)
+    μ = a
+    for k in 1:p
+        μ += β[k] * y[t-k]
+    end
+    @observe y[t] ~ Normal(μ, σ)
+end
+```
+
+WrenOpt builds the lag matrix once when there are enough rows to justify QR.
+Differencing a fixed series first gives the same opportunity for the AR part of an ARIMA model.
+
+A fitted moving-average coefficient changes the past innovations at each proposal.
+For recurrences such as `x[t] = a + b * (y[t-1] - x[t-1])`, WrenOpt can instead
+score each row as it computes the new state. This also works for a changing scale, as in GARCH.
+The rule needs a local vector, one initial value, a single previous state and a single observation loop.
+Returning the path or reading a second lag keeps the vector.
 
 Known measurement errors can vary by row. For standard deviations `σ * e[i]`,
 WrenOpt divides each centered design row, intercept column and response by `e[i]`
@@ -547,6 +584,13 @@ entry of `P`. WrenOpt computes one dot product per distinct entry and weights it
 by the number of occurrences. This avoids building the full probability matrix.
 The rule needs known matrix sizes and valid indices.
 
+In a topic model, this groups repeated word and document pairs while the topic
+probabilities remain free to change. A different rule applies to a growing partition.
+For `Categorical(vcat(counts[1:k], α) ./ total)`, WrenOpt can read the chosen
+weight directly from a local count vector. A draw can still visit all the categories.
+The next observation sees the updated counts. No partition survives across evaluations.
+Keep this expression visible in the model for the rule to match.
+
 With a different Poisson log rate `η` for every row, the total count no longer suffices.
 Each observation `k` contributes `k * η - exp(η) - log(k!)`. Only the last term depends
 on the count alone. WrenOpt can compute it once and keep the original predictor for tracking.
@@ -557,6 +601,46 @@ Otherwise it keeps WrenDists' calculation around the mode.
 For `BernoulliLogit`, a zero contributes `-log1pexp(η)` and a one contributes
 `-log1pexp(-η)`. WrenOpt folds these signs into a fixed Float64 design and applies
 the same signs to an optional scalar intercept.
+
+### Small Gaussian factors
+
+Probabilistic PCA often predicts a matrix with `fit = W * Z .+ μ`.
+When only a Normal likelihood reads the prediction, the native score can use each
+entry as soon as it computes it. It reuses one column of `Z` at a time.
+The rule handles one or two factors. Larger products keep matrix multiplication,
+which was faster in the measured reverse pass despite allocating the prediction.
+
+A linear kernel can give a covariance `V = X' * X + d * I`.
+Suppose `X` has `k` rows and `n` columns, with `k` much smaller than `n`.
+When an iid `MvNormalScale` observation alone uses `cholesky(Symmetric(V)).L`,
+WrenOpt can factor a `k × k` matrix. Write the covariance inside `Symmetric` so the product is visible.
+Set `A = X / sqrt(d)` and `R = (Y .- μ) / sqrt(d)`. Then
+
+```math
+F = I + AA^\top, \qquad B = F^{-1}AR, \qquad
+\log|V| = n\log d + \log|F|.
+```
+
+The squared distance is `sum(abs2, R - A' * B) + sum(abs2, B)`.
+Computing the residual directly avoids subtracting two large squared norms.
+The native rule needs a fixed positive shift large enough to resolve in Float64.
+On Reactant, up to eight factors can use the equivalent least squares problem.
+Stack the identity below `A'` and zeros below `R`. Project each column out of
+the remaining columns and responses. The squared column lengths supply the
+determinant factors. This avoids differentiating a Cholesky factorization.
+
+### Fixed selection matrices
+
+Suppose column `j` of `C` has a single one in row `i`. Column `j` of `A * C`
+then copies column `i` of `A`. With a fixed selection matrix, the native
+evaluator can gather columns directly. This also covers a row of normalized
+weights such as `(w ./ sum(w))' * C`. A small dense product can still be faster.
+
+For `cumsum(steps * C; dims=2)`, an empty column means that the level stays
+the same. If each step occurs once in order, WrenOpt computes the cumulative
+levels on the short sequence and indexes them by time. It keeps the initial
+zero and all repeated levels. A weighted event or a different step order
+keeps the original accumulation.
 
 ### Symmetry
 

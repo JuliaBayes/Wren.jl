@@ -5,7 +5,7 @@ using Random: Xoshiro
 using WrenCore
 using WrenDists
 using WrenOpt
-using WrenOpt: mean
+using WrenOpt: mean, cholesky, Symmetric, I
 import Enzyme, ForwardDiff, Reactant
 
 const IntegerPoisson = Poisson{Int}
@@ -1437,6 +1437,209 @@ end
         @test sites(fast) == sites(model)
         bad = calibrated(y, x, zeros(8))
         @test optimize_model(bad) === bad
+    end
+
+    @testset "Lagged observations" begin
+        @wren function lag_rows(y, p)
+            a ~ Normal()
+            @iid β ~ Normal() size=p
+            s ~ Exponential()
+            for t in (p+1):length(y)
+                μ = a
+                for k in 1:p
+                    μ += β[k] * y[t-k]
+                end
+                @observe y[t] ~ Normal(μ, s)
+            end
+            return nothing
+        end
+        y = sin.(1:40)
+        for p in (1, 3)
+            check_model(lag_rows(y, p))
+        end
+        short = lag_rows(y[1:8], 3)
+        @test optimize_model(short) === short
+
+        @wren function innovations(y)
+            a ~ Normal()
+            b ~ Normal()
+            x = zeros(typeof(a), length(y))
+            x[1] = a
+            for i in 2:length(y)
+                x[i] = a + b * (y[i-1] - x[i-1])
+            end
+            @batch for t in eachindex(y)
+                @observe y[t] ~ Normal(x[t], 1.0)
+            end
+            return nothing
+        end
+        check_model(innovations(y[1:10]))
+
+        @wren function returned_path(y)
+            a ~ Normal()
+            x = zeros(typeof(a), length(y))
+            x[1] = a
+            for i in 2:length(y)
+                x[i] = a * x[i-1]
+            end
+            @batch for t in eachindex(y)
+                @observe y[t] ~ Normal(x[t], 1.0)
+            end
+            return x
+        end
+        m = returned_path(y)
+        @test optimize_model(m) === m
+    end
+
+    @testset "Small matrix factors" begin
+        @wren function loadings(y, k)
+            @iid W ~ Normal() size=(size(y, 1), k)
+            @iid Z ~ Normal() size=(k, size(y, 2))
+            @iid μ ~ Normal() size=size(y, 1)
+            s ~ Exponential()
+            fit = W * Z .+ μ
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(fit[i], s)
+            end
+            return y
+        end
+        y = reshape(sin.(1:60), 10, 6)
+        check_model(loadings(y, 2))
+        dense = loadings(y, 4)
+        @test optimize_model(dense) === dense
+
+        @wren function factors(y, k, d)
+            @iid X ~ Normal() size=(k, size(y, 1))
+            @iid μ ~ Normal() size=size(y, 1)
+            L = cholesky(Symmetric(X' * X + d * I)).L
+            @observe y ~ WrenCore.iid(MvNormalScale(μ, L), size(y, 2))
+        end
+        check_model(factors(y, 2, 0.1))
+        @test !WrenOpt.small_gram(ones(2, 10), 10, 1e-14)
+        @test !WrenOpt.small_gram(ones(7, 10), 10, 0.1)
+    end
+
+    @testset "Growing categorical weights" begin
+        @wren function partition(n, α)
+            counts = zeros(Int, n)
+            labels = zeros(Int, n)
+            k = 0
+            for i in 1:n
+                labels[i] ~ Categorical(vcat(counts[1:k], α) ./ (i - 1 + α))
+                j = Int(labels[i])
+                counts[j] += 1
+                k = max(k, j)
+            end
+            return labels
+        end
+        for α in (1, 2.5)
+            model = partition(8, α)
+            fast = optimize_model(model)
+            @test fast !== model
+            for seed in 1:4
+                point = parameters(model, Xoshiro(seed))
+                @test simulate(fast, Xoshiro(seed)) == simulate(model, Xoshiro(seed))
+                @test logjoint(fast, point) == logjoint(model, point)
+            end
+        end
+        counts = [2, 3, 0]
+        @test collect(WrenOpt.prefix_mass(counts, 2, 1, 6)) == [2, 3, 1] ./ 6
+        @test_throws BoundsError WrenOpt.prefix_mass(counts, 4, 1, 6)
+        @wren function self_update()
+            counts = fill(2, 1)
+            for i in 1:1
+                counts[i] ~ Categorical(vcat(counts[1:1], 1) ./ 3)
+            end
+            return counts
+        end
+        m = self_update()
+        @test optimize_model(m) === m
+    end
+
+    @testset "Fixed selection matrices" begin
+        @wren function schedule(y, C)
+            @iid increments ~ Normal() size=(size(y, 1), size(C, 1))
+            path = cumsum(increments * C; dims=2)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(path[i], 1.0)
+            end
+            return path
+        end
+        events = Float64[j == 3i for i in 1:6, j in 1:18]
+        y = reshape(cos.(1:36), 2, :)
+        m = schedule(y, events)
+        fast = check_model(m)
+        point = parameters(m, Xoshiro(42))
+        @test return_value(simulate(m, point)) ≈ return_value(simulate(fast, point))
+        for bad in (reverse(events; dims=2), 0.5 .* events, events .+ events[1:1, :])
+            other = schedule(y, bad)
+            @test optimize_model(other) === other
+        end
+
+        @wren function class_effects(y, C)
+            @iid weights ~ Exponential(1.0) size=size(C, 1)
+            μ = (weights ./ sum(weights))' * C
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], 1.0)
+            end
+            return μ
+        end
+        groups = Float64[i == mod1(j, 20) for i in 1:20, j in 1:60]
+        m = class_effects(ones(1, 60), groups)
+        fast = check_model(m)
+        p = parameters(m, Xoshiro(13))
+        before, after = simulate(m, p), simulate(fast, p)
+        @test typeof(before) === typeof(after)
+        @test return_value(before) ≈ return_value(after)
+        @test WrenOpt.selected_product(I, groups, Int[], false) == groups
+    end
+
+    @testset "Shared negative binomial shape" begin
+        @wren function varying_means(y)
+            r ~ Exponential()
+            @iid μ ~ LogNormal() size=size(y)
+            p = r ./ (r .+ μ)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, p[i])
+            end
+            return nothing
+        end
+        @wren function varying_probability(y)
+            r ~ Exponential()
+            @iid p ~ Beta() size=size(y)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, p[i])
+            end
+            return nothing
+        end
+        @wren function independent_means(expected)
+            dispersion ~ HalfNormal(0.0, 1.0)
+            r = inv(dispersion^2)
+            p = r ./ (r .+ expected)
+            cases ~ WrenCore.independent(NegativeBinomial.(r, p))
+            return cases
+        end
+        cases = Float64[0 1 4; 3 2 0]
+        check_model(varying_means(cases))
+        check_model(varying_probability(vec(cases)))
+        model = independent_means(cases .+ 1) | (; cases)
+        # Reactant cannot materialize an array of distribution objects.
+        # The equivalent @batch form above covers both backends.
+        fast = check_model(model; backends=(DEFAULT_AD,))
+        point = VarNamedTuple(dispersion=0.25)
+        @test return_value(simulate(fast, point)) == cases
+        near_zero = VarNamedTuple(dispersion=1e-6)
+        @test logjoint(fast, near_zero) == logjoint(model, near_zero)
+        other = (; cases=cases .+ 2)
+        @test logjoint(fast | other, point) ≈ logjoint(model | other, point)
+        certain = optimize_model(varying_probability(zeros(Int, 128)))
+        @test iszero(loglikelihood(certain, VarNamedTuple(r=10_000.0, p=ones(128))))
+        invalid = varying_means([0.3, 1.0, 2.0])
+        @test optimize_model(invalid) === invalid
+        @test loglikelihood(
+            optimize_model(varying_probability([0, 2])),
+            VarNamedTuple(r=2.0, p=[1.0, 0.5]),
+        ) ≈ logdensityof(NegativeBinomial(2.0, 0.5), 2)
     end
 
     @testset "Gaussian regression" begin

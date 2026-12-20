@@ -204,7 +204,9 @@ function scan_statement!(scope, stmt)
         end
         return true
     end
-    if isexpr(stmt, :(=), 2) && unary_broadcast(last(stmt.args))
+    if isexpr(stmt, :(=), 2) &&
+       first(stmt.args) isa Symbol &&
+       unary_broadcast(last(stmt.args))
         name, expr = stmt.args
         if !haskey(scope.uses, name)
             push!(scope.calls, stmt)
@@ -218,7 +220,8 @@ function scan_statement!(scope, stmt)
     # observations through an alias. Rebinding the name ends that guarantee.
     if isexpr(stmt, :(=), 2)
         name, rhs = stmt.args
-        if isexpr(rhs, :call) &&
+        if name isa Symbol &&
+           isexpr(rhs, :call) &&
            !haskey(scope.args, name) &&
            !haskey(scope.conditioned, name) &&
            scope.writes[name] == 1
@@ -247,13 +250,14 @@ end
 # Check identity, including for user functions with a custom == method.
 const KNOWN_CALLS = let calls = Base.IdSet{Any}()
     union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess, dot, !))
+    union!(calls, (vcat, transpose, adjoint))
     union!(
         calls,
         (+, -, *, /, ^, (:), eachindex, length, size, axes, firstindex, lastindex),
     )
     union!(calls, (sum, cumsum, mean, prod, minimum, maximum, abs, abs2, sqrt, min, max))
     union!(calls, (exp, expm1, log, log1p, inv, sin, cos, tanh, WD.logistic))
-    union!(calls, (zero, one, ones, zeros, fill, Float32, Float64, Int))
+    union!(calls, (zero, one, ones, zeros, fill, typeof, eltype, Float32, Float64, Int))
 end
 
 function known_function(f)
@@ -321,7 +325,19 @@ end
 scan!(scope, x::TrackedQuantity) = write!(scope, x.name) && scan!(scope, x.expr)
 scan!(scope, x::Union{AddLogLikelihood,OtherStatement}) = scan!(scope, x.expr)
 function scan!(scope, x::Union{Expr,WrenExpr})
-    if x.head === :(=)
+    if x.head in (:(=), :(+=)) && isexpr(first(x.args), :ref, 2)
+        # As for indexed draws, only a fresh local buffer can be written.
+        lhs, rhs = x.args
+        name = first(lhs.args)
+        name in scope.buffers || return false
+        scope.writes[name] += 1
+        x.head === :(+=) && push!(scope.calls, :+)
+        return scan!(scope, lhs) && scan!(scope, rhs)
+    elseif x.head === :(+=)
+        name = first(x.args)
+        haskey(scope.writes, name) && write!(scope, name) || return false
+        push!(scope.calls, :+)
+    elseif x.head === :(=)
         write!(scope, first(x.args)) || return false
     elseif x.head === :call
         f = first(x.args)
@@ -341,7 +357,10 @@ function scan!(scope, x::Union{Expr,WrenExpr})
     elseif x.head === :. && isexpr(last(x.args), :tuple)
         push!(scope.calls, first(x.args))
     elseif x.head === :parameters
-        return all(a -> isexpr(a, :kw, 2) && last(a.args) isa Bool, x.args)
+        return all(x.args) do a
+            isexpr(a, :kw, 2) &&
+                (last(a.args) isa Bool || (first(a.args) === :dims && last(a.args) === 2))
+        end
     elseif x.head === :if
         # Inspect the uses in each branch. Do not infer definitions across a join.
         simple_argument(first(x.args)) || return false
@@ -351,7 +370,7 @@ function scan!(scope, x::Union{Expr,WrenExpr})
                 branch.args,
             ) || return false
         end
-    elseif !(x.head in (:block, :for, :ref, :tuple, :.))
+    elseif !(x.head in (:block, :for, :ref, :tuple, :., Symbol("'")))
         # In particular, never expand user macros again or assume writes through
         # an alias are harmless.
         return false
@@ -436,7 +455,7 @@ end
 function dimensions(scope, x)
     k = fixed(scope, x)
     k isa Integer && return k
-    isexpr(x, :tuple) && return Tuple(fixed(scope, a) for a in x.args)
+    isexpr(x, :tuple) && return Tuple(dimensions(scope, a) for a in x.args)
     isexpr(x, :call) && length(x.args) >= 2 || return nothing
     f = binding(scope, first(x.args))
     data = observation_data(scope, x.args[2])

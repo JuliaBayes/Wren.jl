@@ -38,6 +38,9 @@ function inference_sites(model)
             !any(s -> !(s isa LineNumberNode), stmts[(i+1):end]) ||
                 throw(ArgumentError("expected one final return"))
         elseif stmt isa TrackedQuantity || isexpr(stmt, :(=), 2)
+            stmt isa TrackedQuantity ||
+                first(stmt.args) isa Symbol ||
+                throw(ArgumentError("unsupported assignment"))
             expr = stmt isa TrackedQuantity ? stmt.expr : last(stmt.args)
             simple_argument(expr) || throw(ArgumentError("unsupported assignment"))
         elseif stmt isa AddLogLikelihood && simple_argument(stmt.expr)

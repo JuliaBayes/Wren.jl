@@ -339,6 +339,69 @@ function sum_softplus(step, n, state)
     return total, state
 end
 
+# A growing categorical distribution often appends one weight to a prefix
+# of a count vector. A draw can iterate it and a score reads just one entry.
+struct PrefixMass{T,D} <: AbstractVector{Float64}
+    counts::Vector{Int}
+    n::Int
+    extra::T
+    denominator::D
+end
+Base.size(p::PrefixMass) = (p.n + 1,)
+function Base.getindex(p::PrefixMass, i::Int)
+    checkbounds(p, i)
+    weight = i <= p.n ? p.counts[i] : p.extra
+    return weight / p.denominator
+end
+
+function prefix_mass(counts, n, extra, denominator)
+    if counts isa Vector{Int} &&
+       n isa Int &&
+       0 <= n <= length(counts) &&
+       extra isa Union{Int,Float64} &&
+       denominator isa Union{Int,Float64}
+        return PrefixMass(counts, n, extra, denominator)
+    end
+    return vcat(counts[1:n], extra) ./ denominator
+end
+
+function lazy_categories(scope, stmt)
+    isempty(scope.buffers) && return nothing
+    binding(scope, :/) === (/) || return nothing
+    header, body = stmt.args
+    isexpr(body, :block) || return nothing
+    items = nothing
+    for (i, site) in pairs(body.args)
+        site isa Union{Sample,Observe} || continue
+        distribution(scope, site.rhs) === WD.Categorical && length(site.rhs.args) == 2 ||
+            continue
+        p = last(site.rhs.args)
+        isexpr(p, :call, 3) && first(p.args) === :./ && simple_argument(p) || continue
+        _, numerator, denominator = p.args
+        isexpr(numerator, :call, 3) && binding(scope, first(numerator.args)) === vcat ||
+            continue
+        _, prefix, extra = numerator.args
+        isexpr(prefix, :ref, 2) || continue
+        counts, range = prefix.args
+        counts in scope.buffers &&
+        isexpr(range, :call, 3) &&
+        binding(scope, first(range.args)) === (:) &&
+        range.args[2] === 1 || continue
+        # A draw writes its value before Wren scores it. It must not change
+        # the counts that the lazy distribution still needs to read.
+        simple_argument(site.lhs) || continue
+        site isa Sample && site.lhs_top_level_symbol === counts && continue
+        n = syntax(last(range.args))
+        any(s -> WrenCore.occurs_in_expr(n, s), (:begin, :end)) && continue
+        weights = :($prefix_mass($counts, $n, $(syntax(extra)), $(syntax(denominator))))
+        items === nothing && (items = copy(body.args))
+        items[i] = WrenCore._with_rhs(site, :($(WD.Categorical)($weights)))
+    end
+    items === nothing && return nothing
+    loop = WrenExpr(:for, Any[header, WrenExpr(:block, items)])
+    return Rewrite(stmt, loop, scope, :($(!)($(WD.within_compile)())))
+end
+
 # Independent draws from a Dirichlet form a matrix with one column per draw.
 function matrix_shape(scope, name)
     dims = parameter_shape(scope, name)

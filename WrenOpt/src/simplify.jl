@@ -74,6 +74,74 @@ function map_input!(columns, scope, x)
     return length(columns) == 1
 end
 
+# A column containing one unit selects one column of the left operand.
+# In a cumulative sum, an empty column repeats the preceding level.
+function fixed_selection(scope, expr, cumulative)
+    if cumulative
+        kw = expr.args[2]
+        isexpr(kw, :parameters, 1) &&
+        isexpr(only(kw.args), :kw, 2) &&
+        only(kw.args).args == Any[:dims, 2] || return nothing
+        expr = last(expr.args)
+        isexpr(expr, :call, 3) && binding(scope, first(expr.args)) === (*) || return nothing
+    end
+    _, A, C = expr.args
+    data = fixed(scope, C)
+    # Short, dense products often beat a gather. A scan saves another
+    # full-sized temporary, so it pays at smaller widths.
+    data isa Matrix{Float64} &&
+    size(data, 1) >= (cumulative ? 4 : 16) &&
+    size(data, 2) >= size(data, 1) || return nothing
+    if isexpr(A, Symbol("'"), 1)
+        simple_argument(only(A.args)) || return nothing
+    else
+        simple_argument(A) && parameter_shape(scope, A) != () || return nothing
+    end
+    columns = Vector{Int}(undef, size(data, 2))
+    level = 0
+    for j in axes(data, 2)
+        row = 0
+        for i in axes(data, 1)
+            iszero(data[i, j]) && continue
+            isone(data[i, j]) && iszero(row) || return nothing
+            row = i
+        end
+        if cumulative
+            if !iszero(row)
+                level += 1
+                row == level || return nothing
+            end
+            columns[j] = level
+        else
+            iszero(row) && return nothing
+            columns[j] = row
+        end
+    end
+    cumulative && level != size(data, 1) && return nothing
+    return :($selected_product($(syntax(A)), $C, $(QuoteNode(columns)), $cumulative))
+end
+
+function selected_product(A, C, columns, cumulative)
+    if !WD.within_compile() && A isa AbstractMatrix && size(A, 2) == size(C, 1)
+        if A isa StridedMatrix{Float64} && all(selectable, A)
+            if cumulative
+                levels = cumsum(A; dims=2)
+                return [iszero(j) ? 0.0 : levels[i, j] for i in axes(A, 1), j in columns]
+            end
+            return A[:, columns]
+        elseif !cumulative &&
+               A isa Union{Adjoint{Float64,<:Vector},Transpose{Float64,<:Vector}} &&
+               all(selectable, parent(A))
+            v = parent(A)[columns]
+            return A isa Adjoint ? adjoint(v) : transpose(v)
+        end
+    end
+    product = A * C
+    return cumulative ? cumsum(product; dims=2) : product
+end
+
+selectable(x) = isfinite(x) && x !== -0.0
+
 function distinct_values(data)
     indices = Dict{eltype(data),Int}()
     values = eltype(data)[]
@@ -454,6 +522,7 @@ function prune!(scope, stmts)
         end
         isexpr(stmt, :(=), 2) || continue
         name, rhs = stmt.args
+        name isa Symbol || continue
         scope.writes[name] == 1 && !haskey(scope.args, name) || continue
         dims = numeric_shape(scope, shapes, rhs)
         dims === nothing && continue

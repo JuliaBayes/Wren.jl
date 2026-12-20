@@ -133,6 +133,10 @@ function regression_terms(scope, expr, y, idx, widths=nothing)
         X = reshape(x, :, 1)
         β = Expr(:tuple, slope)
     end
+    return factor_design(X, y, β, intercept, widths, product !== nothing)
+end
+
+function factor_design(X, y, β, intercept, widths=nothing, vector=true)
     n, p = size(X)
     n == length(y) && n > 2 * (p + 2) || return nothing
     all(isfinite, X) && all(isfinite, y) || return nothing
@@ -160,7 +164,7 @@ function regression_terms(scope, expr, y, idx, widths=nothing)
     R = qr!(A).R
     all(isfinite, R) || return nothing
     stats = (; R, n, centers, z=zero(promote_type(eltype(X), eltype(y))))
-    if intercept !== nothing && product !== nothing && 0 < p <= 8
+    if intercept !== nothing && vector && 0 < p <= 8
         stats = (; stats..., width=Val(p))
     end
     return (; args=(QuoteNode(stats), β, intercept), guard=precision_guard(X, β))

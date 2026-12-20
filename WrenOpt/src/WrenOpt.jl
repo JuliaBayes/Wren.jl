@@ -1,7 +1,19 @@
 module WrenOpt
 
 using LinearAlgebra:
-    qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd, norm, dot
+    Adjoint,
+    Transpose,
+    qr!,
+    cholesky,
+    Symmetric,
+    I,
+    issuccess,
+    UpperTriangular,
+    diag,
+    rank,
+    svd,
+    norm,
+    dot
 using WrenCore: WrenCore, Model, logdensityof
 using SparseArrays: SparseMatrixCSC, findnz, sparse
 using StaticArrays: SMatrix, SVector
@@ -28,6 +40,8 @@ include("coordinates.jl")
 include("transitions.jl")
 include("statistics.jl")
 include("regression.jl")
+include("series.jl")
+include("factors.jl")
 include("predictors.jl")
 include("log_scales.jl")
 include("simplify.jl")
@@ -76,7 +90,7 @@ const StandardAccumulator = Union{
     WrenCore.LogLikelihoodAccumulator,
     WrenCore.LogJacobianAccumulator,
     WrenCore.TrackedQuantityAccumulator,
-    WrenCore.VNTAccumulator,
+    WrenCore.VNTAccumulator{:Params,false,WrenCore.GetParams},
 }
 
 @inline function use_reduction(accs)
@@ -105,6 +119,14 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
     elseif r.original isa TrackedQuantity && isexpr(stmt, :(=))
         # A tracked effect can be lazy only while its sole reader scores it.
         active = :($score_only($accs))
+    elseif isexpr(stmt, :for)
+        # A custom source can keep a distribution for later. Give it the
+        # original vector of probabilities instead of a view of live counts.
+        active = :(
+            $active &&
+            $source isa
+            $(Union{WrenCore.FromPrior,WrenCore.FromValues,WrenCore.FromVector})
+        )
     end
     reduced = WrenCore.emit_model_expr(stmt, accs, conditioned, source, space, ctx)
     original = WrenCore.emit_model_expr(r.original, accs, conditioned, source, space, ctx)
