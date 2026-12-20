@@ -2,11 +2,12 @@ function rewrite(scope, stmts)
     output = copy(stmts)
     prune!(scope, output)
     merge_trials!(scope, output)
+    final = findlast(s -> !(s isa LineNumberNode), output)
     previous = nothing
     for (i, stmt) in pairs(output)
         stmt isa LineNumberNode && continue
         if stmt isa Union{IID,Observe,Sample}
-            output[i] = rewrite_iid(scope, stmt)
+            output[i] = rewrite_iid(scope, stmt, i == final)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
             output[i] = rewrite_loop(scope, stmt, output, previous)
         end
@@ -14,6 +15,13 @@ function rewrite(scope, stmts)
     end
     for i in eachindex(output)
         output[i] === stmts[i] || continue
+        if isexpr(output[i], :(=), 2)
+            name = first(output[i].args)
+            if scope.uses[name] == 1 && get(scope.observed, name, nothing) !== nothing
+                output[i] = OtherStatement(nothing)
+                continue
+            end
+        end
         folded = fold_data(scope, output[i])
         output[i] =
             folded isa Union{AbstractWrenExpr,LineNumberNode} ? folded :
@@ -39,7 +47,7 @@ function fold_data(scope, x::Union{Observe,Sample})
     return rhs === x.rhs ? x : WrenCore._with_rhs(x, rhs)
 end
 function fold_data(scope, x::Union{Expr,WrenExpr})
-    if isexpr(x, :., 2) && isexpr(x.args[2], :tuple, 1)
+    if unary_broadcast(x)
         return repeated_map(scope, x)
     elseif isexpr(x, :call)
         f = binding(scope, first(x.args))
@@ -69,7 +77,7 @@ function fixed_parameter(scope, rhs)
     return length(rhs.args) == 1 ? 1 : fixed(scope, rhs.args[2])
 end
 
-function rewrite_iid(scope, stmt)
+function rewrite_iid(scope, stmt, final)
     site = stmt isa IID ? stmt.tilde : stmt
     name = site.lhs
     name isa Symbol || return stmt
@@ -110,9 +118,17 @@ function rewrite_iid(scope, stmt)
     stats = summarize(D, data, fixed_parameter(scope, rhs))
     stats === nothing && return stmt
     value = :($score($(syntax(rhs)), $(QuoteNode(stats))))
+    term = AddLogLikelihood(site.name, value)
+    # A final observation returns the array. Earlier observations only need
+    # the summary, so the conversion can disappear if nothing else reads it.
+    if !final && D !== WD.Multinomial && get(scope.observed, name, nothing) !== nothing
+        drop_reads!(scope, name)
+        drop_reads!(scope, dims)
+        return term
+    end
     # A tilde also binds a conditioned sample and evaluates to its observed value.
     result = site isa Sample ? :($name = $(QuoteNode(y))) : name
-    block = WrenExpr(:block, Any[AddLogLikelihood(site.name, value), result])
+    block = WrenExpr(:block, Any[term, result])
     if D === WD.Multinomial
         # Rounding per-column factorials in Float32 can change the mass substantially.
         p = last(rhs.args)
@@ -149,7 +165,7 @@ function observation_loop(scope, stmt)
     name = first(site.lhs.args)
     y = observations(scope, site, name)
     y isa DataArray && full_range(scope, iters, y) || return nothing
-    return (; site, idx, y)
+    return (; site, idx, iters, y)
 end
 
 function rewrite_loop(scope, stmt, output, previous)
@@ -163,6 +179,10 @@ function rewrite_loop(scope, stmt, output, previous)
     if !WrenCore.occurs_in_expr(rhs, idx)
         stats = summarize(D, y, fixed_parameter(scope, rhs))
         stats === nothing && return stmt
+        if get(scope.observed, first(site.lhs.args), nothing) !== nothing
+            drop_reads!(scope, site.lhs)
+            drop_reads!(scope, loop.iters)
+        end
         return AddLogLikelihood(site.name, :($score($rhs, $(QuoteNode(stats)))))
     end
     stmt isa Batch && stmt.force && return stmt

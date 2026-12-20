@@ -11,16 +11,39 @@ struct Scope
     uses::Dict{Symbol,Int}
     samples::Dict{Symbol,Any}
     calls::Vector{Any}
+    # Only observations can benefit from evaluating a conversion at setup.
+    observed::Dict{Symbol,Union{Nothing,DataArray}}
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
 
 function analyze(mod, args, conditioned, stmts)
     all(plain_data, values(args)) && all(plain_data, values(conditioned)) || return nothing
-    scope = Scope(mod, args, deepcopy(conditioned), Dict(), Dict(), Dict(), Any[])
-    all(stmt -> scan!(scope, stmt), stmts) || return nothing
-    all(f -> known_function(binding(scope, f)), scope.calls) || return nothing
+    scope = Scope(mod, args, deepcopy(conditioned), Dict(), Dict(), Dict(), Any[], Dict())
+    all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
+    for call in scope.calls
+        if isexpr(call, :(=), 2)
+            prepare_observations!(scope, call) && continue
+            call = first(last(call.args).args)
+        end
+        known_function(binding(scope, call)) || return nothing
+    end
     return scope
+end
+
+# Delay checking the callback in y = f.(x) until we know all writes and
+# observations. Only a top-level definition before the first read qualifies.
+function scan_statement!(scope, stmt)
+    if isexpr(stmt, :(=), 2) && unary_broadcast(last(stmt.args))
+        name, expr = stmt.args
+        if !haskey(scope.uses, name)
+            push!(scope.calls, stmt)
+            return write!(scope, name) &&
+                   scan!(scope, name) &&
+                   all(a -> scan!(scope, a), expr.args)
+        end
+    end
+    return scan!(scope, stmt)
 end
 
 function binding(scope, x)
@@ -96,6 +119,7 @@ end
 
 isexpr(x, head) = x isa Union{Expr,WrenExpr} && x.head === head
 isexpr(x, head, n) = isexpr(x, head) && length(x.args) == n
+unary_broadcast(x) = isexpr(x, :., 2) && isexpr(x.args[2], :tuple, 1)
 syntax(x) = WrenCore.Expressions._wren_expr_to_display_expr(x)
 
 function write!(scope, name)
@@ -117,7 +141,11 @@ function scan!(scope, x::Sample)
     scope.samples[name] = x
     return write!(scope, name) && scan!(scope, x.lhs) && scan!(scope, x.rhs)
 end
-scan!(scope, x::Observe) = scan!(scope, x.lhs) && scan!(scope, x.rhs)
+function scan!(scope, x::Observe)
+    name = isexpr(x.lhs, :ref) ? first(x.lhs.args) : x.lhs
+    name isa Symbol && (scope.observed[name] = nothing)
+    return scan!(scope, x.lhs) && scan!(scope, x.rhs)
+end
 function scan!(scope, x::IID)
     scan!(scope, x.tilde) && scan!(scope, x.size) || return false
     if x.tilde isa Sample
@@ -194,13 +222,56 @@ function fixed(scope, name)
     return get(scope.conditioned, name, scope.args[name])
 end
 
+# Only the scalar call on this element type is known to be safe. Other calls
+# to the same function must still pass the ordinary checks.
+function prepare_observations!(scope, stmt)
+    name, expr = stmt.args
+    haskey(scope.observed, name) && !haskey(scope.args, name) && scope.writes[name] == 1 ||
+        return false
+    f = binding(scope, first(expr.args))
+    f isa Function && Base.issingletontype(typeof(f)) || return false
+    x = fixed(scope, only(expr.args[2].args))
+    x isa DataArray && length(x) > 1 || return false
+    Core.Compiler.is_foldable_nothrow(Base.infer_effects(f, (eltype(x),))) || return false
+    T = Base.promote_op(f, eltype(x))
+    isconcretetype(T) && T <: DataNumber && ordinary_broadcast(f, x, T) || return false
+    scope.observed[name] = f.(x)
+    return true
+end
+
+# A custom broadcast can change both the values and the effects of a pure
+# scalar function. Check dispatch without executing the user's array code.
+function ordinary_broadcast(f::F, x::X, ::Type{T}) where {F,X,T}
+    style = Base.BroadcastStyle(X)
+    raw = Base.Broadcast.Broadcasted(style, f, (x,))
+    full = Base.Broadcast.Broadcasted(style, f, (x,), axes(x))
+    plain = Base.Broadcast.Broadcasted(nothing, f, (x,), axes(x))
+    R, B = typeof(raw), typeof(full)
+    dest = T === Bool ? BitArray{ndims(x)} : Array{T,ndims(x)}
+    standard(op, types) = which(op, types).module === Base.Broadcast
+    return standard(Base.broadcasted, (F, X)) &&
+           standard(Base.broadcasted, (typeof(style), F, X)) &&
+           standard(Base.materialize, (R,)) &&
+           standard(Base.Broadcast.instantiate, (R,)) &&
+           standard(copy, (B,)) &&
+           standard(similar, Tuple{B,Type{T}}) &&
+           standard(similar, Tuple{B,Type{T},typeof(axes(x))}) &&
+           standard(copyto!, (dest, B)) &&
+           standard(copyto!, (dest, typeof(plain)))
+end
+
+function observation_data(scope, name)
+    y = get(scope.observed, name, nothing)
+    return y === nothing ? fixed(scope, name) : y
+end
+
 function observations(scope, site, name)
     name isa Symbol || return nothing
     if site isa Sample
         get(scope.writes, name, 0) == 1 || return nothing
         return get(scope.conditioned, name, nothing)
     end
-    return fixed(scope, name)
+    return observation_data(scope, name)
 end
 
 function dimensions(scope, x)
@@ -209,7 +280,7 @@ function dimensions(scope, x)
     isexpr(x, :tuple) && return Tuple(fixed(scope, a) for a in x.args)
     isexpr(x, :call) && length(x.args) >= 2 || return nothing
     f = binding(scope, first(x.args))
-    data = fixed(scope, x.args[2])
+    data = observation_data(scope, x.args[2])
     data isa DataArray || return nothing
     if f === length && length(x.args) == 2
         return length(data)
@@ -225,7 +296,7 @@ function full_range(scope, iters, y)
     isexpr(iters, :call) || return false
     f = binding(scope, first(iters.args))
     if f === eachindex && length(iters.args) == 2
-        data = fixed(scope, iters.args[2])
+        data = observation_data(scope, iters.args[2])
         return data isa DataArray && length(data) == length(y)
     elseif f === (:) && length(iters.args) == 3 && iters.args[2] === 1
         n = dimensions(scope, last(iters.args))

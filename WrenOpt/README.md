@@ -1,14 +1,24 @@
 # WrenOpt
 
-WrenOpt specializes a Wren model for repeated log density and gradient evaluations.
+WrenOpt moves work that depends only on the data out of repeated log density and gradient evaluations.
 
 ```julia
 using WrenOpt
 fast = optimize_model(model)
 ```
 
-Use `fast` anywhere you use a Wren model. Apply conditioning first.
-The optimizer returns the input unchanged when it finds no applicable rule.
+Apply conditioning first. Use `fast` anywhere you use the original model.
+If no rule applies, `optimize_model` returns the input unchanged.
+
+| Goal                                       | Call                                                       | What changes                         |
+|:------------------------------------------ |:---------------------------------------------------------- |:------------------------------------ |
+| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)        | The work per evaluation              |
+| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)      | The distribution of the draws        |
+| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model) | The parameter vector and the density |
+
+Only the last two calls change the inference problem. They require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
+
+## One likelihood, two ways
 
 To try the package from the repository root, activate a temporary environment and develop the local packages.
 
@@ -17,7 +27,7 @@ using Pkg
 Pkg.activate(; temp=true)
 Pkg.develop([Pkg.PackageSpec(path=p) for p in ("WrenCore", "WrenDists", "Wren", "WrenOpt")])
 
-using Wren, Wren.Dists, WrenOpt
+using Random, Wren, Wren.Dists, WrenOpt
 
 @wren function measurements(y)
     μ ~ Normal()
@@ -25,22 +35,89 @@ using Wren, Wren.Dists, WrenOpt
     @observe @iid y ~ Normal(μ, σ)
 end
 
-model = measurements(randn(100_000))
+model = measurements(randn(Xoshiro(42), 100_000))
 fast = optimize_model(model)
+point = VarNamedTuple(μ=0.25, σ=1.5)
+@assert loglikelihood(fast, point) ≈ loglikelihood(model, point)
 @bmodel model
 @bmodel fast
 ```
 
-## What changes
+Suppose the readings are 2, 4 and 6. At each new mean `μ`, a loop computes three squared distances.
+The readings have mean 4 and their squared distances from 4 sum to 8. We can reuse that work.
 
-For the example above, WrenOpt computes the mean and the sum of squared deviations once.
-Each evaluation then uses the identity
+```math
+(2-\mu)^2 + (4-\mu)^2 + (6-\mu)^2 = 8 + 3(4-\mu)^2.
+```
+
+In general, the cross term vanishes because the deviations from the sample mean sum to zero.
+For any number of readings, the count, mean and centered sum of squares suffice.
 
 ```math
 \sum_i (y_i - \mu)^2 = \sum_i (y_i - \bar y)^2 + n(\bar y - \mu)^2.
 ```
 
-The likelihood keeps its normalization. Its evaluation cost no longer grows with the number of measurements.
+WrenOpt computes the quantities on the right that depend only on `y` once.
+It centers the data relative to the first reading to retain small differences between large values.
+The score still includes the full Normal normalization, including `-n * log(σ)`.
+
+Why keep the data-dependent constants too? A likelihood for the sample mean and the sum of squares
+can give the same posterior while assigning a different log density to the summaries.
+Callers of `loglikelihood(fast, point)` expect the density of the original readings.
+
+## Which calculations can disappear?
+
+A model can convert fixed observations before scoring them.
+
+```julia
+to_celsius(x) = (x - 32) * (5 / 9)
+
+@wren function thermometer(f)
+    μ ~ Normal(666.0, 5.0)
+    σ ~ Exponential()
+    y = to_celsius.(f)
+    for i in eachindex(y)
+        @observe y[i] ~ Normal(μ, σ)
+    end
+end
+
+raw = thermometer([1227.2, 1227.2, 1232.6])
+fast = optimize_model(raw)
+point = VarNamedTuple(μ=665.0, σ=1.0)
+@assert loglikelihood(fast, point) ≈ loglikelihood(raw, point)
+```
+
+The loop only needs `y` to score the observations. WrenOpt converts the readings during setup,
+computes the same Normal summary and removes the conversion from repeated scoring.
+This works for ordinary elementwise functions on fixed numeric arrays when Julia can establish
+that the scalar call is deterministic, has no side effects and cannot throw.
+A calibration that depends on a sampled parameter must run at every proposal.
+
+The model's return value matters. Replacing the loop with a final `@observe @iid y ~ Normal(μ, σ)`
+also **returns the converted array**. WrenOpt can summarize the likelihood, but it keeps the
+conversion to produce a fresh array. If the intended result is `nothing`, write `return nothing`
+after the observation. The optimizer can then remove the conversion too.
+
+## How the rewrite works
+
+ 1. [Analysis](src/analysis.jl) records assignments and reads before resolving names. A local variable named `Normal` can hide the distribution constructor.
+ 2. [Matching](src/rewrite.jl) checks that the loop visits every observation and shares one distribution. A loop over a subset needs its own calculation.
+ 3. [Summarization](src/statistics.jl) separates data preparation from the score at a new parameter value. [Pruning](src/simplify.jl) removes work only when its result is unused and its removal is safe.
+ 4. [Evaluation](src/WrenOpt.jl) lets WrenCore generate its usual evaluator. A custom accumulator can request individual observations. The evaluator keeps the original statements for that case and for changes in conditioning.
+
+The optimized model keeps the arguments, parameter coordinates, sites, tracked quantities and return values.
+The private evaluator type can change. Floating-point reductions can differ in their last digits.
+The [model tests](test/runtests.jl) compare values and gradients with the original model at the same parameter vectors.
+
+**Treat input data as read-only.** Rebuild from the original model after changing data, conditioning or a conversion function.
+The optimized model retains its inputs. Setup can allocate temporary arrays and new data can trigger compilation.
+
+Time setup separately from repeated calls. If setup costs 5 ms and each gradient saves 10 µs,
+it takes 500 calls to recover the setup cost. Benchmark the backend and data sizes you use.
+Enzyme and Reactant see the same model rewrite. Device transfers and other parts of the model
+can still dominate the time for a gradient.
+
+## Supported likelihoods
 
 | Fixed observations                                        | Work done once                                               |
 |:--------------------------------------------------------- |:------------------------------------------------------------ |
@@ -69,12 +146,14 @@ The likelihood keeps its normalization. Its evaluation cost no longer grows with
 | Grouped Gaussian lines                                    | Center and project the data within each group                |
 | Balanced crossed Gaussian effects                         | Row and column means and the remaining residual norm         |
 
-## Scope of `optimize_model`
+## Supported model forms
 
 WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
 `@iid`, explicit `iid` calls and single-site loops over all rows, including `@batch`.
 It also precomputes simple reductions such as `maximum(group)` over fixed inputs.
-It leaves unfamiliar calls and possible mutations alone.
+It leaves calls with unknown effects and possible mutations alone.
+
+### Gaussian regression and groups
 
 The regression rule recognizes `Normal(a + b*x[i], σ)` and the corresponding broadcast predictor.
 It also recognizes `μ = X * β` with an optional scalar broadcast intercept.
@@ -97,6 +176,8 @@ If all pairs occur equally often, the centered effects are orthogonal.
 The score then needs one sum over each set of effects and the fixed residual norm.
 The public parameters and their priors stay in the original coordinates.
 
+### Vector observations and repeated predictors
+
 For vector observations, give `@iid` the dimensions of the batch.
 For example, `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)` uses one draw per column.
 WrenOpt checks each column before forming the summaries. It keeps the original
@@ -115,6 +196,8 @@ For `BernoulliLogit`, a zero contributes `-log1pexp(η)` and a one contributes
 `-log1pexp(-η)`. WrenOpt folds these signs into a fixed Float64 design and applies
 the same signs to an optional scalar intercept.
 
+### Explicit likelihood terms and repeated calculations
+
 The same centered identity simplifies `@addloglikelihood -sum(abs2, y .- μ) / 2`.
 An expression such as `sum(abs2, y .- X * β)` can use the same QR factor as a Normal regression.
 For absolute deviations, two binary searches locate the observations below, at and above
@@ -130,18 +213,8 @@ For deterministic assignments, WrenOpt checks the input shapes and counts refere
 It removes unused calculations in reverse order and shares repeated scalar expressions.
 It retains separate arrays, every sampling site and the final implicit return value.
 
-Wren generates its usual evaluators from the rewritten statements.
-The original statements remain available for other conditioning and custom accumulators.
 Copying conditioned arrays, including a device transfer, can also select the original statements.
-Both paths keep the model arguments, latent sites, tracked quantities and return values.
-The private evaluator type can change.
-
-Treat the optimized model's data as read-only. Call `optimize_model` again after changing the conditioning.
-The evaluator embeds the summaries, so a new dataset can trigger compilation.
-Reuse the optimized model across evaluations. Measure setup and evaluation separately, especially for small datasets.
-The same model can use Enzyme or Reactant. Backend limits still apply to the model's
-other operations, including transformations of constrained parameters.
-Floating-point reductions can differ in their last digits.
+Backend limits still apply to other operations, including transformations of constrained parameters.
 
 ## Exact inference
 

@@ -9,6 +9,15 @@ import Enzyme, ForwardDiff, Reactant
 
 const IntegerPoisson = Poisson{Int}
 
+to_celsius(x) = (x - 32) * (5 / 9)
+const conversions = Ref(0)
+function counted_conversion(x)
+    conversions[] += 1
+    return to_celsius(x)
+end
+custom_conversion(x) = to_celsius(x)
+Base.broadcasted(::typeof(custom_conversion), x::Vector{Float64}) = x
+
 struct Sites <: AbstractAccumulator
     entries::Vector{Any}
 end
@@ -80,6 +89,60 @@ end
         model = location(1e14 .+ [0.0, 0.015625, 0.015625, 0.03125])
         values = VarNamedTuple(μ=1e14, σ=0.02)
         @test loglikelihood(optimize_model(model), values) ≈ loglikelihood(model, values)
+    end
+
+    @testset "Transformed observations" begin
+        @wren function readings(f)
+            μ ~ Normal(666.0, 5.0)
+            σ ~ Exponential()
+            y = to_celsius.(f)
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ, σ)
+            end
+        end
+        @wren function temperatures(f)
+            μ ~ Normal(666.0, 5.0)
+            σ ~ Exponential()
+            y = to_celsius.(f)
+            @observe @iid y ~ Normal(μ, σ)
+        end
+        f = [1227.2, 1227.2, 1232.6]
+        loop = check_model(readings(f))
+        @test return_value(simulate(loop, Xoshiro(42))) === nothing
+        point = VarNamedTuple(μ=665.0, σ=1.0)
+        small, _ = marginalize(loop, :μ)
+        conditional = Normal((666/25 + sum(to_celsius, f))/(1/25 + 3), inv(sqrt(1/25 + 3)))
+        @test logjoint(loop, point) - logjoint(small, VarNamedTuple(σ=1.0)) ≈
+              logdensityof(conditional, 665.0)
+        batch = check_model(temperatures(f))
+        y = return_value(simulate(batch, Xoshiro(42)))
+        @test y == to_celsius.(f)
+        y[1] = 0
+        @test return_value(simulate(batch, Xoshiro(42))) == to_celsius.(f)
+
+        @wren function squared(x)
+            θ ~ Exponential()
+            y = abs2.(x)
+            @observe @iid y ~ Exponential(θ)
+            return θ
+        end
+        model = squared([-1.0, 0.0, 2.0])
+        fast = check_model(model)
+        @test return_value(simulate(fast, Xoshiro(42))) == return_value(model, Xoshiro(42))
+
+        @wren function counted(f)
+            y = counted_conversion.(f)
+            @observe @iid y ~ Normal()
+        end
+        model = counted(f)
+        @test optimize_model(model) === model
+        @test conversions[] == 0
+        @wren function custom(f)
+            y = custom_conversion.(f)
+            @observe @iid y ~ Normal()
+        end
+        model = custom(f)
+        @test optimize_model(model) === model
     end
 
     @testset "Conditioning and implicit returns" begin

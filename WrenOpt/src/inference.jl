@@ -230,13 +230,24 @@ function marginalize(model::Model, names::Symbol...)
         block.predictor === nothing || (retained[block.predictor] = OtherStatement(nothing))
         for i in block.uses
             push!(consumed, i)
-            retained[i] = observed_value(data[i])
+            # The marginal model returns nothing. Only a conditioned sample
+            # can introduce a binding needed by a later statement.
+            obs = data[i]
+            retained[i] =
+                obs.site isa Observe ? OtherStatement(nothing) : observed_value(obs)
         end
         lastsite = last(block.uses)
         term = AddLogLikelihood(data[lastsite].site.name, block.evidence)
         retained[lastsite] = WrenExpr(:block, Any[retained[lastsite], term])
     end
     isempty(draws) && throw(ArgumentError("no conjugate site to integrate out"))
+    for (name, y) in graph.scope.observed
+        y === nothing && continue
+        uses = graph.uses[name]
+        if all(i -> i in consumed, Iterators.drop(uses, 1))
+            retained[first(uses)] = OtherStatement(nothing)
+        end
+    end
     filter!(
         s -> !(s isa ReturnStatement || (s isa TrackedQuantity && !s.always_evaluated)),
         retained,

@@ -16,7 +16,7 @@ function site_call(scope, stmt)
     shape = if !repeated
         ()
     elseif dims === nothing
-        data_shape(fixed(scope, site.lhs))
+        data_shape(observation_data(scope, site.lhs))
     else
         dimensions(scope, dims)
     end
