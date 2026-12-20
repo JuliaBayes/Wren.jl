@@ -14,7 +14,6 @@ end
     mu ~ WD.Flat()
     alpha0 ~ WD.PositiveFlat()
     alpha1 ~ WD.Uniform(0.0, 1.0)
-    # Not Uniform, which would add a non-constant -log(1 - alpha1) to the log-density.
     beta1 ~ WD.TruncatedFlat(0.0, 1 - alpha1)
     sigma = similar(y, typeof(mu + alpha0 + alpha1 + beta1))
     sigma[1] = sigma1

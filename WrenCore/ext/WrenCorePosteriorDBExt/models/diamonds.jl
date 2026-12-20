@@ -19,7 +19,7 @@ end
     Intercept ~ WD.TDist(3.0, 8.0, 10.0)
     sigma ~ WD.HalfTDist(3.0, 0.0, 10.0)
     @track b_Intercept = Intercept - dot(means_X, b)
-    if prior_only == 0
+    if !prior_only
         mu = Intercept .+ Xc * b
         @batch for i in eachindex(Y)
             @observe Y[i] ~ WD.Normal(mu[i], sigma)
@@ -31,7 +31,7 @@ end
 const model = let
     X = Float64.(data["X"][:, 2:end])
     means_X = vec(mean(X; dims=1))
-    diamonds(data["Y"], X .- means_X', means_X, data["prior_only"])
+    diamonds(data["Y"], X .- means_X', means_X, Bool(data["prior_only"]))
 end
 
 end
