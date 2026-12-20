@@ -27,9 +27,10 @@ load_data(name) = PosteriorDB.load(
     @iid lambda ~ WD.HalfTDist(nu_local, 0.0, 1.0) size=d
     caux ~ WD.InverseGamma(0.5 * slab_df, 0.5 * slab_df)
     # c is the slab scale and lambda_tilde the 'truncated' local shrinkage parameter.
-    c = slab_scale * sqrt(caux)
-    lambda_tilde = sqrt.(c^2 .* lambda .^ 2 ./ (c^2 .+ tau^2 .* lambda .^ 2))
-    @track beta = z .* lambda_tilde .* tau
+    @track beta = let c = slab_scale * sqrt(caux)
+        lambda_tilde = sqrt.(c^2 .* lambda .^ 2 ./ (c^2 .+ tau^2 .* lambda .^ 2))
+        z .* lambda_tilde .* tau
+    end
     @track f = beta0 .+ x * beta
     @batch for i in eachindex(y)
         @observe y[i] ~ WD.BernoulliLogit(f[i])

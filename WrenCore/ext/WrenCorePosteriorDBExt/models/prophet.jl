@@ -2,6 +2,7 @@
 # Deviations: only the linear trend is implemented, since that's what the dataset uses.
 module Prophet
 
+using LinearAlgebra: Diagonal
 using PosteriorDB
 using WrenCore: @wren
 using WrenDists: WrenDists as WD
@@ -19,10 +20,7 @@ end
     m ~ WD.Normal(0.0, 5.0)
     @iid delta ~ WD.Laplace(0.0, tau) size=length(t_change)
     sigma_obs ~ WD.HalfNormal(0.0, 0.5)
-    beta = zeros(length(sigmas))
-    @batch for j in eachindex(sigmas)
-        beta[j] ~ WD.Normal(0.0, sigmas[j])
-    end
+    beta ~ WD.MvNormalScale(zeros(length(sigmas)), Diagonal(sigmas))
     trend = (k .+ A * delta) .* t .+ (m .+ A * (-t_change .* delta))
     mu = trend .* (1 .+ X * (beta .* s_m)) .+ X * (beta .* s_a)
     @batch for i in eachindex(y)
@@ -32,7 +30,6 @@ end
 end
 
 const model = let
-    # Both t and t_change are sorted.
     t, t_change = data["t"], data["t_change"]
     A = Float64.(t .>= t_change')
     prophet(

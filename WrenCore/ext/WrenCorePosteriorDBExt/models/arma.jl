@@ -17,10 +17,10 @@ end
     sigma ~ WD.HalfCauchy(0.0, 2.5)
     # nu[t] is the prediction for time t, assuming that the error before the first
     # observation is zero.
-    nu = similar(y, typeof(mu + phi + theta))
+    nu = zeros(typeof(mu), length(y))
     nu[1] = mu + phi * mu
     for t in 2:length(y)
-        nu[t] = mu + phi * y[t-1] + theta * (y[t-1] - nu[t-1])
+        nu[t] = mu + (phi * y[t-1]) + (theta * (y[t-1] - nu[t-1]))
     end
     @batch for t in eachindex(y)
         @observe y[t] ~ WD.Normal(nu[t], sigma)

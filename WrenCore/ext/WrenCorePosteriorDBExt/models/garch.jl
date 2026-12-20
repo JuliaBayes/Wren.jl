@@ -15,7 +15,7 @@ end
     alpha0 ~ WD.PositiveFlat()
     alpha1 ~ WD.Uniform(0.0, 1.0)
     beta1 ~ WD.TruncatedFlat(0.0, 1 - alpha1)
-    sigma = similar(y, typeof(mu + alpha0 + alpha1 + beta1))
+    sigma = zeros(typeof(mu), length(y))
     sigma[1] = sigma1
     for t in 2:length(y)
         sigma[t] = sqrt(alpha0 + alpha1 * (y[t-1] - mu)^2 + beta1 * sigma[t-1]^2)

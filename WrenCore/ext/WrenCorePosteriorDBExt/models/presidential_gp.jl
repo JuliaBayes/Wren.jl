@@ -15,6 +15,9 @@ const data = let
     )
 end
 
+# Squared-exponential covariance, like Stan's gp_exp_quad_cov.
+sq_exp_cov(dist_sq, sigma, ell) = sigma^2 .* exp.(-0.5 .* dist_sq ./ ell^2)
+
 # `years_dist_sq[i, j]` is the squared distance between years i and j.
 @wren function hierarchical_gp(
     y,
@@ -41,27 +44,27 @@ end
     length_GP_region_short ~ WD.Weibull(30.0, 3.0)
     length_GP_state_short ~ WD.Weibull(30.0, 3.0)
 
-    vars = 17 .* prop_var .* tot_var
-    @track sigma_year = sqrt(vars[1])
-    @track sigma_region = sqrt(vars[2])
-    @track sigma_state = sqrt.(vars[3:12])
-    @track sigma_GP_region_long = sqrt(vars[13])
-    @track sigma_GP_state_long = sqrt(vars[14])
-    @track sigma_GP_region_short = sqrt(vars[15])
-    @track sigma_GP_state_short = sqrt(vars[16])
-    @track sigma_error_state_2 = sqrt(vars[17])
+    # The 17 standard deviations are, in order: year, region, one for the states in each of
+    # the 10 regions, the four GP scales, and the observation error.
+    sigmas = sqrt.(17 .* prop_var .* tot_var)
+    @track sigma_year = sigmas[1]
+    @track sigma_region = sigmas[2]
+    @track sigma_state = sigmas[3:12]
+    @track sigma_GP_region_long = sigmas[13]
+    @track sigma_GP_state_long = sigmas[14]
+    @track sigma_GP_region_short = sigmas[15]
+    @track sigma_GP_state_short = sigmas[16]
+    @track sigma_error_state_2 = sigmas[17]
     @track region_re = sigma_region .* region_std
     @track year_re = sigma_year .* year_std
     @track state_re = sigma_state[state_region_ind] .* state_std
 
     cov_region =
-        sigma_GP_region_long^2 .* exp.(-0.5 .* years_dist_sq ./ length_GP_region_long^2) .+
-        sigma_GP_region_short^2 .* exp.(-0.5 .* years_dist_sq ./ length_GP_region_short^2) +
-        1e-6 * I
+        sq_exp_cov(years_dist_sq, sigma_GP_region_long, length_GP_region_long) .+
+        sq_exp_cov(years_dist_sq, sigma_GP_region_short, length_GP_region_short) + 1e-6 * I
     cov_state =
-        sigma_GP_state_long^2 .* exp.(-0.5 .* years_dist_sq ./ length_GP_state_long^2) .+
-        sigma_GP_state_short^2 .* exp.(-0.5 .* years_dist_sq ./ length_GP_state_short^2) +
-        1e-6 * I
+        sq_exp_cov(years_dist_sq, sigma_GP_state_long, length_GP_state_long) .+
+        sq_exp_cov(years_dist_sq, sigma_GP_state_short, length_GP_state_short) + 1e-6 * I
     # Like Stan, give zero density to parameters whose covariance matrices aren't
     # numerically positive definite.
     chol_region = cholesky(Symmetric(cov_region); check=false)

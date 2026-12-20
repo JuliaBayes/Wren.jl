@@ -1,6 +1,7 @@
 # PosteriorDB: loss_curves-losscurve_sislob
 module LossCurve
 
+using LogExpFunctions: logistic
 using PosteriorDB
 using WrenCore: @wren
 using WrenDists: WrenDists as WD
@@ -12,23 +13,24 @@ const data = let
     )
 end
 
-growth_factor_weibull(t, omega, theta) = 1 - exp(-(t / theta)^omega)
-growth_factor_loglogistic(t, omega, theta) = t^omega / (t^omega + theta^omega)
+# Equal to 1 - exp(-(t / theta)^omega), as in the Stan code, but more accurate when (t /
+# theta)^omega is small.
+growth_factor_weibull(t, omega, theta) = -expm1(-(t / theta)^omega)
 
-function step_ratios(gf, t_idx, n_cohort)
-    n_time = length(gf)
-    ratio = [one(eltype(gf)); gf[t_idx[2:n_time]] ./ gf[t_idx[1:(n_time-1)]]]
-    return repeat(ratio', n_cohort)
-end
+# Equal to t^omega / (t^omega + theta^omega), as in the Stan code, but without overflow when
+# omega is large.
+growth_factor_loglogistic(t, omega, theta) = logistic(omega * log(t / theta))
 
-# The observed losses, projected forward from each cohort's last observation.
-function predicted_losses(loss, cohort_id, t_idx, cohort_maxtime, step_ratio)
-    prediction = zeros(promote_type(eltype(loss), eltype(step_ratio)), size(step_ratio))
-    for i in eachindex(loss)
-        prediction[cohort_id[i], t_idx[i]] = loss[i]
-    end
-    for i in axes(prediction, 1), j in (cohort_maxtime[i]+1):size(prediction, 2)
-        prediction[i, j] = prediction[i, j-1] * step_ratio[i, j]
+# The observed losses, with each cohort projected forward from its last observation along
+# the growth curve gf. The Stan code multiplies by the step ratio gf[j] / gf[j-1] one step
+# at a time, but these ratios cancel out (!), which  means we can really just multiply by
+# gf[j] / gf[m] directly, where m is the last observed time step.
+function predicted_losses(loss, cohort_id, t_idx, cohort_maxtime, gf)
+    T = promote_type(eltype(loss), eltype(gf))
+    prediction = zeros(T, length(cohort_maxtime), length(gf))
+    prediction[CartesianIndex.(cohort_id, t_idx)] = loss
+    for (i, m) in enumerate(cohort_maxtime)
+        prediction[i, (m+1):end] = prediction[i, m] .* gf[(m+1):end] ./ gf[m]
     end
     return prediction
 end
@@ -54,10 +56,10 @@ end
     @batch for i in eachindex(loss)
         @observe loss[i] ~ WD.Normal(lm[i], sigma[i])
     end
+
     @track loss_sample = (LR .* premium) .* gf'
-    @track step_ratio = step_ratios(gf, t_idx, length(premium))
-    @track loss_prediction =
-        predicted_losses(loss, cohort_id, t_idx, cohort_maxtime, step_ratio)
+    @track step_ratio = [1; gf[2:end] ./ gf[1:(end-1)]]
+    @track loss_prediction = predicted_losses(loss, cohort_id, t_idx, cohort_maxtime, gf)
     @track mu_LR_exp = exp(mu_LR)
     @track ppc_minLR = minimum(LR)
     @track ppc_maxLR = maximum(LR)
@@ -65,7 +67,6 @@ end
         loss_prediction[i, end] - loss_prediction[i, cohort_maxtime[i]] for
         i in eachindex(cohort_maxtime)
     )
-    return nothing
 end
 
 const model = losscurve_sislob(
