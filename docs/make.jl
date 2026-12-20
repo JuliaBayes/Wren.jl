@@ -9,13 +9,15 @@ using DocumenterCodeBlocks
 using DocumenterInterLinks
 using DocumenterMermaid
 
-# To get docstrings from extensions, we need to load their triggers.
+# To get docstrings from extensions / dependencies, we need to load them
+using MCMCProgress
 import Pathfinder
 import PosteriorDB
 
 links = InterLinks(
     "DynamicHMC" => "https://www.tamaspapp.eu/DynamicHMC.jl/dev/",
     "FlexiChains" => "https://juliabayes.org/FlexiChains.jl/stable/",
+    "MCMCProgress" => "https://juliabayes.org/MCMCProgress.jl/stable/",
     "Pathfinder" => "https://mlcolab.github.io/Pathfinder.jl/stable/",
     "Plaice" => "https://juliabayes.org/Plaice.jl/stable/",
     "VarNames" => "https://juliabayes.org/VarNames.jl/stable/",
@@ -42,7 +44,9 @@ makedocs(;
         Base.get_extension(Wren, :WrenPathfinderExt),
         Base.get_extension(WrenCore, :WrenCoreFlexiChainsExt),
         Base.get_extension(WrenCore, :WrenCorePosteriorDBExt),
+        MCMCProgress,
     ],
+    checkdocs_ignored_modules=[MCMCProgress],
     pages=[
         "index.md",
         "Tutorials" => [
@@ -59,6 +63,7 @@ makedocs(;
             "howtos/vecmodel.md",
             "howtos/benchmarking.md",
             "howtos/tracked-quantities.md",
+            "howtos/mcmcprogress.md",
             "howtos/optimization.md",
             "howtos/pathfinder.md",
             "howtos/posteriordb.md",
