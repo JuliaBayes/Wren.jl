@@ -1,89 +1,89 @@
 using Random: Random
 using FlexiChains: VNChain
 
-# only for from_samples... could we remove this as a dep in FlexiChains?
-using AbstractMCMC: AbstractMCMC
-using Term.Progress: ProgressBar, addjob!, update!, start!, stop!, render
+using MCMCProgress: Determinate, advance!, chain_at, close_phase!, open_phase!
 
 """
     prior(
         [rng::Random.AbstractRNG=default_rng()],
-        model::WrenCore.Model,
+        model::Model,
         niters::Integer,
         nchains::Integer=1;
-        progress::Bool=true,
+        progress::ProgressSpec=true,
+        track=AllQuantities(),
     ) -> FlexiChains.VNChain
 
 Sample from the prior distribution of a Wren model.
+
+Configure `progress` displays by passing a backend, or several as a tuple. The default
+`progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and
+setting `progress=false` skips progress displays.
+
+By default, all tracked quantities will be included in the returned chain. To include only
+one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
+none, pass `track=false` or an empty tuple.
 """
 function prior(
-    model::WrenCore.Model,
+    model::Model,
     niters::Integer,
     nchains::Integer=1;
-    progress::Bool=true,
+    progress::ProgressSpec=true,
+    track=AllQuantities(),
 )
-    return prior(Random.default_rng(), model, niters, nchains; progress)
+    return prior(Random.default_rng(), model, niters, nchains; progress, track)
 end
 function prior(
     rng::Random.AbstractRNG,
-    model::WrenCore.Model,
+    model::Model,
     niters::Integer,
     nchains::Integer=1;
-    progress::Bool=true,
+    progress::ProgressSpec=true,
+    track=AllQuantities(),
 )
-    if progress
-        t = time()
-    end
-
     copy!(Random.TaskLocalRNG(), rng)
+    tq_spec = WrenCore.to_tq_spec(track)
+    backends = progress_backends(progress)
+    print_progress_statements = !isempty(backends)
 
-    if progress
-        pbar = ProgressBar(; columns=:default, transient=false)
-        jobs = [addjob!(pbar; N=niters, description="Chain $j/$nchains") for j in 1:nchains]
-        progress_channel = Channel{Tuple{Int,Int}}(nchains * 2)
-        update_every = max(1, niters ÷ 100)
+    t = time()
+    label = "Sampling $(model.name) from the prior"
+    results = with_progress(backends, label, nchains) do run
+        tasks = @sync [
+            Threads.@spawn _prior_chain(model, niters, run, j, tq_spec) for j in 1:nchains
+        ]
+        stack(fetch.(tasks))
     end
 
-    tasks = [
-        Threads.@spawn begin
-            chain_model = WrenCore._copy_for_thread(model)
-            chain_draws = Vector{Draw}(undef, niters)
-            for i in 1:niters
-                chain_draws[i] = Draw(FromPrior(Random.TaskLocalRNG()), chain_model)
-                if progress && i % update_every == 0
-                    put!(progress_channel, (j, i))
-                end
-            end
-            if progress && niters % update_every != 0
-                put!(progress_channel, (j, niters))
-            end
-            chain_draws
-        end for j in 1:nchains
-    ]
-
-    if progress
-        start!(pbar)
-        chains_done = 0
-        while chains_done < nchains
-            (j, i) = take!(progress_channel)
-            update!(jobs[j]; i=i)
-            render(pbar)
-            if i == niters
-                chains_done += 1
-            end
-        end
-        stop!(pbar)
-    end
-
-    if progress
-        println("Sampling done in $(round(time() - t, digits=2)) seconds.")
+    if print_progress_statements
+        println(stderr, "Sampling done in $(round(time() - t, digits=2)) seconds.")
         t = time()
-        print("Constructing chain... ")
+        print(stderr, "Constructing chain... ")
     end
-    draws = reduce(hcat, fetch.(tasks))
-    chn = AbstractMCMC.from_samples(VNChain, draws)
-    if progress
-        println("took $(round(time() - t, digits=2)) seconds")
+    chn = WrenCore.to_flexichain(results)
+    if print_progress_statements
+        println(stderr, "took $(round(time() - t, digits=2)) seconds")
     end
     return chn
+end
+
+function _prior_chain(
+    model::Model,
+    niters::Integer,
+    run,
+    j::Integer,
+    track::WrenCore.TrackedQuantitySpec,
+)
+    chain_model = WrenCore._copy_for_thread(model)
+    phase = if run === nothing
+        nothing
+    else
+        open_phase!(chain_at(run, j), "Sampling", Determinate(niters))
+    end
+    chain_results = map(1:niters) do i
+        result = WrenCore.simulate(chain_model, Random.TaskLocalRNG(); track)
+        phase === nothing || advance!(phase, i)
+        result
+    end
+    phase === nothing || close_phase!(phase)
+    return chain_results
 end

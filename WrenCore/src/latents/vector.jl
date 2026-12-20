@@ -244,7 +244,7 @@ still be stored in the VNT!)
 function get_latent(source::FromVector, vn::VarName, right, sitename::Val)
     rt = _get_range_and_transform(source.vecinfo, vn, sitename)
     range, tfm = rt.range, rt.transform
-    return TransformedValue(view(source.params, range), tfm)
+    return TransformedValue(_maybe_view(source.params, range), tfm)
 end
 
 function scope(source::FromVector, vn::VarName)
@@ -272,7 +272,7 @@ function scope(source::FromVector, vn::VarName)
     # elide it: we need to retain an empty VNT under the key `@vn(a)` so that the getindex
     # call `vi.sitename_to_rat[vn]` doesn't throw an error. This creates an invariant that
     # must be upheld during *construction* of `sitename_to_rat`. Specifically, see
-    # `combine(::SitenameCountAccumulator, ...)` for where this is fulfilled.
+    # `_combine(::SitenameCountAccumulator, ...)` for where this is fulfilled.
     #
     # It would be 'simpler' to just check if `haskey(vi.sitename_to_rat, vn)` and return an
     # empty VNT if not. However, this is not type stable. Because scope(::FromVector, ...)

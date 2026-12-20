@@ -5,8 +5,17 @@ Modules = [Wren, WrenCore, WrenCore.Expressions]
 ```
 
 ```@docs
-predict
+WrenCore.tracked_quantities(::WrenCore.Model, ::Wren.VNChain)
+WrenCore.simulate(::WrenCore.Model, ::Wren.VNChain)
 logjoint
 loglikelihood
 logprior
+Pathfinder.pathfinder(::Model)
+Pathfinder.multipathfinder(::Model, ::Integer)
+```
+
+```@docs
+Wren.set_progress_backend!
+Wren.reset_progress_backend!
+Wren.disable_progress_backend!
 ```

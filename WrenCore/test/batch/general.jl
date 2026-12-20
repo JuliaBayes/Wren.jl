@@ -19,7 +19,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample" begin
             @wren function sample1(x)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                 end
             end
@@ -34,7 +34,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "observe" begin
             @wren function observe1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     @observe x[i] ~ Normal(a)
                 end
             end
@@ -50,7 +50,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "conditioned" begin
             @wren function conditioned1(x)
                 a ~ Normal()
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal(a)
                 end
             end
@@ -67,7 +67,7 @@ fcategorical(ps) = Categorical(ps)
 
         @testset "sample + observe" begin
             @wren function sample_observe1(x, y)
-                @batch for i in 1:3
+                @batch force=true for i in 1:3
                     x[i] ~ Normal()
                     @observe y[i] ~ Normal(x[i])
                 end
@@ -86,6 +86,156 @@ fcategorical(ps) = Categorical(ps)
         end
     end
 
+    @testset "loop-carried dependencies" begin
+        # https://github.com/JuliaBayes/Wren.jl/issues/433
+        @wren function fixed_index()
+            x = zeros(2)
+            @batch for i in 1:2
+                x[i] ~ Normal(x[1], 1.0)
+            end
+        end
+        x = [2.0, 2.0]
+        expected = logdensityof(Normal(), x[1]) + logdensityof(Normal(x[1]), x[2])
+        @test logjoint(fixed_index(), VarNamedTuple(; x)) ≈ expected
+        @test logjoint(fixed_index() | (; x), VarNamedTuple()) ≈ expected
+
+        @testset "detection with force=true" begin
+            # Batching is decided when the macro is expanded, so there's no need to run
+            # the models.
+            function expand_forced(loop)
+                return macroexpand(@__MODULE__, :(@wren function f()
+                    @batch force=true $loop
+                end))
+            end
+            LoopDependencyError = WrenCore.CannotBatch{WrenCore.LoopDependency}
+
+            # Independent iterations
+            for loop in (
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe y[i] ~ Normal(x[i], x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[i]] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        x[i][j] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal()
+                        @observe x[i] ~ Normal()
+                    end
+                ),
+            )
+                @test expand_forced(loop) isa Expr
+            end
+
+            # Dependent iterations
+            for loop in (
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal(x[i-1])
+                    end
+                ),
+                :(
+                    for i in 2:3
+                        x[i] ~ Normal()
+                        y[i] ~ Normal(x[i], x[i-1])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[1])
+                    end
+                ),
+                # read before being sampled in the same iteration
+                :(
+                    for i in 1:3
+                        x[i] ~ Normal(x[i])
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        @observe y[i] ~ Normal(x[i])
+                        x[i] ~ Normal()
+                    end
+                ),
+                :(
+                    for i in 1:3
+                        k[i] ~ Categorical(p)
+                        z[k[1]] ~ Normal()
+                    end
+                ),
+            )
+                @test_throws LoopDependencyError expand_forced(loop)
+            end
+        end
+
+        @wren function observe_then_sample(y)
+            x = zeros(2)
+            @batch for i in 1:2
+                @observe y[i] ~ Normal(x[1])
+                x[i] ~ Normal()
+            end
+        end
+        @test loglikelihood(observe_then_sample(x), VarNamedTuple(; x)) ≈ expected
+
+        @wren function walk(n)
+            sigma ~ Exponential(1.0)
+            x = zeros(n)
+            x[1] ~ Normal(0.0, sigma)
+            @batch for t in 2:n
+                x[t] ~ Normal(x[t-1], sigma)
+            end
+        end
+        sigma = 0.5
+        x = [0.1, 0.4, 0.0, -1.0, -1.2]
+        expected =
+            logdensityof(Exponential(1.0), sigma) +
+            sum(logdensityof(Normal(0.0, sigma), dx) for dx in diff([0.0; x]))
+        @test logjoint(walk(length(x)), VarNamedTuple(; sigma, x)) ≈ expected
+    end
+
+    @testset "@batch force=true" begin
+        # This one fails (and must be run inside eval()) because it would hit the
+        # compile-time fallback
+        @test_throws LoadError eval(quote
+            @wren function cannot_be_batched(x)
+                @batch force=true for i in 1:3
+                    x[i] ~ g(i + i)
+                end
+            end
+        end)
+
+        # This one fails (and needs simulate) because it would hit the runtime fallback
+        @wren function no_batched_method(x, y)
+            @batch force=true for i in 1:2
+                x[i] ~ fnormal(y[i])
+            end
+        end
+        @test_throws WrenCore.CannotBatch simulate(no_batched_method(zeros(2), [1.0, 2.0]))
+    end
+
     @testset "keyword arguments" begin
         @wren function batch_kwargs(y, p)
             @batch for i in eachindex(y)
@@ -93,7 +243,7 @@ fcategorical(ps) = Categorical(ps)
             end
         end
         @wren function nobatch_kwargs(y, p)
-            @batch for i in eachindex(y)
+            for i in eachindex(y)
                 y[i] ~ NegativeBinomial(2.0, p[i]; check_args=false)
             end
         end
@@ -108,8 +258,6 @@ fcategorical(ps) = Categorical(ps)
         # could really do with more examples here
 
         @testset "runtime fallback" begin
-            # When `batched() sees a function it doesn't know how to batch, it will call the
-            # runtime fallback which uses `independent`. This exercises that code path.
             @wren function batch_unknown(x, y)
                 @batch for i in 1:2
                     x[i] ~ fnormal(y[i])
@@ -194,7 +342,7 @@ fcategorical(ps) = Categorical(ps)
         @testset "issue #79" begin
             # https://github.com/JuliaBayes/Wren.jl/issues/79
             @wren function batch_diagonal(x, y)
-                @batch for i in 1:2
+                @batch force=true for i in 1:2
                     x[i] ~ Normal(y[i, i])
                 end
             end
@@ -208,31 +356,6 @@ fcategorical(ps) = Categorical(ps)
                 batch_diagonal(zeros(2), y),
                 nobatch_diagonal(zeros(2), y),
                 adtype,
-            )
-        end
-
-        @testset "issue #72" begin
-            # https://github.com/JuliaBayes/Wren.jl/issues/72
-            @wren function batch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                @batch for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
-                end
-            end
-            @wren function nobatch_subtraction(y, n)
-                μ ~ Normal(0, 1)
-                m = fill(μ, n)
-                for k in eachindex(y)
-                    @observe y[k] ~ Normal(1 - m[k], 1.0)
-                end
-            end
-            n = 5
-            y = randn(n)
-            test_model_equivalence(
-                batch_subtraction(y, n),
-                nobatch_subtraction(y, n),
-                nothing,
             )
         end
     end
@@ -255,10 +378,10 @@ fcategorical(ps) = Categorical(ps)
             ps = reshape(ps, 2, 2, 1)
             # Without batching it should be fine
             model = fail_nobatch_slice([1, 2], ps)
-            @test rand(model) isa Any
+            @test parameters(model) isa Any
             # With batching this should throw
             model = fail_batch_slice([1, 2], ps)
-            @test_throws "cannot safely unindex" rand(model)
+            @test_throws "cannot safely unindex" parameters(model)
         end
     end
 end

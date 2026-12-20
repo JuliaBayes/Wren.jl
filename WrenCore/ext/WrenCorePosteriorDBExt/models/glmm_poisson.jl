@@ -3,7 +3,7 @@ module GLMMPoisson
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -15,22 +15,23 @@ const data = let
 end
 
 @wren function glmm_poisson_model(counts, year, year_squared, year_cubed, n)
-    alpha ~ WD.Uniform(-20.0, 20.0)
-    beta1 ~ WD.Uniform(-10.0, 10.0)
-    beta2 ~ WD.Uniform(-10.0, 10.0)
-    beta3 ~ WD.Uniform(-10.0, 10.0)
-    sigma ~ WD.Uniform(0.0, 5.0)
-    @iid eps ~ WD.Flat() size=n
-    log_lambda =
+    alpha ~ Uniform(-20.0, 20.0)
+    beta1 ~ Uniform(-10.0, 10.0)
+    beta2 ~ Uniform(-10.0, 10.0)
+    beta3 ~ Uniform(-10.0, 10.0)
+    @iid eps ~ Flat() size=n
+    sigma ~ Uniform(0.0, 5.0)
+    @track log_lambda =
         alpha .+ beta1 .* year .+ beta2 .* year_squared .+ beta3 .* year_cubed .+ eps
     @batch for i in eachindex(counts)
-        @observe counts[i] ~ WD.PoissonLog(log_lambda[i])
+        @observe counts[i] ~ PoissonLog(log_lambda[i])
     end
-    @observe @iid eps ~ WD.Normal(0.0, sigma) size=n
+    @observe @iid eps ~ Normal(0.0, sigma) size=n
+    @track lambda = exp.(log_lambda)
     return nothing
 end
 
-const wren_model = let
+const model = let
     counts = data["C"]
     year = data["year"]
     glmm_poisson_model(counts, year, year .^ 2, year .^ 3, data["n"])

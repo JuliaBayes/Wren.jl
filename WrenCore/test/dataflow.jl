@@ -71,6 +71,31 @@ end
     @test get_lhs_index_symbols(:(x[f(i)])) == Set{Symbol}([:f, :i])
     @test get_lhs_index_symbols(:(x[x[1]])) == Set{Symbol}([:x])
     @test get_lhs_index_symbols(:(x[1[x]])) == Set{Symbol}([:x])
+    @test get_lhs_index_symbols(nothing) == Set{Symbol}()
+end
+
+@testset "same_expr" begin
+    same_expr = WrenCore.same_expr
+    lowered(expr) = lower_to_wren(expr, @__MODULE__)
+    @test same_expr(:(x[i]), :(x[i]))
+    @test same_expr(:(x[i]), lowered(:(x[i])))
+    @test same_expr(lowered(:(f(x[i], 1))), :(f(x[i], 1)))
+    @test !same_expr(:(x[i]), lowered(:(x[j])))
+    @test !same_expr(:(x[i]), lowered(:(x[i, j])))
+    @test !same_expr(:(x[i]), lowered(:(x[i-1])))
+    @test !same_expr(:(x[i]), :x)
+end
+
+@testset "erase_subexprs" begin
+    erase_subexprs = WrenCore.erase_subexprs
+    @test erase_subexprs(:(x[i] + y[i]), [:(x[i])]) == :($nothing + y[i])
+    @test erase_subexprs(:(f(x[i], x[j]) * x[i-1]), [:(x[i]), :(x[j])]) ==
+          :(f($nothing, $nothing) * x[i-1])
+    @test erase_subexprs(:(x[i]), [:(x[i])]) === nothing
+    @test erase_subexprs(:(x[i] + 1), []) == :(x[i] + 1)
+    # lowered expressions are erased based on raw targets
+    erased = erase_subexprs(lower_to_wren(:(Normal(x[i] + 1)), @__MODULE__), [:(x[i])])
+    @test get_used_symbols(erased) == Set([:Normal, :+])
 end
 
 @testset "sample lhs reuse analysis" begin
@@ -654,6 +679,53 @@ _samples(stmts) = filter(s -> s isa WrenCore.Sample, stmts)
         end
         ir, _ = run_dataflow_analysis(ir, args)
         @test !only(filter(s -> s isa WrenCore.AddLogLikelihood, ir)).expr.lhs_is_reused
+    end
+
+    @testset "tracked quantity" begin
+        @test first(analyse(@wren internal_to_ir=true function r8()
+            x ~ Normal()
+            @track y = x
+        end)) == Set{Symbol}([:x])
+
+        ir, args = @wren internal_to_ir=true function r9()
+            x ~ Normal()
+            @track x
+        end
+        ir, _ = run_dataflow_analysis(ir, args)
+        @test only(filter(s -> s isa WrenCore.Sample, ir)).lhs_is_reused
+
+        ir, args = @wren internal_to_ir=true function r10(x, y)
+            a ~ Normal()
+            @track mu = a .+ x
+            @observe y ~ MvNormal(mu, I)
+            @track rss = sum(abs2, y .- mu)
+        end
+        ir, _ = run_dataflow_analysis(ir, args)
+        tqs = filter(s -> s isa WrenCore.TrackedQuantity, ir)
+        @test [(s.name, s.always_evaluated) for s in tqs] == [(:mu, true), (:rss, false)]
+
+        @test first(analyse(@wren internal_to_ir=true function r11()
+            a ~ Normal()
+            @track b = a
+            @track c = b
+        end)) == Set{Symbol}([:a])
+
+        ir, args = @wren internal_to_ir=true function r12()
+            a ~ Normal()
+            @track b = a
+            @track c = b
+            @track d = c
+            @track e = a
+            f ~ Normal(e)
+        end
+        ir, _ = run_dataflow_analysis(ir, args)
+        tqs = filter(s -> s isa WrenCore.TrackedQuantity, ir)
+        @test [(s.name, s.always_evaluated, s.tqs_triggering_evaluation) for s in tqs] == [
+            (:b, false, [:c, :d]),
+            (:c, false, [:d]),
+            (:d, false, Symbol[]),
+            (:e, true, Symbol[]),
+        ]
     end
 
     @testset "lhs_top_level_symbol" begin

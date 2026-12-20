@@ -16,10 +16,12 @@ function get_used_symbols(expr::Union{Expr,WrenExpr})
 end
 get_used_symbols(stmt::OtherStatement) = get_used_symbols(stmt.expr)
 function get_used_symbols(::AbstractWrenExpr)
-    _issue_error("unhandled node in get_used_symbols")
+    @_issue_error("unhandled node in get_used_symbols")
 end
 
 get_lhs_index_symbols(::Symbol) = Set{Symbol}()
+# For a lhs (or part of one) erased by `erase_subexprs`
+get_lhs_index_symbols(::Nothing) = Set{Symbol}()
 function get_lhs_index_symbols(expr::Expr)
     return if Meta.isexpr(expr, :ref)
         union(get_lhs_index_symbols(expr.args[1]), get_used_symbols.(expr.args[2:end])...)
@@ -30,12 +32,158 @@ function get_lhs_index_symbols(expr::Expr)
     end
 end
 
+"""
+    same_expr(a, b)
+
+Check whether `a` and `b` are structurally equal, treating `Expr` and `WrenExpr` nodes
+with the same head and arguments as equal. This allows a raw `Expr` (e.g. the lhs of a
+`Sample`) to be compared with a lowered `WrenExpr` (e.g. part of its rhs).
+"""
+same_expr(a, b) = isequal(a, b)
+function same_expr(a::Union{Expr,WrenExpr}, b::Union{Expr,WrenExpr})
+    return a.head === b.head &&
+           length(a.args) == length(b.args) &&
+           all(splat(same_expr), zip(a.args, b.args))
+end
+
+"""
+    erase_subexprs(expr, targets)
+
+Replace every subexpression of `expr` that is structurally equal (as defined by `same_expr`)
+to one of `targets` with `nothing`.
+
+```julia
+julia> erase_subexprs(:(x[i] + y[i]), [:(x[i])])
+:(nothing + y[i])
+
+julia> erase_subexprs(:(f(x[i], x[j]) * x[i - 1]), [:(x[i]), :(x[j])])
+:(f(nothing, nothing) * x[i - 1])
+
+julia> erase_subexprs(:(x[i]), [:(x[i])])  # can erase the whole expression
+
+```
+"""
+erase_subexprs(x, _) = x
+function erase_subexprs(expr::Expr, targets)
+    any(target -> same_expr(expr, target), targets) && return nothing
+    return Expr(expr.head, map(arg -> erase_subexprs(arg, targets), expr.args)...)
+end
+function erase_subexprs(expr::WrenExpr, targets)
+    any(target -> same_expr(expr, target), targets) && return nothing
+    return WrenExpr(expr.head, map(arg -> erase_subexprs(arg, targets), expr.args))
+end
+
+"""
+    find_loop_carried_symbol(body, idx)
+
+Attempt to prove that iterations of a batched for loop are independent.
+
+In the following example:
+
+```julia
+@batch for i in 1:N
+    stmt1
+    stmt2
+end
+```
+
+`body_stmts` is `[stmt1, stmt2]` (possibly with some `LineNumberNode`s, which we ignore),
+and `idx` is `:i`.
+
+If a symbol `sym` is sampled in one iteration and used in a later iteration, then the
+iterations are not (provably) independent. In such cases this function will return that
+symbol. For example, in
+
+```julia
+@batch for i in 2:N
+    x[i] ~ Normal(x[i - 1])
+end
+```
+
+this function will return `:x`.
+
+If no such symbol can be found, then the iterations must be independent and this function
+will return `nothing`.
+
+!!! warning "Syntactic analysis does not handle aliasing"
+
+    This function operates on a purely syntactic level and thus cannot detect, for example,
+when different symbols refer to the same underlying memory.
+
+!!! warning "Syntactic analysis can be conservative"
+
+    This function may return a `Symbol` even if the iterations are actually independent.
+This is because at the syntax level we don't have the ability to prove independence of
+different indices (for example, `x[i]` and `x[i - 1]` are independent for different values
+of `i`, but this function will not prove that).
+"""
+function find_loop_carried_symbol(body_stmts::Vector, idx::Symbol)
+    sampled_syms = Set(s.lhs_top_level_symbol for s in body_stmts if s isa Sample)
+    isempty(sampled_syms) && return nothing
+
+    # This accumulates indexing expressions which were sampled earlier in the same
+    # iteration, e.g. `x[i] ~ dist`.
+    sampled_exprs = Expr[]
+
+    for stmt in body_stmts
+        if stmt isa LineNumberNode
+            continue
+        elseif !(stmt isa Union{Sample,Observe})
+            # Should have been checked previously.
+            @_issue_error("unexpected statement in batched for loop body: $stmt")
+        end
+
+        # Determine which symbols are read from in this statement. This includes all rhs
+        # symbols, as well as all lhs symbols except for the top-level lhs symbol (e.g. `x`
+        # in `x[i] ~ Normal()`), which is only written to.
+        # 
+        # Note that we discount subexpressions corresponding to LHS's of previous Sample
+        # statements, because it's safe to read them again. e.g. in
+        #
+        #     x[i] ~ Normal(...)
+        #     y[i] ~ Normal(x[i])
+        #
+        # `x[i]` will be added to `sampled_exprs`, and when we process the second statement
+        # we ignore the fact that it shows up again.
+        rhs_symbols = get_used_symbols(erase_subexprs(stmt.rhs, sampled_exprs))
+        lhs_symbols = if stmt isa Sample
+            # TODO(penelopeysm): in practice, `Sample` statements can still be observes if
+            # they are conditioned on, so this is again too conservative. The problem is
+            # that the model can't determine this until runtime, so the codegen becomes a
+            # lot uglier as we have to introduce a branch.
+            get_lhs_index_symbols(erase_subexprs(stmt.lhs, sampled_exprs))
+        else
+            get_used_symbols(erase_subexprs(stmt.lhs, sampled_exprs))
+        end
+        read_symbols = union(rhs_symbols, lhs_symbols)
+        for sym in read_symbols
+            sym in sampled_syms && return sym
+        end
+        if stmt isa Sample && Meta.isexpr(stmt.lhs, :ref) && idx in stmt.lhs.args[2:end]
+            push!(sampled_exprs, stmt.lhs)
+        end
+    end
+    return nothing
+end
+
 struct DataflowAnalysisState
-    # All top-level symbols on the LHS of Sample nodes
+    # All top-level symbols on the LHS of Sample nodes, and names of TrackedQuantity nodes
     lhs_syms::Set{Symbol}
-    # The subset of the above that were seen again in a later expression, which we thus need
-    # the values of
+    # Top-level symbols on the LHS of Sample nodes
+    sample_syms::Set{Symbol}
+    # Names of TrackedQuantity nodes
+    tq_syms::Set{Symbol}
+    # The subset of `lhs_syms` that were seen again in a later expression, which we thus
+    # need the values of
     required_syms::Set{Symbol}
+    # Tracked quantities assumed not to be required. Uses inside their expressions are
+    # recorded in `tq_uses` instead of `required_syms`, because those expressions are only
+    # evaluated when a tracked quantity that depends on them is requested.
+    skippable_tqs::Set{Symbol}
+    # For each tracked quantity in `skippable_tqs`, the `lhs_syms` used in its expression
+    tq_uses::Dict{Symbol,Set{Symbol}}
+    # The skippable tracked quantity whose expression is being traversed, if any
+    enclosing_skippable_tq::Base.RefValue{Union{Nothing,Symbol}}
     # All model arguments
     args::Set{Symbol}
     # Arguments which have potentially been written to
@@ -43,15 +191,35 @@ struct DataflowAnalysisState
     # Dirty arguments which have potentially been read from again
     args_to_copy::Set{Symbol}
 end
+function DataflowAnalysisState(args::Set{Symbol}, skippable_tqs::Set{Symbol})
+    return DataflowAnalysisState(
+        Set{Symbol}(),
+        Set{Symbol}(),
+        Set{Symbol}(),
+        Set{Symbol}(),
+        skippable_tqs,
+        Dict{Symbol,Set{Symbol}}(),
+        Ref{Union{Nothing,Symbol}}(nothing),
+        args,
+        Set{Symbol}(),
+        Set{Symbol}(),
+    )
+end
 function mark_lhs_symbol!(state::DataflowAnalysisState, sym::Symbol)
-    # Record that we've seen `sym` on the LHS of a tilde
+    # Record that we've seen `sym` on the LHS of a tilde or as a tracked quantity name
     push!(state.lhs_syms, sym)
     return nothing
 end
 function mark_symbol_used!(state::DataflowAnalysisState, syms::Set{Symbol})
     # Record that we've used `syms` in a later expression. In general, 'use' means
     # that the symbol may have been both written to and read from.
-    union!(state.required_syms, intersect(state.lhs_syms, syms))
+    used_lhs_syms = intersect(state.lhs_syms, syms)
+    enclosing_tq = state.enclosing_skippable_tq[]
+    if enclosing_tq === nothing
+        union!(state.required_syms, used_lhs_syms)
+    else
+        union!(get!(Set{Symbol}, state.tq_uses, enclosing_tq), used_lhs_syms)
+    end
     args = intersect(state.args, syms)
     union!(state.dirty_args, args)
     union!(state.args_to_copy, args)
@@ -73,7 +241,7 @@ end
 
 parse_variables!(::Any, ::DataflowAnalysisState) = nothing # e.g. literal
 parse_variables!(::T, ::DataflowAnalysisState) where {T<:AbstractWrenExpr} =
-    _issue_error("unhandled node of type $(T) in dataflow analysis")
+    @_issue_error("unhandled node of type $(T) in dataflow analysis")
 parse_variables!(::LineNumberNode, ::DataflowAnalysisState) = nothing
 function parse_variables!(sym::Symbol, state::DataflowAnalysisState)
     mark_symbol_used!(state, Set([sym]))
@@ -108,6 +276,7 @@ function parse_variables!(stmt::Sample, state::DataflowAnalysisState)
     mark_as_written_to!(state, Set([stmt.lhs_top_level_symbol]))
     # Record the top-level LHS symbol itself.
     mark_lhs_symbol!(state, stmt.lhs_top_level_symbol)
+    push!(state.sample_syms, stmt.lhs_top_level_symbol)
     return nothing
 end
 function parse_variables!(stmt::Observe, state::DataflowAnalysisState)
@@ -135,6 +304,18 @@ function parse_variables!(stmt::Batch, state::DataflowAnalysisState)
 end
 function parse_variables!(stmt::AddLogLikelihood, state::DataflowAnalysisState)
     parse_variables!(stmt.expr, state)
+    return nothing
+end
+function parse_variables!(stmt::TrackedQuantity, state::DataflowAnalysisState)
+    if stmt.name in state.skippable_tqs
+        state.enclosing_skippable_tq[] = stmt.name
+        parse_variables!(stmt.expr, state)
+        state.enclosing_skippable_tq[] = nothing
+    else
+        parse_variables!(stmt.expr, state)
+    end
+    mark_lhs_symbol!(state, stmt.name)
+    push!(state.tq_syms, stmt.name)
     return nothing
 end
 function parse_variables!(stmt::ReturnStatement, state::DataflowAnalysisState)
@@ -187,63 +368,121 @@ function parse_variables!(expr::WrenExpr, state::DataflowAnalysisState)
     return nothing
 end
 
-reconstruct_statement(@nospecialize(x::Any), ::Set{Symbol}) = x
-reconstruct_statement(::T, ::Set{Symbol}) where {T<:AbstractWrenExpr} =
-    _issue_error("unhandled node of type $(T) in reconstruct_statement")
-function reconstruct_statement(stmt::Sample, required_syms::Set{Symbol})
-    return Accessors.@set stmt.lhs_is_reused = stmt.lhs_top_level_symbol in required_syms
+struct DataflowAnalysisResult
+    required_syms::Set{Symbol}
+    # For each tracked quantity that is not required, the other tracked quantities
+    # whose evaluation needs its value
+    tq_dependents::Dict{Symbol,Vector{Symbol}}
 end
-reconstruct_statement(stmt::Observe, ::Set{Symbol}) = stmt
+
+reconstruct_statement(@nospecialize(x::Any), ::DataflowAnalysisResult) = x
+reconstruct_statement(::T, ::DataflowAnalysisResult) where {T<:AbstractWrenExpr} =
+    @_issue_error("unhandled node of type $(T) in reconstruct_statement")
+function reconstruct_statement(stmt::Sample, result::DataflowAnalysisResult)
+    lhs_is_reused = stmt.lhs_top_level_symbol in result.required_syms
+    return Accessors.@set stmt.lhs_is_reused = lhs_is_reused
+end
+reconstruct_statement(stmt::Observe, ::DataflowAnalysisResult) = stmt
+# The expression of a TrackedQuantity cannot contain Samples.
+function reconstruct_statement(stmt::TrackedQuantity, result::DataflowAnalysisResult)
+    always_evaluated = stmt.name in result.required_syms
+    tqs_triggering_evaluation = get(result.tq_dependents, stmt.name, Symbol[])
+    return TrackedQuantity(
+        stmt.name,
+        stmt.expr,
+        always_evaluated,
+        tqs_triggering_evaluation,
+    )
+end
 # The contents of an OtherStatement are not lowered, so they can't contain Samples.
-reconstruct_statement(stmt::OtherStatement, ::Set{Symbol}) = stmt
-function reconstruct_statement(stmt::IID, required_syms::Set{Symbol})
-    return Accessors.@set stmt.tilde = reconstruct_statement(stmt.tilde, required_syms)
+reconstruct_statement(stmt::OtherStatement, ::DataflowAnalysisResult) = stmt
+function reconstruct_statement(stmt::IID, result::DataflowAnalysisResult)
+    return Accessors.@set stmt.tilde = reconstruct_statement(stmt.tilde, result)
 end
-function reconstruct_statement(stmt::Batch, required_syms::Set{Symbol})
-    return Accessors.@set stmt.body = reconstruct_statement(stmt.body, required_syms)
+function reconstruct_statement(stmt::Batch, result::DataflowAnalysisResult)
+    return Accessors.@set stmt.body = reconstruct_statement(stmt.body, result)
 end
-function reconstruct_statement(stmt::AddLogLikelihood, required_syms::Set{Symbol})
-    return Accessors.@set stmt.expr = reconstruct_statement(stmt.expr, required_syms)
+function reconstruct_statement(stmt::AddLogLikelihood, result::DataflowAnalysisResult)
+    return Accessors.@set stmt.expr = reconstruct_statement(stmt.expr, result)
 end
-function reconstruct_statement(stmt::ReturnStatement, required_syms::Set{Symbol})
-    return Accessors.@set stmt.expr = reconstruct_statement(stmt.expr, required_syms)
+function reconstruct_statement(stmt::ReturnStatement, result::DataflowAnalysisResult)
+    return Accessors.@set stmt.expr = reconstruct_statement(stmt.expr, result)
 end
-function reconstruct_statement(expr::WrenExpr, required_syms::Set{Symbol})
-    new_args = map(arg -> reconstruct_statement(arg, required_syms), expr.args)
+function reconstruct_statement(expr::WrenExpr, result::DataflowAnalysisResult)
+    new_args = map(arg -> reconstruct_statement(arg, result), expr.args)
     return WrenExpr(expr.head, new_args)
+end
+
+function analyse_dataflow_once(
+    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}},
+    args::Set{Symbol},
+    skippable_tqs::Set{Symbol},
+)
+    state = DataflowAnalysisState(args, skippable_tqs)
+    for stmt in stmts
+        parse_variables!(stmt, state)
+    end
+    # A skippable tracked quantity is only evaluated alongside the tracked quantities
+    # that depend on it, but any sampled variable it uses must always be bound.
+    for used_syms in values(state.tq_uses)
+        union!(state.required_syms, intersect(used_syms, state.sample_syms))
+    end
+    return state
+end
+
+# Each pass can only add tracked quantities to `skippable_tqs`, and there are finitely
+# many of them, so the loop terminates.
+function analyse_dataflow(
+    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}},
+    args::Set{Symbol},
+)
+    skippable_tqs = Set{Symbol}()
+    while true
+        state = analyse_dataflow_once(stmts, args, skippable_tqs)
+        unrequired_tqs = setdiff(state.tq_syms, state.required_syms)
+        if unrequired_tqs == skippable_tqs
+            @debug "Dataflow analysis" lhs_syms=state.lhs_syms required_syms=state.required_syms tq_uses=state.tq_uses args_to_copy=state.args_to_copy
+            return state
+        end
+        skippable_tqs = unrequired_tqs
+    end
 end
 
 function get_required_syms_and_args(
     stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}},
     args::Set{Symbol},
 )
-    state = DataflowAnalysisState(
-        Set{Symbol}(),
-        Set{Symbol}(),
-        args,
-        Set{Symbol}(),
-        Set{Symbol}(),
-    )
-
-    # Populate the sets in `state`.
-    for stmt in stmts
-        parse_variables!(stmt, state)
-    end
-
-    if WREN_COMPILATION_DEBUG[]
-        @info "[dataflow.jl] lhs_syms = $(state.lhs_syms)"
-        @info "[dataflow.jl] required_syms = $(state.required_syms)"
-        @info "[dataflow.jl] args_to_copy = $(state.args_to_copy)"
-    end
-
+    state = analyse_dataflow(stmts, args)
     return state.required_syms, state.args_to_copy
+end
+
+# The dependents of `tq` are the tracked quantities whose expressions use `tq`, directly
+# or through other skippable tracked quantities.
+function get_tq_dependents(state::DataflowAnalysisState)
+    tq_dependents = Dict{Symbol,Vector{Symbol}}()
+    for tq in state.skippable_tqs
+        dependents = Set{Symbol}()
+        frontier = [tq]
+        while !isempty(frontier)
+            used_tq = pop!(frontier)
+            for (user_tq, used_syms) in state.tq_uses
+                if used_tq in used_syms && user_tq != tq && !(user_tq in dependents)
+                    push!(dependents, user_tq)
+                    push!(frontier, user_tq)
+                end
+            end
+        end
+        tq_dependents[tq] = sort!(collect(dependents))
+    end
+    return tq_dependents
 end
 
 function run_dataflow_analysis(
     stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}},
     args::Set{Symbol},
 )
-    required_syms, args_to_copy = get_required_syms_and_args(stmts, args)
-    new_stmts = map(stmt -> reconstruct_statement(stmt, required_syms), stmts)
-    return Vector{Union{AbstractWrenExpr,LineNumberNode}}(new_stmts), args_to_copy
+    state = analyse_dataflow(stmts, args)
+    result = DataflowAnalysisResult(state.required_syms, get_tq_dependents(state))
+    new_stmts = map(stmt -> reconstruct_statement(stmt, result), stmts)
+    return Vector{Union{AbstractWrenExpr,LineNumberNode}}(new_stmts), state.args_to_copy
 end

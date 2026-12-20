@@ -37,7 +37,13 @@ function _iid_logdensityof(dist::Normal, x::AbstractArray)
     μ = dist.μ
     _, _, σ = promote(zero(eltype(x)), μ, dist.σ)
     inv_σ = inv(float(σ))
-    z2 = sum(xi -> abs2((xi - μ) * inv_σ), x; init=zero(inv_σ))
+    z2 = if within_compile()
+        # See https://github.com/JuliaBayes/Wren.jl/pull/369
+        _sum_or_zero(abs2, x .- μ, zero(inv_σ)) * abs2(inv_σ)
+    else
+        # Outside of Reactant this is better as we avoid allocating `x .- μ`
+        _sum_or_zero(xi -> abs2((xi - μ) * inv_σ), x, zero(inv_σ))
+    end
     lognorm = logdensityof(dist, oftype(z2, μ))
     return length(x) * lognorm - z2 / 2
 end
@@ -60,6 +66,7 @@ Base.rand(rng::Random.AbstractRNG, d::BatchedNormal) =
     convert.(noisetype(d), randn(rng, size(d.mu))) .* d.sigma .+ d.mu
 
 function DensityInterface.logdensityof(d::BatchedNormal, x::AbstractArray{<:Number})
+    _check_size(d, x)
     # Benchmarks @ https://github.com/JuliaBayes/Wren.jl/issues/99
     mu, sigma = d.mu, d.sigma
     # Promote so that integer data or parameters still give a float result.
@@ -83,6 +90,7 @@ function DensityInterface.logdensityof(
     d::BatchedNormal{<:AbstractArray,<:AbstractFill},
     x::AbstractArray{<:Number},
 )
+    _check_size(d, x)
     mu, sigma = d.mu, getindex_value(d.sigma)
     T = float(promote_type(eltype(x), eltype(mu), typeof(sigma)))
     sqdist = if within_compile()

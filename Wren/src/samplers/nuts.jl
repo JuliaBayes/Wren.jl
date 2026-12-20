@@ -2,74 +2,61 @@ using Random: Random
 import DifferentiationInterface as DI
 using EnzymeCore: Reverse
 using FlexiChains: VNChain
-using AbstractMCMC: AbstractMCMC
 using DynamicHMC: DynamicHMC
-using Term.Progress: ProgressBar, ProgressJob, addjob!, update!, start!, stop!, render
+using MCMCProgress:
+    MCMCProgress, RunProgress, Determinate, advance!, chain_at, close_phase!, open_phase!
 
-# Channel message types
-struct StatusUpdate
-    chain::Int
-    text::String
-end
-struct ProgressUpdate
-    chain::Int
-    step::Int
-    total::Int
-end
-struct ErrorUpdate
-    chain::Int
-end
-const ChannelMsg = Union{StatusUpdate,ProgressUpdate,ErrorUpdate}
+mutable struct ChainReporter
+    const run::RunProgress
+    const chain_index::Int
+    phase::Union{MCMCProgress.Phase,Nothing}
+    warmup_phase_counter::Int
 
-# Custom DynamicHMC reporter that sends progress updates through a channel.
-mutable struct ChannelReporter
-    const channel::Channel{ChannelMsg}
-    const chain::Int
-    const update_every::Int
+    ChainReporter(run, chain_index) = new(run, chain_index, nothing, 0)
 end
 
-mutable struct ChannelMCMCReporter
-    const channel::Channel{ChannelMsg}
-    const chain::Int
-    const update_every::Int
-    const total_steps::Int
-    const currently_warmup::Bool
-end
-
-function DynamicHMC.report(r::ChannelReporter, msg::AbstractString; meta...)
-    put!(r.channel, StatusUpdate(r.chain, msg))
-end
-function DynamicHMC.report(r::ChannelMCMCReporter, msg::AbstractString; meta...)
-    put!(r.channel, StatusUpdate(r.chain, msg))
-end
 function DynamicHMC.make_mcmc_reporter(
-    r::ChannelReporter,
+    reporter::ChainReporter,
     total_steps::Integer;
     currently_warmup::Bool=false,
     meta...,
 )
-    if currently_warmup
-        tuning = get(meta, :tuning, "warmup")
-        put!(r.channel, StatusUpdate(r.chain, "Warmup ($tuning, $total_steps steps)"))
+    close_phases!(reporter)
+    label = if currently_warmup
+        reporter.warmup_phase_counter += 1
+        "Warmup stage $(reporter.warmup_phase_counter)"
+    else
+        "Sampling"
     end
-    ChannelMCMCReporter(r.channel, r.chain, r.update_every, total_steps, currently_warmup)
+    chain_progress = chain_at(reporter.run, reporter.chain_index)
+    reporter.phase = open_phase!(chain_progress, label, Determinate(total_steps))
+    return reporter
 end
-function DynamicHMC.report(r::ChannelMCMCReporter, step::Integer; meta...)
-    r.currently_warmup && return nothing
-    if step % r.update_every == 0 || step == r.total_steps
-        put!(r.channel, ProgressUpdate(r.chain, step, r.total_steps))
-    end
+
+DynamicHMC.report(reporter::ChainReporter, step::Integer; meta...) =
+    advance!(reporter.phase, step)
+
+DynamicHMC.report(::ChainReporter, ::AbstractString; meta...) = nothing
+
+function close_phases!(reporter::ChainReporter)
+    reporter.phase === nothing || close_phase!(reporter.phase)
+    reporter.phase = nothing
+    return nothing
 end
+close_phases!(::DynamicHMC.NoProgressReport) = nothing
 
 """
     nuts(
         [rng::Random.AbstractRNG=default_rng()],
-        model::WrenCore.Model,
+        model::Model,
         niters::Integer,
         nchains::Integer=1;
         adtype::DI.AbstractADType=DI.AutoEnzyme(; mode=Enzyme.Reverse),
-        progress::Bool=true,
+        progress::ProgressSpec=true,
         reduce_copies::Bool=true,
+        track=AllQuantities(),
+        init=nothing,
+        initial_stepsize::Union{Nothing,Real}=nothing,
         dynamichmc_kwargs...
     ) -> FlexiChains.VNChain
 
@@ -77,16 +64,33 @@ No U-Turn Sampler (NUTS) for a Wren model. All `dynamichmc_kwargs` are passed to
 [`DynamicHMC.mcmc_with_warmup`](@extref), allowing you to customise the warmup and sampling
 behaviour.
 
+Each chain starts from an independent prior draw by default. Use `init` to select an
+[`AbstractInitialization`](@ref) policy. Anything else passed as `init`, such as a
+`VarNamedTuple` or a latent source, is treated as `FindFiniteDensity(init)`.
+`initial_stepsize` replaces the default initial step-size search.
+
 `reduce_copies` is passed to [`VecModel`](@ref): when sampling with Enzyme, it skips copies
 of model arguments that turn out not to be needed (see [`reduce_copies`](@ref)).
+
+Configure `progress` displays by passing a backend, or several as a tuple. The default
+`progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and
+setting `progress=false` skips progress displays.
+
+By default, all tracked quantities will be included in the returned chain. To include only
+one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
+none, pass `track=false` or an empty tuple. Note that tracked quantities are not evaluated
+during the log-density step, but only once per iteration.
 """
 function nuts(
-    model::WrenCore.Model,
+    model::Model,
     niters::Integer,
     nchains::Integer=1;
     adtype::DI.AbstractADType=DI.AutoEnzyme(; mode=Reverse),
-    progress::Bool=true,
+    progress::ProgressSpec=true,
     reduce_copies::Bool=true,
+    track=AllQuantities(),
+    init=nothing,
+    initial_stepsize::Union{Nothing,Real}=nothing,
     dynamichmc_kwargs...,
 )
     return nuts(
@@ -97,118 +101,116 @@ function nuts(
         adtype,
         progress,
         reduce_copies,
+        track,
+        init,
+        initial_stepsize,
         dynamichmc_kwargs...,
     )
 end
 function nuts(
     rng::Random.AbstractRNG,
-    model::WrenCore.Model,
+    model::Model,
     niters::Integer,
     nchains::Integer=1;
     adtype::DI.AbstractADType=DI.AutoEnzyme(; mode=Reverse),
-    progress::Bool=true,
+    progress::ProgressSpec=true,
     reduce_copies::Bool=true,
+    track=AllQuantities(),
+    init=nothing,
+    initial_stepsize::Union{Nothing,Real}=nothing,
     dynamichmc_kwargs...,
 )
+    backends = progress_backends(progress)
+    print_progress_statements = !isempty(backends)
+
+    haskey(dynamichmc_kwargs, :initialization) && throw(
+        ArgumentError(
+            "Use `init` for starting points and `initial_stepsize` for the step size.",
+        ),
+    )
+    tq_spec = WrenCore.to_tq_spec(track)
+    initial_stepsize = initial_stepsize === nothing ? nothing : Float64(initial_stepsize)
+    init = init === nothing ? nothing : WrenCore.to_initialization(init)
+    source = init === nothing ? WrenCore.FromPrior() : WrenCore._initial_source(init)
     # AD preparation
-    if progress
+    if print_progress_statements
         t = time()
-        print("Doing AD preparation... ")
+        print(stderr, "Doing AD preparation... ")
     end
-    vm_single = WrenCore.VecModel(model, adtype; reduce_copies)
-    if progress
-        println("done in $(round(time() - t, digits=2)) seconds.")
+    vm_single = WrenCore.VecModel(model, adtype; reduce_copies, latent_source=source)
+    if print_progress_statements
+        println(stderr, "done in $(round(time() - t, digits=2)) seconds.")
         t = time()
     end
 
     Random.seed!(Random.TaskLocalRNG(), rand(rng, UInt64))
 
-    if progress
-        pbar = ProgressBar(; columns=:default, transient=false)
-        channel = Channel{ChannelMsg}(nchains * 2)
-        update_every = max(1, niters ÷ 100)
+    # Sources can contain mutable RNGs, so draw initial points before spawning tasks.
+    starts =
+        init === nothing ? nothing :
+        [WrenCore._initial_position(vm_single, init) for _ in 1:nchains]
+
+    t = time()
+    label = "Sampling $(model.name)"
+    outputs = with_progress(backends, label, nchains) do run
+        tasks = @sync [
+            Threads.@spawn _nuts_chain(
+                vm_single,
+                niters,
+                run,
+                j;
+                track=tq_spec,
+                q=starts === nothing ? nothing : starts[j],
+                initial_stepsize,
+                dynamichmc_kwargs...,
+            ) for j in 1:nchains
+        ]
+        fetch.(tasks)
     end
 
-    tasks = [
-        Threads.@spawn begin
-            vm = WrenCore._copy_for_thread(vm_single)
-            reporter = if progress
-                ChannelReporter(channel, j, update_every)
-            else
-                DynamicHMC.NoProgressReport()
-            end
-            try
-                results = DynamicHMC.mcmc_with_warmup(
-                    Random.TaskLocalRNG(),
-                    vm,
-                    niters;
-                    reporter,
-                    dynamichmc_kwargs...,
-                )
-                to_draws(results, vm)
-            catch e
-                if progress
-                    put!(channel, ErrorUpdate(j))
-                end
-                rethrow()
-            end
-        end for j in 1:nchains
-    ]
-
-    if progress
-        # One status job per chain (shows warmup text), one sampling job per chain
-        status_jobs = Dict{Int,ProgressJob}()
-        sampling_jobs = Dict{Int,ProgressJob}()
-        chains_done = Set{Int}()
-
-        start!(pbar)
-        while length(chains_done) < nchains
-            msg = take!(channel)
-            if msg isa ErrorUpdate
-                push!(chains_done, msg.chain)
-            elseif msg isa StatusUpdate
-                j = msg.chain
-                if !haskey(status_jobs, j)
-                    status_jobs[j] =
-                        addjob!(pbar; N=1, description="Chain $j/$nchains: $(msg.text)")
-                else
-                    status_jobs[j].description = "Chain $j/$nchains: $(msg.text)"
-                end
-            elseif msg isa ProgressUpdate
-                j = msg.chain
-                if !haskey(sampling_jobs, j)
-                    # Warmup is done; mark status job as complete
-                    if haskey(status_jobs, j)
-                        status_jobs[j].description = "Chain $j/$nchains: Warmup done"
-                        update!(status_jobs[j]; i=1)
-                    end
-                    sampling_jobs[j] = addjob!(
-                        pbar;
-                        N=msg.total,
-                        description="Sampling (chain $j/$nchains)",
-                    )
-                end
-                update!(sampling_jobs[j]; i=msg.step)
-                if msg.step == msg.total
-                    push!(chains_done, j)
-                end
-            end
-            render(pbar)
-        end
-        stop!(pbar)
-    end
-
-    if progress
-        println("Sampling done in $(round(time() - t, digits=2)) seconds.")
+    if print_progress_statements
+        println(stderr, "Sampling done in $(round(time() - t, digits=2)) seconds.")
         t = time()
-        print("Constructing chain... ")
+        print(stderr, "Constructing chain... ")
     end
-    draws = reduce(hcat, fetch.(tasks))
-    chn = AbstractMCMC.from_samples(VNChain, draws)
-    if progress
-        println("took $(round(time() - t, digits=2)) seconds")
+    model_results = stack(first.(outputs))
+    stats = stack(last.(outputs))
+    chn = WrenCore.to_flexichain(model_results, stats)
+    if print_progress_statements
+        println(stderr, "took $(round(time() - t, digits=2)) seconds")
     end
     return chn
+end
+
+function _nuts_chain(
+    vm_single::WrenCore.VecModel,
+    niters::Integer,
+    run,
+    j::Integer;
+    track::WrenCore.TrackedQuantitySpec,
+    q,
+    initial_stepsize,
+    warmup_stages=initial_stepsize === nothing ? DynamicHMC.default_warmup_stages() :
+                  DynamicHMC.default_warmup_stages(; stepsize_search=nothing),
+    dynamichmc_kwargs...,
+)
+    vm = WrenCore._copy_for_thread(vm_single)
+    rng = Random.TaskLocalRNG()
+    if q === nothing
+        q = WrenCore.vector_parameters(vm, WrenCore.FromPrior(rng))
+    end
+    reporter = run === nothing ? DynamicHMC.NoProgressReport() : ChainReporter(run, j)
+    results = DynamicHMC.mcmc_with_warmup(
+        rng,
+        vm,
+        niters;
+        reporter,
+        initialization=(; q, ϵ=initial_stepsize),
+        warmup_stages,
+        dynamichmc_kwargs...,
+    )
+    close_phases!(reporter)
+    return _nuts_results_and_stats(results, vm, track)
 end
 
 function _nuts_stats(tree_stat, step_size)
@@ -222,10 +224,15 @@ function _nuts_stats(tree_stat, step_size)
         log_density=tree_stat.π,
     )
 end
-function to_draws(results::NamedTuple, vecmodel::WrenCore.VecModel)
+function _nuts_results_and_stats(
+    results::NamedTuple,
+    vecmodel::WrenCore.VecModel,
+    track::WrenCore.TrackedQuantitySpec,
+)
     ϵ = results.ϵ
-    return [
-        Draw(col, vecmodel, _nuts_stats(ts, ϵ)) for
-        (col, ts) in zip(eachcol(results.posterior_matrix), results.tree_statistics)
+    model_results = [
+        WrenCore.simulate(vecmodel, col; track) for col in eachcol(results.posterior_matrix)
     ]
+    stats = [_nuts_stats(ts, ϵ) for ts in results.tree_statistics]
+    return model_results, stats
 end
