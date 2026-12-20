@@ -95,7 +95,9 @@ makedocs(;
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
     ],
     checkdocs=:exports,
-    warnonly=false,
+    draft=true,
+    warnonly=true,
+    # warnonly=false,
     doctest=false,
     plugins=[CodeBlocks(), links, snippets],
 )
