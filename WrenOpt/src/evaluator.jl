@@ -115,5 +115,5 @@ function prepare_evaluator(model, original, stmts, scope)
         end
         last.evaluate
     end
-    return WrenCore.EvaluationFn(PreparedEvaluator(evaluate, Tuple(data)))
+    return PreparedEvaluator(evaluate, Tuple(data))
 end

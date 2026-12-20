@@ -10,6 +10,29 @@ import Enzyme, ForwardDiff, Reactant
 
 const IntegerPoisson = Poisson{Int}
 
+struct ShiftedPenalty{M,T}
+    mean::M
+    scale::T
+end
+function WrenCore.logdensityof(d::ShiftedPenalty, y)
+    (; mean, scale) = d
+    return sum(@. -abs2(y - mean) / scale - log(scale) - log(y + 1))
+end
+
+@wren function residuals(μ)
+    σ ~ Exponential()
+    y ~ ShiftedPenalty(μ, σ)
+    return y
+end
+
+struct BranchedPenalty{T}
+    mean::T
+end
+function WrenCore.logdensityof(d::BranchedPenalty, y)
+    d.mean < 0 && return -Inf
+    return sum(@. -abs2(y - d.mean) - log(y + 1))
+end
+
 struct Rayleigh{T} <: WrenDists.PositiveUnivariateDist
     scale::T
 end
@@ -1640,6 +1663,47 @@ end
             optimize_model(varying_probability([0, 2])),
             VarNamedTuple(r=2.0, p=[1.0, 0.5]),
         ) ≈ logdensityof(NegativeBinomial(2.0, 0.5), 2)
+    end
+
+    @testset "Broadcast densities in conditioned models" begin
+        @wren function panel()
+            slope ~ Normal()
+            rows ~ residuals(slope)
+            return slope
+        end
+        @wren function measured_penalty(y)
+            μ ~ Normal()
+            @observe y ~ ShiftedPenalty(μ, 2.0)
+        end
+        @wren function mutable_input(y)
+            μ ~ Normal()
+            change_first!(y)
+            @observe y ~ ShiftedPenalty(μ, 2.0)
+        end
+        @wren function branched()
+            μ ~ Normal()
+            y ~ BranchedPenalty(μ)
+        end
+        y = Float64[1 4; 2 3]
+        m = panel() | (; rows=(; y))
+        fast = check_model(m)
+        vm = VecModel(fast, nothing; latent_source=FromPrior(Xoshiro(12)))
+        @test (@inferred lp(vm, vm.sample)) isa Float64
+        point = parameters(m, Xoshiro(16))
+        @test return_value(fast, point) == return_value(m, point)
+        other = (; rows=(; y=y .+ 0.25))
+        @test logjoint(fast | other, point) ≈ logjoint(m | other, point)
+        @test logjoint(optimize_model(m | other), point) ≈ logjoint(m | other, point)
+        direct = residuals(0.7) | (; y)
+        trace = check_model(direct)
+        @test return_value(simulate(trace, VarNamedTuple(σ=1.5))) == y
+        check_model(measured_penalty(y))
+        mutable_data = mutable_input(y)
+        @test optimize_model(mutable_data) === mutable_data
+        alias = residuals(0.7) | (; y, other=y)
+        @test optimize_model(alias) === alias
+        conditional = branched() | (; y)
+        @test optimize_model(conditional) === conditional
     end
 
     @testset "Gaussian regression" begin

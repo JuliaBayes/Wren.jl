@@ -222,6 +222,33 @@ the vector itself, it might change those readings. WrenOpt leaves that calculati
 and its aliases alone. A macro with hidden dependencies can still prevent the
 whole rewrite. Exact inference requires all factors to be accounted for.
 
+### Can WrenOpt see inside a custom likelihood?
+
+The model graph contains a call to a distribution constructor. The arithmetic
+can live in a separate `logdensityof` method. For example, a density for a
+vector of LogNormal observations might contain the following sum.
+
+```julia
+sum(@. -0.5 * abs2((log(y) - μ) / σ) - log(y) - log(σ) - 0.9189385332046727)
+```
+
+With fixed observations, `log(y)` depends only on the data. A scalar
+`log(σ)` changes once per proposal. The squared residual changes on every row.
+The [tracer](src/trace.jl) separates those three costs. The native evaluator
+can accumulate the terms directly and skip allocating a vector of scores.
+
+At setup WrenOpt reads Julia's lowered code for a single method. It follows
+field reads, arithmetic and a short list of functions through one broadcast
+and a final sum. It never runs the model to guess which branch it will take.
+A branch, an unknown call or ambiguous dispatch keeps the original method.
+
+This rule covers a direct observation or a conditioned array, including a
+conditioned site one `@wren` submodel deep. The actual constructor still runs.
+A submodel uses the prepared code only when its evaluator matches the definition
+WrenOpt inspected. The current rule requires dense `Float64` data and distribution
+fields that are scalars or arrays of the same shape. Reactant uses the original
+density. Changing a method requires a fresh call to `optimize_model`.
+
 ### How does WrenOpt choose a calculation?
 
 WrenOpt rewrites a likelihood sum until no local rule applies. For example,

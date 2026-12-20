@@ -144,6 +144,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
 end
 
 include("evaluator.jl")
+include("trace.jl")
 include("conjugacy.jl")
 include("linear.jl")
 include("matching.jl")
@@ -204,7 +205,7 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
         )
         scope === nothing && return model
         stmts = rewrite(scope, parts.safe; threaded)
-        stmts[parts.blocked] = original[parts.blocked]
+        trace_blocked!(stmts, scope, original, parts)
     else
         stmts = rewrite(scope, original; threaded)
     end
@@ -217,7 +218,7 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
     if !changed
         return existing === nothing ? model : rebuild(model, scope, original)
     end
-    evaluator = prepare_evaluator(model, original, stmts, scope)
+    evaluator = WrenCore.EvaluationFn(prepare_evaluator(model, original, stmts, scope))
     return rebuild(model, scope, stmts; evaluator)
 end
 

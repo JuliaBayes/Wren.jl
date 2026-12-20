@@ -62,7 +62,12 @@ function analyze(
     partial || (plain && all(plain_data, values(args))) || return nothing
     # Unknown conditioned objects may not support copying. They and any
     # potentially aliased observations remain on the original path.
-    snapshot = plain ? deepcopy(conditioned) : conditioned
+    nested =
+        plain || all(
+            v -> plain_data(v) || (v isa NamedTuple && all(plain_data, values(v))),
+            values(conditioned),
+        )
+    snapshot = nested ? deepcopy(conditioned) : conditioned
     drop_constants = aggressive && isbits(conditioned) && !early_return
     scope = Scope(mod, args, snapshot, aggressive, drop_constants)
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
@@ -154,7 +159,7 @@ function independent_statements(model, stmts)
     # A placeholder keeps statement positions and the implicit return intact.
     safe = copy(stmts)
     safe[blocked] .= Ref(OtherStatement(nothing))
-    return (; safe, blocked, early_return)
+    return (; safe, blocked, early_return, users, writes=scope.writes)
 end
 
 function connect!(edges, indices)
