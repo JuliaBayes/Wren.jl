@@ -137,6 +137,35 @@ their coordinates. Conditioning on arrays also disables the coordinate change.
 Weak observations can favor noncentering. Strong observations can favor the
 original coordinates. Compare effective samples per second on your model.
 
+### Indexed Normal draws
+
+The same change of variables applies when the mean is the previous state.
+
+```julia
+h = zeros(n)
+h[1] ~ Normal(0.0, σ)
+for i in 2:n
+    h[i] ~ Normal(h[i-1], σ)
+end
+```
+
+By default, the sampler still sees `h`. For native score and gradient calls,
+WrenOpt checks that Wren maps these sites to consecutive scalar entries in the
+parameter vector. It can then read one block, restore the states and compute
+the common Normal normalization once. The same rule works for a shared mean.
+It does not depend on the observation model.
+
+With `aggressive=true` and a sampled positive scale, the sampler sees
+`z[1] = h[1] / σ` and `z[i] = (h[i] - h[i-1]) / σ`. Restoring each state
+only needs the preceding state and the current increment. The Jacobian is
+triangular with diagonal `σ`, so its log determinant is `n * log(σ)`.
+This gives the same target as independent standard Normal increments and
+`h = cumsum(σ .* z)`. The model still records and returns `h` in its original units.
+
+The block calculation requires a local `Vector{Float64}`, a unit range and
+one draw per iteration. Other layouts and Reactant use the scalar sites.
+They use the same coordinate map when noncentering applies.
+
 ## Which calculations can disappear?
 
 A model can convert fixed observations before scoring them.

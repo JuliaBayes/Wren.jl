@@ -335,7 +335,13 @@ end
 
 function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false)
     loop = observation_loop(scope, stmt)
-    loop === nothing && return penalty_loop(scope, stmt)
+    if loop === nothing
+        if !(stmt isa Batch) && !isempty(scope.buffers)
+            plan = normal_loop(scope, stmt, output, previous)
+            plan === nothing || return plan
+        end
+        return penalty_loop(scope, stmt)
+    end
     (; site, idx, y) = loop
     length(y) > 1 || return stmt
     D = distribution(scope, site.rhs)

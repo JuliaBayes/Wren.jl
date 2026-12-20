@@ -25,6 +25,7 @@ export optimize_model, posterior, marginalize
 
 include("analysis.jl")
 include("coordinates.jl")
+include("transitions.jl")
 include("statistics.jl")
 include("regression.jl")
 include("predictors.jl")
@@ -93,6 +94,14 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         active = true
         rhs = Expr(:call, stmt.rhs.args..., :($score_only($accs)))
         stmt = WrenCore._with_rhs(stmt, rhs)
+    elseif stmt isa NormalLoop || (
+        stmt isa Sample && isexpr(stmt.rhs, :call) && first(stmt.rhs.args) === Innovation
+    )
+        # A vector input or output needs the coordinate map. Model-space
+        # evaluations can keep the original scalar distributions.
+        active = :(
+            $source isa $(WrenCore.FromVector) || $space isa $(WrenCore.UnconstrainedSpace)
+        )
     elseif r.original isa TrackedQuantity && isexpr(stmt, :(=))
         # A tracked effect can be lazy only while its sole reader scores it.
         active = :($score_only($accs))
@@ -136,8 +145,8 @@ prepare large independent summaries in parallel. Use `threaded=false` for
 serial preparation. Evaluation of the resulting model is the same either way.
 
 Set `aggressive=true` for posterior inference. This permits dropping fixed
-likelihood terms, reordering arithmetic and noncentering groups of Normal
-effects. Named draws keep their original units. Sampler coordinates, scores
+likelihood terms, reordering arithmetic and noncentering Normal effects
+and random walks. Named draws keep their original units. Sampler coordinates, scores
 and gradients can change. Convert points between models through `parameters`
 and `vector_parameters`. Call `optimize_model` again with the default to
 restore the full score and original coordinates. Use the default for

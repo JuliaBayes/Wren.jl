@@ -266,6 +266,101 @@ end
         @test optimize_model(m; aggressive=true) === m
     end
 
+    @testset "Indexed Normal draws" begin
+        @wren function states(y)
+            s ~ Exponential()
+            h = zeros(length(y))
+            h[1] ~ Normal(0.0, s)
+            for i in 2:length(y)
+                h[i] ~ Normal(h[i-1], s)
+            end
+            @track total = sum(h)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(h[i], 0.75)
+            end
+            return h
+        end
+        @wren function shocks(y)
+            s ~ Exponential()
+            @iid z ~ Normal() size=length(y)
+            h = cumsum(s .* z)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(h[i], 0.75)
+            end
+        end
+        y = [0.2, 0.1, -0.5, 0.4]
+        model = states(y)
+        check_model(model)
+        fast = optimize_model(model; aggressive=true)
+        @test parameters(fast, Xoshiro(42)) == parameters(model, Xoshiro(42))
+        values = VarNamedTuple(s=0.5, h=[1.0, 0.5, 0.0, 0.25])
+        v = [log(0.5), 2.0, -1.0, -1.0, 0.5]
+        reference =
+            VecModel(shocks(y), AutoForwardDiff(); latent_source=FromPrior(Xoshiro(43)))
+        for ad in (DEFAULT_AD, REACTANT_AD)
+            vm = VecModel(fast, ad; latent_source=FromValues(values))
+            @test vm.sample ≈ v
+            @test vector_parameters(vm, values) ≈ v
+            @test return_value(vm, v) ≈ values[@vn(h)]
+            @test parameters(vm, v)[@vn(h[3])] ≈ 0.0
+            @test tracked_quantities(simulate(vm, v)) == tracked_quantities(model, values)
+            @test logprior(simulate(vm, v)) ≈ logprior(model, values)
+            for point in (v, v .+ 0.3)
+                expected, gradient = lp_and_grad(reference, point)
+                actual, result = lp_and_grad(vm, point)
+                @test actual ≈ expected
+                @test result ≈ gradient
+            end
+        end
+        full = VecModel(optimize_model(fast), nothing; latent_source=FromValues(values))
+        @test full.sample ≈ [log(0.5), 1.0, 0.5, 0.0, 0.25]
+        fixed = (; h=values[@vn(h)])
+        @test logjoint(fast | fixed, values) ≈ logjoint(model | fixed, values)
+
+        @wren function independent(n)
+            μ ~ Normal()
+            h = zeros(n)
+            for i in eachindex(h)
+                h[i] ~ Normal(μ, 1.5)
+            end
+            return h
+        end
+        check_model(independent(5); backends=(DEFAULT_AD,))
+        vm = VecModel(optimize_model(independent(2)), nothing)
+        @test isfinite(lp(vm, [0.0, 1.5e154, 1.5e154]))
+
+        @wren function short_group()
+            s ~ Exponential()
+            x = zeros(1)
+            for i in eachindex(x)
+                x[i] ~ Normal(0.0, s)
+            end
+        end
+        small = VecModel(optimize_model(short_group(); aggressive=true), nothing)
+        @test lp(small, Real[0.0, 1]) ≈ lp(small, [0.0, 1.0])
+        @test lp(small, Float16[0, 300]) ≈ lp(small, [0.0, 300.0]) rtol=1e-5
+
+        @wren function empty_group(n)
+            x = zeros(n)
+            for i in eachindex(x)
+                x[i] ~ Normal(μ, 1.0)
+            end
+            μ ~ Normal()
+        end
+        empty = empty_group(0)
+        @test lp(VecModel(optimize_model(empty), nothing), [0.3]) ≈
+              lp(VecModel(empty, nothing), [0.3])
+
+        @wren function varying_width(scales)
+            x = zeros(length(scales))
+            for i in eachindex(x)
+                x[i] ~ Normal(0.0, scales[i])
+            end
+        end
+        m = varying_width([1.0, 0.5])
+        @test optimize_model(m; aggressive=true) === m
+    end
+
     @testset "Reordered likelihood arithmetic" begin
         @wren function factors(x)
             a ~ Normal()

@@ -7,6 +7,14 @@ struct GroupNormal{D<:WD.Normal} <: WD.MultivariateDist
     lazy::Bool
 end
 
+# An indexed Normal uses the same change of variables, one scalar at a time.
+# Its location may depend on the states restored at earlier sites.
+struct Innovation{D<:WD.Normal} <: WD.UnivariateDist
+    prior::D
+end
+Base.rand(rng::WrenCore.AbstractRNG, d::Innovation) = rand(rng, d.prior)
+WrenCore.logdensityof(d::Innovation, x::Number) = logdensityof(d.prior, x)
+
 original_law(d::GroupNormal) = WrenCore.iid(d.prior, d.n)
 Base.size(d::GroupNormal) = (d.n,)
 Base.rand(rng::WrenCore.AbstractRNG, d::GroupNormal) = rand(rng, original_law(d))
@@ -91,8 +99,18 @@ struct Restore{D} <: Plaice.AbstractBijector
 end
 Plaice.from_unconstrained_vec(d::GroupNormal) = Restore(d)
 Plaice.to_unconstrained_vec(d::GroupNormal) = Standardize(d)
+Plaice.from_unconstrained_vec(d::Innovation) = Restore(d)
+Plaice.to_unconstrained_vec(d::Innovation) = Standardize(d)
 Plaice.inverse(t::Standardize) = Restore(t.dist)
 Plaice.inverse(t::Restore) = Standardize(t.dist)
+function Plaice.with_logabsdet_jacobian(t::Standardize{<:Innovation}, x::Number)
+    (; μ, σ) = t.dist.prior
+    return [(x - μ) / σ], -log(σ)
+end
+function Plaice.with_logabsdet_jacobian(t::Restore{<:Innovation}, z::AbstractVector)
+    (; μ, σ) = t.dist.prior
+    return μ + σ * sum(z), log(σ)
+end
 function Plaice.with_logabsdet_jacobian(t::Standardize, x::AbstractVector)
     (; μ, σ) = t.dist.prior
     return (x .- μ) ./ σ, -length(x) * log(σ)
@@ -114,12 +132,18 @@ end
     value,
     tval::WrenCore.TransformedValue{<:AbstractVector,WrenCore.AsUnconstrainedVec},
     vn,
-    d::GroupNormal,
+    d::Union{GroupNormal,Innovation},
     logjac,
     template,
     name::Val,
 )
     z = WrenCore.get_internal_value(tval)
+    if d isa Innovation
+        # Sum the length-one slice without device indexing. The restored
+        # value can have a wider type than the input vector.
+        unit = WD.Normal(zero(value), one(value))
+        return WrenCore.acclogp(acc, logjac + logdensityof(unit, sum(z)))
+    end
     ss = eltype(z) <: Integer ? sum(x -> abs2(float(x)), z) : sum(abs2, z)
     return WrenCore.acclogp(acc, logjac - (ss + d.n * oftype(ss, WD.log2π)) / 2)
 end
@@ -135,18 +159,24 @@ function noncenter(scope, stmt, site)
     D === WD.Normal && shape isa Tuple{Int} && only(shape) > 0 && length(rhs.args) == 3 ||
         return stmt
     σ = last(rhs.args)
-    σ isa Symbol && haskey(scope.samples, σ) && !haskey(scope.conditioned, σ) || return stmt
-    parameter_shape(scope, σ) == () || return stmt
+    sampled_scale(scope, σ) || return stmt
+    return WrenCore._with_rhs(site, :($GroupNormal($rhs, $(only(shape)))))
+end
+
+function sampled_scale(scope, σ)
+    σ isa Symbol && haskey(scope.samples, σ) && !haskey(scope.conditioned, σ) ||
+        return false
+    parameter_shape(scope, σ) == () || return false
     scale = site_call(scope, scope.samples[σ])
-    scale === nothing && return stmt
+    scale === nothing && return false
     if scale.D === WD.Uniform
         args = scale.rhs.args
         if length(args) > 1
             lower = fixed(scope, args[2])
-            lower isa Real && lower >= 0 || return stmt
+            lower isa Real && lower >= 0 || return false
         end
     elseif !(scale.D <: WD.PositiveUnivariateDist)
-        return stmt
+        return false
     end
-    return WrenCore._with_rhs(site, :($GroupNormal($rhs, $(only(shape)))))
+    return true
 end
