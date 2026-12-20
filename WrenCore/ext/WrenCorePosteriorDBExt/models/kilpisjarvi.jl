@@ -3,7 +3,7 @@ module Kilpisjarvi
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -13,12 +13,12 @@ const data = let
 end
 
 @wren function kilpisjarvi_model(x, y, pmualpha, psalpha, pmubeta, psbeta)
-    alpha ~ WD.Normal(pmualpha, psalpha)
-    beta ~ WD.Normal(pmubeta, psbeta)
-    sigma ~ WD.PositiveFlat()
+    alpha ~ Normal(pmualpha, psalpha)
+    beta ~ Normal(pmubeta, psbeta)
+    sigma ~ PositiveFlat()
     mu = alpha .+ beta .* x
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(mu[i], sigma)
+        @observe y[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end

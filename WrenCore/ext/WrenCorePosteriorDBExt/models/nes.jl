@@ -4,14 +4,14 @@ module NES
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 @wren function nes_base(partyid7, X)
-    @iid beta ~ WD.Flat() size=size(X, 2)
-    sigma ~ WD.PositiveFlat()
+    @iid beta ~ Flat() size=size(X, 2)
+    sigma ~ PositiveFlat()
     mu = X * beta
     @batch for i in eachindex(partyid7)
-        @observe partyid7[i] ~ WD.Normal(mu[i], sigma)
+        @observe partyid7[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end

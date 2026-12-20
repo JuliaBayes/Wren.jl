@@ -5,7 +5,7 @@ module Wells
 using PosteriorDB
 using Statistics: mean
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -16,20 +16,20 @@ end
 
 # wells_dist has no separate intercept: it's the first column of `X`.
 @wren function wells_dist_model(switched, X)
-    @iid beta ~ WD.Flat() size=size(X, 2)
+    @iid beta ~ Flat() size=size(X, 2)
     logit_p = X * beta
     @batch for i in eachindex(switched)
-        @observe switched[i] ~ WD.BernoulliLogit(logit_p[i])
+        @observe switched[i] ~ BernoulliLogit(logit_p[i])
     end
     return nothing
 end
 
 @wren function wells_glm_model(switched, X)
-    alpha ~ WD.Flat()
-    @iid beta ~ WD.Flat() size=size(X, 2)
+    alpha ~ Flat()
+    @iid beta ~ Flat() size=size(X, 2)
     logit_p = alpha .+ X * beta
     @batch for i in eachindex(switched)
-        @observe switched[i] ~ WD.BernoulliLogit(logit_p[i])
+        @observe switched[i] ~ BernoulliLogit(logit_p[i])
     end
     return nothing
 end

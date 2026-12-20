@@ -1,3 +1,7 @@
+# 0.3.2
+
+Implement 13 more PosteriorDB models, including time series, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)
+
 # 0.3.1
 
 When using `VecModel`s created with Reactant, convert parameter inputs back to the type that the `lp` and `lp_and_grad` functions were compiled with. (#439)
