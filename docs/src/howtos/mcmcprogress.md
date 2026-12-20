@@ -49,3 +49,12 @@ Should you want to disable progress for the current session, there is `disable_p
 
 It's possible to pass multiple backends in a tuple `(TermBackend(), PlainTextBackend())` to sample with multiple progress displays.
 This works for both the `progress` keyword argument in `nuts` and `prior`, as well as `set_progress_backend!`.
+
+```@docs; canonical=false
+TermBackend
+ProgressLoggingBackend
+PlainTextBackend
+set_progress_backend!
+reset_progress_backend!
+disable_progress_backend!
+```
