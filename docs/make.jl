@@ -27,12 +27,12 @@ snippets = Snippets(; gallery="../gallery/src")
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
 
-# Every page in `src/gallery` except its index. These are left out of the sidebar, since
-# there may be many of them; `gallery/index.md` lists them instead.
-gallery_pages = [
+# We don't want to show every gallery page in the sidebar as it'll get quite cramped.
+# Only show it if it's the index, or one that we're on.
+hidden_gallery_pages = Documenter.hide.([
     "gallery/$f" for f in readdir(joinpath(@__DIR__, "src", "gallery")) if
     endswith(f, ".md") && f != "index.md"
-]
+])
 
 makedocs(;
     sitename="Wren.jl",
@@ -79,6 +79,7 @@ makedocs(;
             "howtos/custom-distributions.md",
             "howtos/contribute.md",
         ],
+        "Gallery" => ["gallery/index.md", hidden_gallery_pages...],
         "Explanations" => [
             "explanations/enzyme.md",
             "explanations/reactant.md",
@@ -87,7 +88,6 @@ makedocs(;
         ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
-        hide("Gallery" => "gallery/index.md", gallery_pages),
     ],
     checkdocs=:exports,
     warnonly=false,

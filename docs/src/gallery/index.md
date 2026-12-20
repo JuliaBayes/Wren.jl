@@ -1,14 +1,18 @@
-# Gallery
+# Index
 
 Example models written in Wren are showcased here, including their source code.
 Feel free to browse and try them out!
+
+## The models
 
 ```@contents
 Pages = filter(f -> endswith(f, ".md") && f != "index.md", readdir())
 Depth = 1
 ```
 
-## Testing or benchmarking the existing models here
+## For developers
+
+### Testing or benchmarking
 
 Navigate to the `gallery` folder (in the repo root) and run:
 
@@ -19,7 +23,7 @@ julia --project=. -m WrenGallery --bench [--matching REGEX]
 
 The `--matching` argument is optional and can be used to filter which models you want to run.
 
-## Adding a new model
+### Adding a new model
 
 If you want to add a new model to this gallery, follow these steps:
 
