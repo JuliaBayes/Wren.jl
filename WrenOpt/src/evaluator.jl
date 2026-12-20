@@ -60,6 +60,7 @@ function same_code(a, b)
         OtherStatement,
         ReturnStatement,
         TrackedQuantity,
+        IID,
         Sample,
     }
         return all(i -> same_code(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))

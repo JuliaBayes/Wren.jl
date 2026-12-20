@@ -1942,6 +1942,20 @@ end
         @test logjoint(b, p) != logjoint(c, p)
         @test return_value(simulate(b, p)) == [7.0, 2.0, 1.0]
         @test return_value(simulate(c, p)) == [7.0, 9.0, 1.0]
+
+        # Folding a prior scale creates a new @iid expression. The same
+        # expression can share compiled code across different group sizes.
+        @wren function effects(n, variance)
+            @iid x ~ Normal(0.0, sqrt(variance)) size=n
+        end
+        small = optimize_model(effects(2, 4.0))
+        large = optimize_model(effects(3, 4.0))
+        @test typeof(small) === typeof(large)
+        @test parameters(large, Xoshiro(42)) == parameters(effects(3, 4.0), Xoshiro(42))
+        changed = optimize_model(effects(2, 9.0))
+        point = VarNamedTuple(x=[0.1, 0.3])
+        @test logjoint(changed, point) ≈ logjoint(effects(2, 9.0), point)
+        @test logjoint(small, point) ≈ logjoint(effects(2, 4.0), point)
     end
 
     @testset "Independent summaries" begin
