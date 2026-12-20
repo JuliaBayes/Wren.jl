@@ -3,7 +3,7 @@ module SblriBLR
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -11,11 +11,11 @@ const data = let
 end
 
 @wren function sblri_blr(y, X, D)
-    @iid beta ~ WD.Normal(0.0, 10.0) size=D
-    sigma ~ WD.HalfNormal(0.0, 10.0)
+    @iid beta ~ Normal(0.0, 10.0) size=D
+    sigma ~ HalfNormal(0.0, 10.0)
     mu = X * beta
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(mu[i], sigma)
+        @observe y[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end
