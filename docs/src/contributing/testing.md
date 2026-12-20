@@ -82,8 +82,8 @@ Writing tests that are at a higher level also forces us to be critical about whe
 If you've written code that catches an edge case but you can't find a way for a user to trigger it, is that code *really* needed?
 This is related to the notion of *code coverage*.
 It's common to try to maximise coverage by adding tests that are really pointless.
-(AI agents are particulalry good at doing so.)
-However, it's just straight up better to improve code coverage by deleting code that can't be reached.
+(AI agents are *particularly* good at doing so.)
+However, it's just straight up better to improve code coverage by deleting code that is invisible to users.
 
 ### Sometimes write low-level tests
 
