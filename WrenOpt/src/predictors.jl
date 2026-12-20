@@ -151,8 +151,7 @@ function replace_columns(x, columns)
     x isa Symbol && return get(columns, x, x)
     if isexpr(x, :ref)
         source, key = x.args
-        # A length-one slice broadcasts as a scalar without scalar device indexing.
-        key isa Int && return :($source[($key):($key)])
+        key isa Int && return :($predictor_coefficient($source, $key))
         return Expr(:ref, source, replace_columns(key, columns))
     end
     isexpr(x, :call) || return x
@@ -163,6 +162,10 @@ function replace_columns(x, columns)
         replace_columns(x.args[3], columns),
     )
 end
+
+# Broadcast a length-one slice on the device. Native scalar reads need
+# neither the slice nor its reverse-mode buffer.
+predictor_coefficient(x, i) = WD.within_compile() ? x[i:i] : x[i]
 
 # Reversing a comparison negates its predictor. Orient each pair once,
 # flipping Gaussian observations or interchanging wins and losses. Keep
@@ -243,7 +246,8 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         groups = group_statistics(scope, D, rhs, y, zip(data...), trials)
         groups === nothing && return nothing
         inputs = Dict(
-            name => QuoteNode(getindex.(groups.labels, i)) for (i, name) in pairs(columns)
+            name => table_input(getindex.(groups.labels, i)) for
+            (i, name) in pairs(columns)
         )
         predictor = replace_columns(assigned, inputs)
     end
@@ -260,13 +264,33 @@ function signed_logits(X, β, intercept, y)
     design = similar(X, size(X, 1), size(X, 2) + (intercept !== nothing))
     design[:, axes(X, 2)] .= signs .* X
     intercept === nothing || (design[:, end] .= signs)
-    return :($logistic_score($(QuoteNode(design)), $β, $intercept))
+    width = static_width(X)
+    return :($logistic_score($(QuoteNode(design)), $β, $intercept, $width))
 end
 
-function logistic_score(X, β, intercept)
+# A fused dot product saves a predictor vector and its adjoint, at the
+# cost of reading across columns. Bound both the work per row (code size)
+# and the total strided work. Larger problems favor matrix multiplication.
+function static_width(X)
+    n, p = size(X)
+    return 0 < p <= 8 && n * p <= 256 ? Val(p) : nothing
+end
+
+function logistic_score(X, β, intercept, width)
     if WD.within_compile()
         η = intercept === nothing ? X * β : X[:, 1:(end-1)] * β .+ X[:, end] .* intercept
         return -sum(WD.log1pexp.(η))
+    elseif width !== nothing && length(β) == size(X, 2) - (intercept !== nothing)
+        slopes = SVector(ntuple(j -> β[j], width))
+        T = promote_type(eltype(X), eltype(β))
+        total = zero(T)
+        for i in axes(X, 1)
+            row = SVector(ntuple(j -> X[i, j], width))
+            η = dot(row, slopes)
+            intercept === nothing || (η += X[i, end] * intercept)
+            total += WD.log1pexp(η)
+        end
+        return -total
     end
     coefficients = intercept === nothing ? β : vcat(β, intercept)
     return -sum(WD.log1pexp, X * coefficients)

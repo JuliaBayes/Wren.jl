@@ -10,14 +10,14 @@ fast = optimize_model(model)
 Apply conditioning first. Use `fast` anywhere you use the original model.
 If no rule applies, `optimize_model` returns the input unchanged.
 
-| Goal                                       | Call                                                                         | What changes                         |
-|:------------------------------------------ |:---------------------------------------------------------------------------- |:------------------------------------ |
-| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)                          | The work per evaluation              |
-| Work with posterior ratios and gradients   | [`optimize_model(model; aggressive=true)`](#when-only-density-ratios-matter) | The absolute log density can change  |
-| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)                        | The distribution of the draws        |
-| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model)                   | The parameter vector and the density |
+| Goal                                       | Call                                                                         | What changes                              |
+|:------------------------------------------ |:---------------------------------------------------------------------------- |:----------------------------------------- |
+| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)                          | The work per evaluation                   |
+| Sample the same posterior                  | [`optimize_model(model; aggressive=true)`](#when-only-density-ratios-matter) | Scores and sampler coordinates can change |
+| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)                        | The distribution of the draws             |
+| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model)                   | The parameter vector and the density      |
 
-Only the last two calls change the inference problem. They require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
+The last two calls require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
 
 ## One likelihood, two ways
 
@@ -73,8 +73,8 @@ kernel = optimize_model(model; aggressive=true)
 full = optimize_model(kernel)
 ```
 
-For fixed data, the log density of `kernel` can differ from the original by an additive constant.
-The constant must be independent of **every** parameter. Log density differences and gradients stay the same up to floating-point error.
+At the same **named parameter values**, the log density of `kernel` can differ from the original by an additive constant.
+That constant must be independent of **every** parameter. The sampler can also use [different coordinates](#noncentered-group-effects).
 Use the default for absolute scores, model comparison and evidence. Keep one mode throughout a run.
 
 For the readings above, suppose the scale is fixed at 2. The Normal log likelihood becomes
@@ -100,6 +100,42 @@ These rewrites change where rounding, underflow and overflow occur. They can sav
 Dropping a coefficient that the default already precomputes mainly saves setup time.
 
 Both `posterior` and `marginalize` read the original statements and retain the normalizers required for exact inference.
+
+### Noncentered group effects
+
+Suppose a model samples a positive scale `τ` and a vector of effects.
+
+```julia
+μ ~ Normal()
+τ ~ Exponential()
+@iid a ~ Normal(μ, τ) size=J
+```
+
+In the original coordinates, a small `τ` forces all `a[j]` close to `μ`.
+In aggressive mode, [the coordinate map](src/coordinates.jl) can give the sampler
+`z[j] = (a[j] - μ) / τ`. Each `z[j]` has a standard Normal prior.
+The model still sees `a[j] = μ + τ * z[j]`.
+
+The inverse map adds `J * log(τ)` to the log density. This cancels the scale
+term in the prior. Forgetting this Jacobian would change the posterior for `τ`.
+The gradient now differentiates with respect to `z`, including the effects of
+`μ` and `τ` on every observation.
+
+**Do not reuse a raw vector across modes.** Transfer a point through its named values.
+
+```julia
+original = VecModel(model, nothing)
+optimized = VecModel(optimize_model(model; aggressive=true), nothing)
+point = parameters(original, original.sample)
+z = vector_parameters(optimized, point)
+restored = parameters(optimized, z)
+```
+
+The rule needs an unobserved, one-dimensional group and a sampled scalar scale
+with known positive support. Fixed scales and already standardized groups keep
+their coordinates. Conditioning on arrays also disables the coordinate change.
+Weak observations can favor noncentering. Strong observations can favor the
+original coordinates. Compare effective samples per second on your model.
 
 ## Which calculations can disappear?
 
@@ -141,9 +177,11 @@ after the observation. The optimizer can then remove the conversion too.
  3. [Summarization](src/statistics.jl) separates data preparation from the score at a new parameter value. [Pruning](src/simplify.jl) removes work only when its result is unused and its removal is safe.
  4. [Evaluation](src/WrenOpt.jl) lets WrenCore generate its usual evaluator. A custom accumulator can request individual observations. The evaluator keeps the original statements for that case and for changes in conditioning.
 
-The optimized model keeps the arguments, parameter coordinates, sites, tracked quantities and return values.
+The optimized model keeps the arguments, sites, tracked quantities and return values.
+The default also keeps the sampler coordinates and absolute scores.
 The private evaluator type can change. Floating-point reductions can differ in their last digits.
-The [model tests](test/runtests.jl) compare values and gradients with the original model at the same parameter vectors.
+The [model tests](test/runtests.jl) compare values and gradients at matching points.
+For noncentered effects, they differentiate the original model composed with the inverse map and its Jacobian.
 
 A model that passes the initial scan needs no separate graph traversal.
 Otherwise WrenOpt connects statements that share a binding or potentially aliased data.
@@ -154,6 +192,26 @@ WrenOpt from summarizing a separate vector of readings. If the helper receives
 the vector itself, it might change those readings. WrenOpt leaves that calculation
 and its aliases alone. A macro with hidden dependencies can still prevent the
 whole rewrite. Exact inference requires all factors to be accounted for.
+
+### How does WrenOpt choose a calculation?
+
+WrenOpt revisits a sum when folding a fixed input reveals another rule.
+In `sum(exp.(abs.(log.(x)) .- t))`, folding the logarithms exposes the absolute
+values. Folding those exposes a common shift. Only one exponential remains per proposal.
+Each step removes an operation. Unrelated statements and their summaries need no new pass.
+
+A fixed Boolean argument can also guard a regression, as in `if !prior_only`.
+WrenOpt keeps the condition and optimizes the active branch. A skipped branch
+can contain data that would fail a dimension check.
+
+For small binary regressions, a [fixed-size dot product](src/predictors.jl)
+avoids allocating both the predictor and its reverse-mode derivative.
+For larger designs, matrix multiplication usually makes better use of contiguous data.
+The choice uses the number of columns and the work across all rows.
+For [Gaussian regression](src/regression.jl), the size **after QR** matters.
+Even a large data set can leave a small triangular product.
+Reactant uses array operations in both cases. These rules use dimensions known
+at setup. They never time user code.
 
 ### What runs once?
 
@@ -317,6 +375,11 @@ and projects the centered response onto the centered covariate. Each group contr
 three squared residuals for the mean, slope and remaining variation. Either coefficient
 can be shared. Constant covariates contribute no slope residual. The same rule applies
 to `Normal(a[g[i]] + b[g[i]] * x[i], σ)` inside a loop.
+
+For an intercept per group, WrenOpt combines the within-group residuals into
+one norm when all groups share the same noise scale. A native score can read
+a tracked effect such as `a = μ .+ τ .* z` one element at a time.
+Requesting the tracked quantity still returns the full array.
 
 With several shared slopes, write `μ = a[g] .+ X * β` or
 `μ = a[g] .+ β[1] .* x .+ β[2] .* z`. Subtracting each group's means removes

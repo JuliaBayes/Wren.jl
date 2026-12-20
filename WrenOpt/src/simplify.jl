@@ -88,7 +88,7 @@ function distinct_values(data)
     return values, restore
 end
 
-function repeated_map(scope, x; summed=false)
+function repeated_map(scope, x; summed=false, nested=false)
     f = binding(scope, first(x.args))
     f in (exp, expm1, tanh, sin, cos, WD.logistic) || return x
     input = only(x.args[2].args)
@@ -100,7 +100,8 @@ function repeated_map(scope, x; summed=false)
     table = distinct_values(data)
     table === nothing && return x
     values, restore = table
-    reduced = replace_columns(syntax(input), Dict(name=>QuoteNode(values)))
+    column = nested ? table_input(values) : QuoteNode(values)
+    reduced = replace_columns(syntax(input), Dict(name=>column))
     if summed
         counts = zeros(Int, length(values))
         for i in restore
@@ -108,15 +109,39 @@ function repeated_map(scope, x; summed=false)
         end
         return :($(sum)($f.($reduced) .* $(QuoteNode(counts))))
     end
+    nested && return :($gather_input($f.($reduced), $(QuoteNode(restore))))
     return :($f.($reduced)[$(QuoteNode(restore))])
 end
+
+# The enclosing broadcast produces a fresh array. Index the distinct values
+# directly on the CPU, where a full gather would allocate a second result.
+gather_input(x, indices) = WD.within_compile() ? x[indices] : view(x, indices)
+# Use fixed-size storage only for intermediate tables. The surrounding
+# broadcast or reduction determines the public result type.
+function table_input(values)
+    length(values) <= 16 || return QuoteNode(values)
+    return :($small_table($(QuoteNode(values)), $(Val(length(values)))))
+end
+small_table(x, width) = WD.within_compile() ? x : SVector(ntuple(i -> x[i], width))
 
 # Reordering a sum can change a comparison or an integer conversion. Only
 # simplify sums in arithmetic that feeds the log likelihood directly.
 function simplify_penalty(scope, x)
     isexpr(x, :call) || return x
     f = binding(scope, first(x.args))
-    f === sum && return reduce_residuals(scope, x)
+    if f === sum
+        # A fixed inner map can expose the next one, then a summary of the
+        # entire sum. Revisit only this reduction. Each fold removes an
+        # operation, and a successful reduction is terminal.
+        while isexpr(x, :call) && binding(scope, first(x.args)) === sum
+            reduced = reduce_residuals(scope, x)
+            reduced === x || return reduced
+            folded = fold_data(scope, x)
+            folded === x && break
+            x = folded
+        end
+        return x
+    end
     f in (+, -, *, /) || return x
     args = Any[x.args...]
     for i in 2:(f===(/) ? min(2, length(args)) : length(args))

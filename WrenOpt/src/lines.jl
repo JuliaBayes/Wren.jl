@@ -114,13 +114,9 @@ function line_effect(graph, name, predictor, groups, names)
             return nothing
         scope.writes[name] == 1 && uses_of(graph, name, index) == [predictor] ||
             return nothing
-        expr = syntax(stmts[index].expr)
-        isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
-        _, shift, product = expr.args
-        isexpr(product, :call, 3) && first(product.args) === :.* || return nothing
-        _, mult, name = product.args
-        parameter_shape(scope, mult) == () && parameter_shape(scope, shift) == () ||
-            return nothing
+        parts = affine_effect(scope, syntax(stmts[index].expr))
+        parts === nothing && return nothing
+        (; name, mult, shift) = parts
     end
     prior = get(priors, name, nothing)
     prior !== nothing &&

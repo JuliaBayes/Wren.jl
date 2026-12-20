@@ -26,6 +26,7 @@ template!(data, x::WrenExpr) = WrenExpr(x.head, map(a -> template!(data, a), x.a
 template!(data, x::AddLogLikelihood) = AddLogLikelihood(x.name, template!(data, x.expr))
 template!(data, x::ReturnStatement) = ReturnStatement(template!(data, x.expr))
 template!(data, x::OtherStatement) = OtherStatement(template!(data, x.expr))
+template!(data, x::Sample) = WrenCore._with_rhs(x, template!(data, x.rhs))
 function template!(data, x::TrackedQuantity)
     return TrackedQuantity(
         x.name,
@@ -53,8 +54,14 @@ function same_code(a, b)
     typeof(a) === typeof(b) || return false
     if a isa Union{Expr,WrenExpr}
         return a.head === b.head && same_statements(a.args, b.args)
-    elseif a isa
-           Union{Rewrite,AddLogLikelihood,OtherStatement,ReturnStatement,TrackedQuantity}
+    elseif a isa Union{
+        Rewrite,
+        AddLogLikelihood,
+        OtherStatement,
+        ReturnStatement,
+        TrackedQuantity,
+        Sample,
+    }
         return all(i -> same_code(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))
     end
     return false

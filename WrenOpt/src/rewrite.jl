@@ -19,11 +19,19 @@ function rewrite(scope, stmts; threaded=true)
             output[i] = rewrite_loop(scope, stmt, output, previous, definitions, i)
         elseif stmt isa AddLogLikelihood
             fuse_penalty!(scope, output, definitions, stmt, i)
+        elseif isexpr(stmt, :if)
+            output[i] = rewrite_branch(scope, stmt)
         end
         previous = i
     end
+    inputs = nothing
     for i in eachindex(output)
         output[i] === stmts[i] || continue
+        if output[i] isa TrackedQuantity
+            inputs === nothing && (inputs = effect_inputs(output))
+            output[i] = lazy_effect(scope, output[i], inputs)
+            output[i] === stmts[i] || continue
+        end
         if isexpr(output[i], :(=), 2)
             name = first(output[i].args)
             if scope.uses[name] == 1 && get(scope.observed, name, nothing) !== nothing
@@ -37,6 +45,34 @@ function rewrite(scope, stmts; threaded=true)
             OtherStatement(folded)
     end
     return output
+end
+
+# A fixed switch can guard a whole likelihood, for example when drawing
+# from a prior. Keep its lexical scope and only rewrite the selected body.
+function fixed_switch(scope, condition)
+    negated = isexpr(condition, :call, 2) && binding(scope, first(condition.args)) === (!)
+    flag = fixed(scope, negated ? last(condition.args) : condition)
+    return flag isa Bool ? flag != negated : nothing
+end
+function rewrite_branch(scope, stmt)
+    flag = fixed_switch(scope, first(stmt.args))
+    flag isa Bool || return stmt
+    k = flag ? 2 : 3
+    k <= length(stmt.args) || return stmt
+    body = stmt.args[k]
+    output = Any[body.args...]
+    previous = nothing
+    for (i, s) in pairs(output)
+        s isa LineNumberNode && continue
+        if s isa Batch && !independent_batch(s)
+            output[i] = rewrite_loop(scope, s, output, previous, Dict{Symbol,Int}(), i)
+        end
+        previous = i
+    end
+    all(i -> output[i] === body.args[i], eachindex(output)) && return stmt
+    args = Any[stmt.args...]
+    args[k] = WrenExpr(:block, output)
+    return WrenExpr(:if, args)
 end
 
 # Independent reductions read fixed data and write one output slot each.
@@ -110,15 +146,15 @@ function fold_data(scope, x::Union{Observe,Sample})
     rhs = fold_data(scope, x.rhs)
     return rhs === x.rhs ? x : WrenCore._with_rhs(x, rhs)
 end
-function fold_data(scope, x::Union{Expr,WrenExpr})
+function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
     if unary_broadcast(x)
         reduced = hoist_broadcast(scope, x)
-        return reduced === x ? repeated_map(scope, x) : reduced
+        return reduced === x ? repeated_map(scope, x; nested) : reduced
     elseif isexpr(x, :call)
         reduced = hoist_broadcast(scope, x)
         reduced === x || return reduced
         f = binding(scope, first(x.args))
-        if length(x.args) == 2 && f in (sum, prod, minimum, maximum)
+        if length(x.args) == 2 && f in (sum, mean, prod, minimum, maximum)
             input = last(x.args)
             data = if unary_broadcast(input)
                 op = binding(scope, first(input.args))
@@ -135,7 +171,10 @@ function fold_data(scope, x::Union{Expr,WrenExpr})
         end
     end
     x.head in (:call, :(=), :tuple) || return x
-    args = map(a -> fold_data(scope, a), x.args)
+    broadcast = x.head === :call && first(x.args) in (:.+, :.-, :.*, :./)
+    args = map(x.args) do a
+        broadcast && unary_broadcast(a) ? fold_data(scope, a, true) : fold_data(scope, a)
+    end
     if x.head === :call && length(args) == 2 && f in ROW_MAPS
         value = fixed(scope, last(args))
         value isa Union{Float32,Float64} && valid_input(f, value) && return f(value)
@@ -166,6 +205,9 @@ function rewrite_iid(scope, stmt, final)
     site = stmt isa IID ? stmt.tilde : stmt
     name = site.lhs
     name isa Symbol || return stmt
+    if scope.aggressive && site isa Sample && !haskey(scope.conditioned, name)
+        return noncenter(scope, stmt, site)
+    end
     y = observations(scope, site, name)
     y isa DataNumber || (y isa DataArray && length(y) > 1) || return stmt
     info = site_call(scope, stmt)
@@ -526,6 +568,14 @@ function group_observations(scope, D, idx, rhs, y, assigned)
     selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return nothing
     groups = group_statistics(scope, D, rhs, y, selector)
     groups === nothing && return nothing
+    if D === WD.Normal &&
+       y isa Vector{Float64} &&
+       length(shared) == 1 &&
+       hasproperty(first(groups.stats), :residual)
+        summary = pooled_means(groups, scope.aggressive)
+        summary === nothing ||
+            return :($group_normal_score($source, $(QuoteNode(summary)), $(only(shared))))
+    end
     return :($group_score($D, $source, $(QuoteNode(groups)), $(shared...)))
 end
 

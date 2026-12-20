@@ -5,6 +5,7 @@ using Random: Xoshiro
 using WrenCore
 using WrenDists
 using WrenOpt
+using WrenOpt: mean
 import Enzyme, ForwardDiff, Reactant
 
 const IntegerPoisson = Poisson{Int}
@@ -203,6 +204,68 @@ end
         end
     end
 
+    @testset "Noncentered sampler coordinates" begin
+        @wren function effects(y, g)
+            μ ~ Normal()
+            τ ~ Exponential()
+            σ ~ Exponential()
+            @iid a ~ Normal(μ, τ) size=2
+            @track difference = a[1] - a[2]
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(a[g[i]], σ)
+            end
+            return a
+        end
+        m = effects([0.5, 2.0, -0.5, 1.0], [1, 2, 1, 2])
+        fast = optimize_model(m; aggressive=true)
+        values = VarNamedTuple(μ=2.0, τ=0.25, σ=1.5, a=[1.0, 2.5])
+        @test parameters(fast, Xoshiro(42)) == parameters(m, Xoshiro(42))
+        @test logprior(fast, values) == logprior(m, values)
+        @test logjoint(fast, values) ≈ logjoint(m, values)
+        @test optimize_model(fast; aggressive=true) === fast
+
+        reference = VecModel(m, AutoForwardDiff(); latent_source=FromValues(values))
+        z = [2.0, log(0.25), log(1.5), -4.0, 2.0]
+        # Evaluate the original model and its change of variables independently.
+        function target(v)
+            a = v[1] .+ exp(v[2]) .* v[4:5]
+            return lp(reference, [v[1:3]; a]) + 2 * v[2]
+        end
+        plain = VecModel(fast, nothing; latent_source=FromValues(values))
+        src = WrenCore.FromVector(z, plain.vecinfo)
+        @test parameters(fast, src) == values
+        @test logjoint(fast, src) ≈ logjoint(m, values)
+        @test return_value(fast, src) ≈ values[@vn(a)]
+        @test typeof(return_value(plain, z)) ===
+              typeof(return_value(reference, reference.sample))
+        @test lp(plain, zeros(Int, 5)) ≈ target(zeros(Int, 5))
+        for ad in (DEFAULT_AD, REACTANT_AD)
+            vm = VecModel(fast, ad; latent_source=FromValues(values))
+            @test vm.sample ≈ z
+            @test vector_parameters(vm, values) ≈ z
+            @test parameters(vm, z)[@vn(a)] ≈ values[@vn(a)]
+            @test return_value(vm, z) ≈ values[@vn(a)]
+            @test tracked_quantities(simulate(vm, z)) == tracked_quantities(m, values)
+            @test logprior(simulate(vm, z)) ≈ logprior(m, values)
+            for v in (z, z .+ 0.3)
+                value, grad = lp_and_grad(vm, v)
+                @test value ≈ target(v)
+                @test grad ≈ ForwardDiff.gradient(target, v)
+            end
+        end
+        full = VecModel(optimize_model(fast), nothing; latent_source=FromValues(values))
+        @test full.sample ≈ reference.sample
+        fixed = (; a=[1.0, 2.5])
+        @test logjoint(fast | fixed, values) ≈ logjoint(m | fixed, values)
+
+        @wren function known_width(n)
+            μ ~ Normal()
+            @iid a ~ Normal(μ, 2.0) size=n
+        end
+        m = known_width(3)
+        @test optimize_model(m; aggressive=true) === m
+    end
+
     @testset "Reordered likelihood arithmetic" begin
         @wren function factors(x)
             a ~ Normal()
@@ -242,6 +305,18 @@ end
     end
 
     @testset "Loop invariants and scalar promotion" begin
+        @wren function centered_counts(y, n, x)
+            @iid z ~ Normal() size=length(y)
+            @track b = z .- mean(z)
+            η = b .+ (x .- mean(x))
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(n[i], η[i])
+            end
+        end
+        centered = centered_counts([1, 0, 2], [4, 3, 5], [2.0, 1.0, 0.1])
+        check_model(centered)
+        check_model(centered; aggressive=true)
+
         @wren function residuals(y, offsets)
             @iid μ ~ Normal() size=length(y)
             t ~ Normal()
@@ -734,6 +809,7 @@ end
             end
         end
         check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3], [3, 1, 3, 3, 1]))
+        check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3], [2, 1, 2, 2, 1]); aggressive=true)
 
         @wren function indexed(y, group)
             @iid m ~ Normal() size=2
@@ -845,6 +921,15 @@ end
     end
 
     @testset "Repeated GLM predictors" begin
+        @wren function indicators(x, y)
+            @iid b ~ Normal() size=2
+            μ = b[1] .+ b[2] .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        check_model(indicators([0, 1, 0, 1], [1, 2, 1, 0]))
+
         @wren function votes(y, trials, x, g)
             @iid a ~ Normal() size=2
             b ~ Normal()
@@ -897,6 +982,8 @@ end
         end
         X = [0.2 0.1; -0.5 0.4; 1.0 0.0]
         check_model(logistic_model([0, 1, 0], X))
+        large = reshape(collect(1.0:360.0) ./ 180, 180, 2)
+        check_model(logistic_model(repeat([0, 1], 90), large))
         check_model(logistic_model([0, 1, 0, 1, 1, 0], [X; X]))
         invalid = logistic_model([0, 2, 1], X)
         @test optimize_model(invalid) === invalid
@@ -1125,6 +1212,7 @@ end
         end
         x = collect(range(-2.0, 2.0; length=30))
         check_model(regression(sin.(x), hcat(x, 2x)))
+        check_model(regression(sin.(x), hcat((x .^ j for j in 1:9)...)))
 
         @wren function line(x, y)
             a ~ Normal()
@@ -1242,6 +1330,20 @@ end
         values = VarNamedTuple(s=1.5)
         @test return_value(simulate(fast, values)) == return_value(simulate(model, values))
 
+        @wren function covariance(d)
+            a ~ Normal()
+            s ~ Exponential()
+            K = a^2 .* exp.(-0.5 .* d ./ s^2)
+            @addloglikelihood -sum(K)
+            return K
+        end
+        for n in (5, 18)
+            t = collect(1:n)
+            m = covariance((t .- t') .^ 2)
+            result = check_model(m)
+            @test typeof(return_value(result, Xoshiro(2))) === typeof(m.args.d .* 1.0)
+        end
+
         @wren function mixed_inputs(x, y)
             s ~ Normal()
             @addloglikelihood -sum(exp.(x .+ y .+ s))
@@ -1267,6 +1369,18 @@ end
     end
 
     @testset "Single-use likelihood calculations" begin
+        @wren function nested_maps(x)
+            t ~ Normal()
+            @addloglikelihood -sum(exp.(abs.(log.(x)) .- t))
+        end
+        m = nested_maps([0.5, 1.0, 3.0])
+        fast = check_model(m)
+        # Two fixed maps expose the common shift. No vector remains in the score.
+        score =
+            only(s.reduced for s in WrenCore._model_stmts(fast) if s isa WrenOpt.Rewrite)
+        @test !WrenCore.occurs_in_expr(WrenOpt.syntax(score.expr), :x)
+        @test !WrenCore.occurs_in_expr(WrenOpt.syntax(score.expr), :sum)
+
         @wren function chain(y, X)
             @iid b ~ Normal() size=size(X, 2)
             a ~ Normal()
@@ -1433,6 +1547,22 @@ end
     end
 
     @testset "Independent model statements" begin
+        @wren function switched(X, y, prior_only)
+            @iid b ~ Normal() size=size(X, 2)
+            a ~ Normal()
+            if !prior_only
+                f = a .+ X * b
+                @batch for i in eachindex(y)
+                    @observe y[i] ~ Normal(f[i], 2.0)
+                end
+            end
+            return a
+        end
+        X = reshape(collect(1.0:24.0), 12, 2)
+        check_model(switched(X, sin.(X[:, 1]), false))
+        m = switched(X, zeros(3), true)
+        @test optimize_model(m) === m
+
         @wren function annotated(y, label)
             m ~ Normal()
             @observe @iid y ~ Normal(m)

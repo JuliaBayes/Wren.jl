@@ -487,7 +487,10 @@ end
         end
     end
     other = standardized(y, g, x, g)
-    check_model(other)
+    fast = check_model(other)
+    @test tracked_quantities(fast, Xoshiro(2)) == tracked_quantities(other, Xoshiro(2))
+    @test typeof(tracked_quantities(fast, Xoshiro(2))) ===
+          typeof(tracked_quantities(other, Xoshiro(2)))
     reduced = marginalize(other, :z).model
     @test logjoint(reduced, v) ≈ logjoint(small, v)
     ref = VecModel(small, AutoForwardDiff())

@@ -1,8 +1,10 @@
 module WrenOpt
 
 using LinearAlgebra:
-    qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd, norm
+    qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd, norm, dot
 using WrenCore: WrenCore, Model, logdensityof
+using StaticArrays: SMatrix, SVector
+using Statistics: mean
 using WrenCore.Expressions:
     AbstractWrenExpr,
     AddLogLikelihood,
@@ -16,10 +18,12 @@ using WrenCore.Expressions:
     WrenExpr,
     WrenStmts
 import WrenDists as WD
+import Plaice
 
 export optimize_model, posterior, marginalize
 
 include("analysis.jl")
+include("coordinates.jl")
 include("statistics.jl")
 include("regression.jl")
 include("predictors.jl")
@@ -77,16 +81,28 @@ const StandardAccumulator = Union{
            values(accs.nt) isa Tuple{Vararg{StandardAccumulator}}
 end
 
-function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
+function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, ctx)
     snapshot = r.conditioned isa Expr ? r.conditioned : QuoteNode(r.conditioned)
-    reduced = WrenCore.emit_model_expr(r.reduced, accs, conditioned, rest...)
-    original = WrenCore.emit_model_expr(r.original, accs, conditioned, rest...)
+    stmt = r.reduced
+    active = :($(use_reduction)($accs))
+    if stmt isa Sample && isexpr(stmt.rhs, :call) && first(stmt.rhs.args) === GroupNormal
+        # A caller can supply a sampler vector even when requesting original
+        # values. All readers must use the same map in both directions.
+        active = true
+        rhs = Expr(:call, stmt.rhs.args..., :($score_only($accs)))
+        stmt = WrenCore._with_rhs(stmt, rhs)
+    elseif r.original isa TrackedQuantity && isexpr(stmt, :(=))
+        # A tracked effect can be lazy only while its sole reader scores it.
+        active = :($score_only($accs))
+    end
+    reduced = WrenCore.emit_model_expr(stmt, accs, conditioned, source, space, ctx)
+    original = WrenCore.emit_model_expr(r.original, accs, conditioned, source, space, ctx)
     if !isempty(r.captures)
         bindings = Expr(:block, (:($x = $x) for x in r.captures)...)
         original = Expr(:let, bindings, original)
     end
     return quote
-        if $(use_reduction)($accs) && $conditioned === $snapshot && $(r.guard)
+        if $active && $conditioned === $snapshot && $(r.guard)
             $reduced
         else
             $original
@@ -117,11 +133,13 @@ Return the input unchanged when no rule applies. With multiple Julia threads,
 prepare large independent summaries in parallel. Use `threaded=false` for
 serial preparation. Evaluation of the resulting model is the same either way.
 
-Set `aggressive=true` to preserve the target up to a parameter-independent
-additive constant in log space. This permits dropping fixed terms and
-reordering arithmetic in the likelihood. Use the default for absolute scores,
-model comparison and evidence. Call `optimize_model` again with the default
-to restore the full score.
+Set `aggressive=true` for posterior inference. This permits dropping fixed
+likelihood terms, reordering arithmetic and noncentering groups of Normal
+effects. Named draws keep their original units. Sampler coordinates, scores
+and gradients can change. Convert points between models through `parameters`
+and `vector_parameters`. Call `optimize_model` again with the default to
+restore the full score and original coordinates. Use the default for
+model comparison and evidence.
 
 Call this after conditioning. The optimized model owns a snapshot of the data.
 Treat these data as read-only. Changing the conditioning selects the original

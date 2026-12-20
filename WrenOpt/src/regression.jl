@@ -59,10 +59,17 @@ function regression(scope, D, assigned, rhs, idx, y)
     end
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
     design = line_design(scope, expr, length(y))
-    design === nothing || return grouped_regression(design, y, σ)
+    design === nothing ||
+        return grouped_regression(design, y, σ; aggressive=scope.aggressive)
     plan = intercept_design(scope, expr, y)
     plan === nothing && return crossed_regression(scope, expr, y, σ)
     (; a, β, stats) = plan
+    if scope.aggressive
+        # A short fixed design lets Julia specialize the inner product.
+        # Keep the two parts of each centered mean separate.
+        p = size(stats.X, 2)
+        p <= 8 && (stats = (; stats..., width=Val(p)))
+    end
     value = :($intercept_score($(QuoteNode(stats)), $β, $a, $σ))
     guard = :($wide_slope($β) && $a isa $AbstractVector && $wide_slope($a))
     return (; value, guard)
@@ -152,6 +159,9 @@ function regression_terms(scope, expr, y, idx, widths=nothing)
     R = qr!(A).R
     all(isfinite, R) || return nothing
     stats = (; R, n, centers, z=zero(promote_type(eltype(X), eltype(y))))
+    if intercept !== nothing && product !== nothing && 0 < p <= 8
+        stats = (; stats..., width=Val(p))
+    end
     return (; args=(QuoteNode(stats), β, intercept), guard=precision_guard(X, β))
 end
 
@@ -287,7 +297,8 @@ end
 mean_errors(s, β, μ) = ((μ .- s.y) .+ s.X * β) .+ (s.dx * β .- s.dy)
 
 function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
-    ss = regression_residual(s, β, nothing, σ)
+    scale = hasproperty(s, :width) ? one(σ) : σ
+    ss = regression_residual(s, β, nothing, scale)
     variance = nothing
     if a isa WD.Normal
         variance = abs2(mult * a.σ / σ)
@@ -301,15 +312,16 @@ function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
             squares = vec(sum(reshape(abs2.(residual ./ σ), size(s.R, 2), :); dims=1))
             ss += sum(class_penalty.(δ, s.counts, σ, variance, s.frequency, squares))
         else
-            ss += sum(mean_penalty.(δ, s.counts, σ, variance))
+            ss += sum(mean_penalty.(δ, s.counts, scale, variance))
         end
     else
+        slopes = hasproperty(s, :width) ? ntuple(j -> β[j], s.width) : β
         for i in eachindex(s.y)
             δ = group_value(a, i) - s.y[i]
             offset = -s.dy[i]
-            for j in eachindex(β)
-                δ += s.X[i, j] * β[j]
-                offset += s.dx[i, j] * β[j]
+            for j in eachindex(slopes)
+                δ += s.X[i, j] * slopes[j]
+                offset += s.dx[i, j] * slopes[j]
             end
             if hasproperty(s, :factors)
                 width = size(s.R, 2)
@@ -331,10 +343,11 @@ function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
                     squares,
                 )
             else
-                ss += mean_penalty(δ + offset, s.counts[i], σ, variance)
+                ss += mean_penalty(δ + offset, s.counts[i], scale, variance)
             end
         end
     end
+    hasproperty(s, :width) && (ss = (ss / σ) / σ)
     return s.n * logdensityof(WD.Normal(zero(ss), σ), zero(ss)) - ss / 2
 end
 
@@ -363,6 +376,9 @@ function regression_residual(
         end
         return sum(abs2, residual ./ σ)
     end
+    if intercept !== nothing && hasproperty(s, :width)
+        return static_residual(s, β, a, σ, s.width)
+    end
     if intercept !== nothing
         a -= s.centers.y
         for j in 1:p
@@ -381,6 +397,17 @@ function regression_residual(
         ss += abs2(r / σ)
     end
     return ss
+end
+
+# After QR, the whole regression can fit in a small matrix even when the
+# original data had thousands of rows. The last two columns encode the
+# intercept and response. Keep the final orthogonal residual in the norm.
+function static_residual(s, β, a, σ, ::Val{P}) where {P}
+    R = SMatrix{P+2,P+2}(s.R)
+    slopes = SVector(ntuple(j -> β[j], Val(P)))
+    base = a - s.centers.y + dot(SVector{P}(s.centers.x), slopes)
+    v = SVector(ntuple(j -> j <= P ? slopes[j] : (j == P+1 ? base : -one(base)), Val(P+2)))
+    return sum(abs2, (R * v) ./ σ)
 end
 
 # Either coefficient can be shared. Varying coefficients must use the same
@@ -434,7 +461,7 @@ function centered_lines(x, y, selector)
     end
 end
 
-function grouped_regression(design, y, σ)
+function grouped_regression(design, y, σ; aggressive=false)
     (; a, b, x, ga, gb) = design
     ga === nothing && gb === nothing && return nothing
     x isa Vector{<:Union{Int,Float64}} && y isa Vector{<:Union{Int,Float64}} ||
@@ -443,6 +470,15 @@ function grouped_regression(design, y, σ)
     (stats === nothing || any(isnothing, stats)) && return nothing
     z = zero(promote_type(eltype(x), eltype(y)))
     summary = (; rows=stats, n=length(y), z)
+    if aggressive
+        # Within-group residuals share the same noise variance. Pool their
+        # squared lengths once, then apply the common scale after summation.
+        residual = sum(s -> abs2(s.residual), stats)
+        if isfinite(residual)
+            rows = map(s -> Base.structdiff(s, (; residual)), stats)
+            summary = (; rows, n=length(y), z, residual)
+        end
+    end
     value = :($grouped_line_score($a, $b, $(QuoteNode(summary)), $σ))
     return (; value, guard=precision_guard(x, b))
 end
@@ -471,13 +507,49 @@ function centered_line(x, y)
 end
 
 @inline function line_quadratic(a, b, s, σ)
-    (; n, x0, y0, mx, my, scale, projection, residual) = s
+    (; n, x0, y0, mx, my, scale, projection) = s
     center = ((a - y0) + b * x0) + (b * mx - my)
-    return n * abs2(center / σ) + abs2((b * scale - projection) / σ) + abs2(residual / σ)
+    if !hasproperty(s, :residual)
+        return n * abs2(center) + abs2(b * scale - projection)
+    end
+    return n * abs2(center / σ) + abs2((b * scale - projection) / σ) + abs2(s.residual / σ)
 end
 
 group_value(x::Number, i) = x
 group_value(x, i) = x[i]
+
+# All groups share the same noise scale. Their within-group errors combine
+# into one length. Only the distances to the group means vary by proposal.
+function pooled_means(groups, aggressive)
+    residual = norm(s.residual for s in groups.stats)
+    isfinite(residual) || return nothing
+    rows = map(s -> (; s.n, s.origin, s.offset), groups.stats)
+    return (;
+        groups.labels,
+        rows,
+        n=sum(s -> s.n, rows),
+        residual,
+        aggressive=Val(aggressive),
+    )
+end
+
+function group_normal_score(a, s, σ)
+    scale = s.aggressive isa Val{true} ? one(σ) : σ
+    ss = abs2(s.residual / scale)
+    if WD.within_compile()
+        μ = s.labels isa Base.OneTo && axes(a) == (s.labels,) ? a : a[s.labels]
+        rows = columns(s.rows)
+        ss += sum(rows.n .* abs2.(((μ .- rows.origin) .- rows.offset) ./ scale))
+    else
+        for i in eachindex(s.rows)
+            row = s.rows[i]
+            δ = (a[s.labels[i]] - row.origin) - row.offset
+            ss += row.n * abs2(δ / scale)
+        end
+    end
+    s.aggressive isa Val{true} && (ss = (ss / σ) / σ)
+    return s.n * logdensityof(WD.Normal(zero(ss), σ), zero(ss)) - ss / 2
+end
 
 function grouped_line_score(a, b, stats, σ)
     T = float(promote_type(eltype(a), eltype(b), typeof(σ), typeof(stats.z)))
@@ -497,6 +569,7 @@ function grouped_line_score(a, b, stats, σ)
         end
         total
     end
+    hasproperty(stats, :residual) && (ss = ((ss + stats.residual) / σ) / σ)
     return stats.n * logdensityof(WD.Normal(zero(T), σ), zero(T)) - convert(T, ss) / 2
 end
 

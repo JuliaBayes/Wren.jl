@@ -5,6 +5,9 @@ authors = ["Jessica Cox <bcox@mpp.mpg.de>"]
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Plaice = "55802ec2-189d-45e6-a786-b4d97e4775f1"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 WrenCore = "008b59e7-bbda-4991-901b-b08f5cfc584d"
 WrenDists = "2ad4af40-d7c9-42b2-92b0-e09d37d1e75a"
 
@@ -14,6 +17,9 @@ WrenDists = {path = "../WrenDists"}
 
 [compat]
 LinearAlgebra = "1"
+Plaice = "0.1.4"
+StaticArrays = "1"
+Statistics = "1"
 WrenCore = "0.3.1"
 WrenDists = "0.1.7"
 julia = "1.10"

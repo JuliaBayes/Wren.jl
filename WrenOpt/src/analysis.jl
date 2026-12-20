@@ -182,6 +182,23 @@ end
 function scan_statement!(scope, stmt)
     # A nested return needs the control flow check in independent_statements.
     stmt isa ReturnStatement && return scan!(scope, stmt.expr)
+    if isexpr(stmt, :if) && fixed_switch(scope, first(stmt.args)) isa Bool
+        scan!(scope, first(stmt.args)) || return false
+        for branch in stmt.args[2:end]
+            isexpr(branch, :block) || return false
+            for s in branch.args
+                s isa LineNumberNode && continue
+                if s isa Batch
+                    all(x -> x isa Union{Observe,LineNumberNode}, s.body.args) ||
+                        return false
+                elseif !isexpr(s, :(=), 2) && !(s isa Union{Observe,AddLogLikelihood})
+                    return false
+                end
+                scan!(scope, s) || return false
+            end
+        end
+        return true
+    end
     if isexpr(stmt, :(=), 2) && unary_broadcast(last(stmt.args))
         name, expr = stmt.args
         if !haskey(scope.uses, name)
@@ -211,12 +228,12 @@ end
 
 # Check identity, including for user functions with a custom == method.
 const KNOWN_CALLS = let calls = Base.IdSet{Any}()
-    union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess))
+    union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess, dot, !))
     union!(
         calls,
         (+, -, *, /, ^, (:), eachindex, length, size, axes, firstindex, lastindex),
     )
-    union!(calls, (sum, prod, minimum, maximum, abs, abs2, sqrt, min, max))
+    union!(calls, (sum, mean, prod, minimum, maximum, abs, abs2, sqrt, min, max))
     union!(calls, (exp, expm1, log, log1p, inv, sin, cos, tanh, WD.logistic))
     union!(calls, (zero, one, ones, zeros, fill, Float32, Float64, Int))
 end
@@ -287,7 +304,7 @@ function scan!(scope, x::Union{Expr,WrenExpr})
         f = first(x.args)
         # Check the callback again after all local bindings are known.
         reducer = length(x.args) > 2 ? binding(scope, f) : nothing
-        if any(g -> reducer === g, (sum, prod, minimum, maximum))
+        if any(g -> reducer === g, (sum, mean, prod, minimum, maximum))
             callback = binding(scope, x.args[2])
             length(x.args) == 3 &&
             reducer === sum &&
@@ -327,6 +344,8 @@ function simple_argument(x::Union{Expr,WrenExpr})
 end
 
 function fixed(scope, name)
+    # A previous pass can have replaced a pure transform with its fixed data.
+    name isa QuoteNode && name.value isa DataArray && return name.value
     name isa DataNumber && return name
     name isa Symbol && haskey(scope.args, name) || return nothing
     if haskey(scope.writes, name)
