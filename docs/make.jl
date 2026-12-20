@@ -9,7 +9,8 @@ using DocumenterCodeBlocks
 using DocumenterInterLinks
 using DocumenterMermaid
 
-# To get docstrings from extensions, we need to load their triggers.
+# To get docstrings from extensions / dependencies, we need to load them
+using MCMCProgress
 import Pathfinder
 import PosteriorDB
 
