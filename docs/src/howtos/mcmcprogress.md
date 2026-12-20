@@ -14,21 +14,26 @@ Each of them has its own "niche"—a backend might look great in the terminal, b
 Built on [Term.jl](https://fedeclaudi.github.io/Term.jl/stable/), it is the most visually featureful of the available backends, but also the backend that's least tested across different platforms.
 
 ```@raw html
-<script src="https://asciinema.org/a/0wFbaaauLf30DhrE.js" id="asciicast-0wFbaaauLf30DhrE" async="true"></script>
+<script src="https://asciinema.org/a/kBEDRPNrh6t8Fzr3.js" id="asciicast-kBEDRPNrh6t8Fzr3" async="true"></script>
 ```
+
+!!! note
+
+    We are considering moving away from Term.jl because it is a fairly heavy dependency; we are considering [Progbiotic.jl](https://github.com/impact-basin/Progbiotic.jl) as a replacement.
+    If you're curious about how far this has progressed (no pun intended), have a look at [this PR](https://github.com/JuliaBayes/MCMCProgress.jl/issues/78).
 
 `ProgressLoggingBackend` is the default backend for environments that provide their own progress loggers (like Pluto or VSCode).
 This backend is more widely tested and robust than `TermBackend`, but slightly less fancy:
 
 ```@raw html
-<script src="https://asciinema.org/a/fNKy0Ph9sTc7Y2bg.js" id="asciicast-fNKy0Ph9sTc7Y2bg" async="true"></script>
+<script src="https://asciinema.org/a/gMT3K2abUAy81ejA.js" id="asciicast-gMT3K2abUAy81ejA" async="true"></script>
 ```
 
 Finally, `PlainTextBackend` is the default backend in non-TTY environment (like on CI, or if stdout has been redirected to a file, as would be the case on a HPC cluster with a job scheduler).
 Like the name suggests, it simply prints text updates:
 
 ```@raw html
-<script src="https://asciinema.org/a/UXqLQ4VRJbe9jDA8.js" id="asciicast-UXqLQ4VRJbe9jDA8" async="true"></script>
+<script src="https://asciinema.org/a/AvnoRZwfZuBRVHe8.js" id="asciicast-AvnoRZwfZuBRVHe8" async="true"></script>
 ```
 
 ## Picking different progress backends
