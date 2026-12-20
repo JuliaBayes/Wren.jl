@@ -68,6 +68,29 @@ function simplify_penalty(scope, x)
     return WrenExpr(:call, args)
 end
 
+# A shared shift factors out of a sum of exponentials. Subtract the largest
+# fixed term first, since exp(x) can overflow even when exp(x + a) is small.
+function shifted_exponentials(scope, expr)
+    unary_broadcast(expr) && binding(scope, first(expr.args)) === exp || return nothing
+    input = only(expr.args[2].args)
+    isexpr(input, :call, 3) || return nothing
+    f, a, b = input.args
+    f in (:.+, :.-) || return nothing
+    left = parameter_shape(scope, a) == ()
+    x, shift = left ? (fixed(scope, b), a) : (fixed(scope, a), b)
+    x isa Array{Float64} && length(x) > 1 && parameter_shape(scope, shift) == () ||
+        return nothing
+    lo, hi = extrema(x)
+    isfinite(lo) && isfinite(hi) || return nothing
+    if left && f === :.-
+        mass = sum(v -> exp(lo - v), x)
+        return :($(*)($mass, $(exp)($(-)($shift, $lo))))
+    end
+    mass = sum(v -> exp(v - hi), x)
+    op = f === :.+ ? (+) : (-)
+    return :($(*)($mass, $(exp)($op($hi, $shift))))
+end
+
 function reduce_residuals(scope, expr)
     if length(expr.args) == 3 && binding(scope, expr.args[2]) in (abs, abs2)
         f = binding(scope, expr.args[2])
@@ -83,8 +106,21 @@ function reduce_residuals(scope, expr)
             f = binding(scope, first(square.args))
             residual = only(square.args[2].args)
         elseif isexpr(square, :., 2) && isexpr(square.args[2], :tuple, 1)
+            shifted = shifted_exponentials(scope, square)
+            shifted === nothing || return shifted
             reduced = repeated_map(scope, square; summed=true)
             return reduced === square ? expr : reduced
+        elseif isexpr(square, :call, 3) && first(square.args) in (:./, :.*)
+            op, a, b = square.args
+            data = fixed(scope, a)
+            data isa Array{Float64} &&
+            length(data) > 1 &&
+            parameter_shape(scope, b) == () || return expr
+            # Positive waiting times have no cancellation or 0/0 at zero scale.
+            all(>(0), data) || return expr
+            total = sum(data)
+            isfinite(total) || return expr
+            return op === :./ ? :($(/)($total, $b)) : :($(*)($total, $b))
         else
             return expr
         end
@@ -147,7 +183,10 @@ function numeric_shape(scope, shapes, expr)
     isexpr(expr, :call) || return nothing
     op = first(expr.args)
     f = binding(scope, op)
-    if length(expr.args) == 3 && (op in (:.+, :.-, :.*) || f in (+, -, *))
+    if length(expr.args) == 3 && op === :.^ && last(expr.args) === 2
+        return numeric_shape(scope, shapes, expr.args[2])
+    end
+    if length(expr.args) == 3 && (op in (:.+, :.-, :.*, :./) || f in (+, -, *))
         a = numeric_shape(scope, shapes, expr.args[2])
         b = numeric_shape(scope, shapes, expr.args[3])
         (a === nothing || b === nothing) && return nothing
@@ -162,11 +201,42 @@ function numeric_shape(scope, shapes, expr)
     if length(expr.args) == 2 && f in (abs, abs2, exp, expm1, tanh, -)
         return numeric_shape(scope, shapes, last(expr.args)) == () ? () : nothing
     end
-    if f === sum && length(expr.args) in (2, 3)
+    if (f === sum && length(expr.args) in (2, 3)) ||
+       (length(expr.args) == 2 && f in (prod, length, minimum, maximum))
         shape = numeric_shape(scope, shapes, last(expr.args))
-        return shape === nothing || isempty(shape) ? nothing : ()
+        (shape === nothing || isempty(shape)) && return nothing
+        f in (minimum, maximum) && any(iszero, shape) && return nothing
+        return ()
     end
     return nothing
+end
+
+# Look through single-use numeric temporaries only for a successful reduction.
+# The producer and consumer keep their original statements for other accumulators.
+function expand_inputs(x, definitions, stmts, used, before)
+    if x isa Symbol
+        i = get(definitions, x, before)
+        i < before || return x
+        push!(used, i)
+        return expand_inputs(last(stmts[i].args), definitions, stmts, used, i)
+    end
+    x isa Union{Expr,WrenExpr} && x.head in (:call, :., :tuple) || return x
+    args = map(a -> expand_inputs(a, definitions, stmts, used, before), x.args)
+    all(i -> args[i] === x.args[i], eachindex(args)) && return x
+    return WrenExpr(x.head, args)
+end
+
+function fuse_penalty!(scope, stmts, definitions, stmt, i)
+    isempty(definitions) && return
+    used = Int[]
+    expr = expand_inputs(stmt.expr, definitions, stmts, used, i)
+    isempty(used) && return
+    reduced = simplify_penalty(scope, expr)
+    reduced === expr && return
+    stmts[i] = AddLogLikelihood(stmt.name, fold_data(scope, reduced))
+    for j in used
+        stmts[j] = OtherStatement(nothing)
+    end
 end
 
 function drop_reads!(scope, expr)
@@ -180,7 +250,8 @@ end
 # Single writes make a name stable for the rest of the model. Share only
 # scalars: callers can observe the identity of two separately computed arrays.
 function prune!(scope, stmts)
-    any(s -> isexpr(s, :(=)), stmts) || return
+    definitions = Dict{Symbol,Int}()
+    any(s -> isexpr(s, :(=)), stmts) || return definitions
     shapes = Dict{Symbol,Tuple}()
     for name in keys(scope.args)
         x = fixed(scope, name)
@@ -215,8 +286,10 @@ function prune!(scope, stmts)
     final = findlast(s -> !(s isa LineNumberNode), stmts)
     for i in Iterators.reverse(candidates)
         name, rhs = stmts[i].args
+        scope.uses[name] == 2 && (definitions[name] = i)
         i != final && scope.uses[name] == 1 || continue
         drop_reads!(scope, rhs)
         stmts[i] = OtherStatement(nothing)
     end
+    return definitions
 end

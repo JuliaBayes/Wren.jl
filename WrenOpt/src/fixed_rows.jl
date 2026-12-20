@@ -9,13 +9,15 @@ function weighted_normal(y, σ)
     offset = sum(j -> abs2(scale / σ[j]) * (y[j] - origin), eachindex(y)) / weight
     ss = sum(j -> abs2(((y[j] - origin) - offset) / σ[j]), eachindex(y))
     width = scale / sqrt(weight)
-    peak = -sum(log, σ) - (length(y) * WD.log2π + ss) / 2
+    norm = -sum(log, σ) - length(y) * WD.log2π / 2
+    peak = norm - ss / 2
     isfinite(peak) && width > 0 || return nothing
-    return (; origin, offset, width, peak)
+    return (; origin, offset, width, peak, norm, residual=sqrt(ss), n=length(y))
 end
 
-@inline function normal_kernel(μ, s)
-    return s.peak - abs2(((μ - s.origin) - s.offset) / s.width) / 2
+@inline function normal_kernel(μ, s, scale)
+    z = ((μ - s.origin) - s.offset) / s.width
+    return s.norm - s.n * log(scale) - (abs2(z / scale) + abs2(s.residual / scale)) / 2
 end
 
 function exposures(scope, expr, idx, n)
@@ -47,12 +49,20 @@ end
     return s.peak + s.total * (log(rate) - log(s.center)) - s.exposure * (rate - s.center)
 end
 
-function varying_trials(y, trials)
-    trials isa AbstractVector{<:Integer} && length(trials) == length(y) || return nothing
-    all(i -> isinteger(y[i]) && 0 <= y[i] <= trials[i], eachindex(y)) || return nothing
-    yes = sum(Float64, y)
-    no = sum(i -> Float64(trials[i]) - y[i], eachindex(y))
-    coefficient = sum(i -> WD.logbinom(Float64(trials[i]), Float64(y[i])), eachindex(y))
+function varying_trials(y, trials, reversed=nothing)
+    trials isa Integer ||
+        (trials isa AbstractVector{<:Integer} && length(trials) == length(y)) ||
+        return nothing
+    yes = no = coefficient = 0.0
+    for i in eachindex(y)
+        t = group_value(trials, i)
+        isinteger(y[i]) && 0 <= y[i] <= t || return nothing
+        n, k = Float64(t), Float64(y[i])
+        t > 1 && (coefficient += WD.logbinom(n, k))
+        flip = reversed !== nothing && reversed[i]
+        yes += flip ? n - k : k
+        no += flip ? k : n - k
+    end
     return (; z=zero(eltype(y)), yes, no, coefficient)
 end
 
@@ -90,40 +100,59 @@ shape_score(::Type{WD.Gamma}, θ, s) = s.constant - s.shape * log(θ) - s.rate /
 shape_score(::Type{WD.InverseGamma}, θ, s) = s.constant + s.shape * log(θ) - s.rate * θ
 shape_score(::Type{WD.NegativeBinomial}, p, s) = score(WD.Bernoulli(p), s)
 
-# For a positive known multiplier e, change variables to z = y / e.
-# The common scale can then use the ordinary iid summary, with Jacobian 1/e.
-function scaled_rows(scope, D, args, idx, y)
-    length(args) == (D === WD.Exponential ? 2 : 3) || return nothing
-    scale = indexed_vector(scope, last(args), idx, length(y))
+# Write a row scale as θ * e[i] or θ / e[i]. Inverting a rate reverses
+# the direction of the adjustment, including the sign of its log Jacobian.
+function row_scales(scope, expr, idx, n)
+    scale = indexed_vector(scope, expr, idx, n)
+    rate = false
     if scale isa Vector{Float64}
-        θ, e = 1.0, scale
+        θ, e, divide = 1.0, scale, false
+    elseif isexpr(expr, :call, 3) &&
+           binding(scope, first(expr.args)) === (/) &&
+           parameter_shape(scope, expr.args[2]) == () &&
+           isexpr(last(expr.args), :ref)
+        θ, e, divide = expr.args[2], indexed_vector(scope, last(expr.args), idx, n), true
+        e isa Vector{Float64} || return nothing
     else
-        pair = exposures(scope, last(args), idx, length(y))
+        rate = isexpr(expr, :call) && reciprocal(scope, expr, last(expr.args))
+        pair = exposures(scope, rate ? last(expr.args) : expr, idx, n)
         pair === nothing && return nothing
         θ, e = pair
+        divide = rate
     end
+    all(t -> isfinite(t) && t > 0, e) || return nothing
+    return (; θ, e, divide, rate)
+end
+
+# The original scale combines the parameter with a Float64 exposure.
+common_scale(s) = s.rate ? :($(/)(1.0, $(s.θ))) : :($(*)($(s.θ), 1.0))
+
+function rescale(y, scales)
+    (; e, divide) = scales
+    data = divide ? y .* e : y ./ e
+    all(i -> iszero(y[i]) || !iszero(data[i]), eachindex(y)) || return nothing
+    jac = sum(log, e)
+    return data, divide ? -jac : jac
+end
+
+function scaled_rows(scope, D, args, idx, y)
+    length(args) == (D === WD.Exponential ? 2 : 3) || return nothing
+    scales = row_scales(scope, last(args), idx, length(y))
+    scales === nothing && return nothing
     shape = args[2:(end-1)]
     any(a -> WrenCore.occurs_in_expr(a, idx), shape) && return nothing
-    all(t -> isfinite(t) && t > 0, e) || return nothing
-    data = y ./ e
-    all(i -> iszero(y[i]) || !iszero(data[i]), eachindex(y)) || return nothing
+    transformed = rescale(y, scales)
+    transformed === nothing && return nothing
+    data, jac = transformed
     s = summarize(D, data, fixed(scope, args[2]))
     s isa NamedTuple || return nothing
-    value = :($(-)($score($D($(shape...), $θ), $(QuoteNode(s))), $(sum(log, e))))
+    value = :($(-)($score($D($(shape...), $(common_scale(scales))), $(QuoteNode(s))), $jac))
     return (; value, guard=true)
 end
 
 function fixed_rows(scope, D, rhs, idx, y, assigned)
     args = rhs.args
-    if D === WD.Normal && length(args) == 3 && assigned === nothing
-        μ = args[2]
-        μ isa Symbol && μ !== idx && parameter_shape(scope, μ) == () || return nothing
-        σ = indexed_vector(scope, args[3], idx, length(y))
-        σ isa Vector{Float64} || return nothing
-        s = weighted_normal(y, σ)
-        guard = precision_guard(y, μ)
-        s === nothing || return (; value=:($normal_kernel($μ, $(QuoteNode(s)))), guard)
-    elseif D === WD.Poisson && length(args) == 2
+    if D === WD.Poisson && length(args) == 2
         pair =
             assigned === nothing ? exposures(scope, args[2], idx, length(y)) :
             exposures(scope, assigned, nothing, length(y))

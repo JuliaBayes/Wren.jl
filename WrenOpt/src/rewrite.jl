@@ -1,6 +1,6 @@
 function rewrite(scope, stmts)
     output = copy(stmts)
-    prune!(scope, output)
+    definitions = prune!(scope, output)
     merge_trials!(scope, output)
     final = findlast(s -> !(s isa LineNumberNode), output)
     previous = nothing
@@ -9,7 +9,9 @@ function rewrite(scope, stmts)
         if stmt isa Union{IID,Observe,Sample}
             output[i] = rewrite_iid(scope, stmt, i == final)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
-            output[i] = rewrite_loop(scope, stmt, output, previous)
+            output[i] = rewrite_loop(scope, stmt, output, previous, definitions, i)
+        elseif stmt isa AddLogLikelihood
+            fuse_penalty!(scope, output, definitions, stmt, i)
         end
         previous = i
     end
@@ -74,7 +76,12 @@ function distribution(scope, rhs, family=WD.UnivariateDist)
     return D <: family || exponential_family(D) !== nothing ? D : nothing
 end
 
-function fixed_parameter(scope, rhs)
+function fixed_parameter(scope, D, rhs)
+    if D === WD.TDist && length(rhs.args) >= 2
+        return length(rhs.args) == 2 ? 0.0 : fixed(scope, rhs.args[3])
+    elseif D in (WD.Cauchy, WD.Logistic, WD.Laplace) && length(rhs.args) == 1
+        return 0.0
+    end
     return length(rhs.args) == 1 ? 1 : fixed(scope, rhs.args[2])
 end
 
@@ -100,7 +107,7 @@ function rewrite_iid(scope, stmt, final)
         shape == size(y) || return stmt
         data = y
     end
-    stats = summarize(D, data, fixed_parameter(scope, rhs))
+    stats = summarize(D, data, fixed_parameter(scope, D, rhs))
     stats === nothing && return stmt
     value = summary_expr(rhs, stats)
     term = AddLogLikelihood(site.name, value)
@@ -152,7 +159,7 @@ function observation_loop(scope, stmt)
     return (; site, idx, iters, y)
 end
 
-function rewrite_loop(scope, stmt, output, previous)
+function rewrite_loop(scope, stmt, output, previous, definitions, i)
     loop = observation_loop(scope, stmt)
     loop === nothing && return stmt
     (; site, idx, y) = loop
@@ -161,7 +168,7 @@ function rewrite_loop(scope, stmt, output, previous)
     D === nothing && return stmt
     rhs = syntax(fold_data(scope, site.rhs))
     if !WrenCore.occurs_in_expr(rhs, idx)
-        stats = summarize(D, y, fixed_parameter(scope, rhs))
+        stats = summarize(D, y, fixed_parameter(scope, D, rhs))
         stats === nothing && return stmt
         if get(scope.observed, first(site.lhs.args), nothing) !== nothing
             drop_reads!(scope, site.lhs)
@@ -171,6 +178,10 @@ function rewrite_loop(scope, stmt, output, previous)
     end
     stmt isa Batch && stmt.force && return stmt
     parameter = D in (WD.Binomial, WD.BinomialLogit) ? last(rhs.args) : rhs.args[2]
+    # Look past intervening statements only for a proven safe, single-use
+    # expression. Gathers can throw and must stay next to their consumer.
+    producer = get(definitions, indexed(parameter, idx), i)
+    producer < i && (previous = producer)
     # Inline a predictor only when this observation is its sole consumer.
     # Keep a tracked predictor available on request.
     assigned = nothing
@@ -201,8 +212,31 @@ function rewrite_loop(scope, stmt, output, previous)
         end
     end
     term = y isa Vector ? fixed_rows(scope, D, rhs, idx, y, assigned) : nothing
-    if term === nothing && D === WD.Normal
-        term = regression(scope, assigned, rhs, idx, y)
+    if term === nothing && D in (WD.Normal, WD.LogNormal)
+        term = regression(scope, D, assigned, rhs, idx, y)
+        if term === nothing && producer < i && assigned !== nothing
+            used = Int[]
+            expanded = expand_inputs(assigned, definitions, output, used, producer)
+            if !isempty(used)
+                plan = regression(scope, D, expanded, rhs, idx, y)
+                if plan !== nothing && plan.guard === true
+                    term = plan
+                    for j in used
+                        output[j] = OtherStatement(nothing)
+                    end
+                end
+            end
+        end
+    end
+    predictor = assigned
+    if term === nothing &&
+       predictor === nothing &&
+       isexpr(parameter, :call, 3) &&
+       D in (WD.Normal, WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog)
+        predictor = row_predictor(scope, parameter, idx, length(y))
+    end
+    if term === nothing && predictor !== nothing
+        term = paired_rows(scope, D, predictor, rhs, idx, y)
     end
     if term !== nothing
         # The assignment and its only consumer must take the same path.
@@ -216,13 +250,7 @@ function rewrite_loop(scope, stmt, output, previous)
             term.guard,
         )
     end
-    predictor = assigned
-    if predictor === nothing &&
-       isexpr(parameter, :call, 3) &&
-       D in (WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog)
-        predictor = row_predictor(scope, parameter, idx, length(y))
-    end
-    if predictor !== nothing
+    if predictor !== nothing && (D !== WD.Normal || assigned !== nothing)
         value = predictor_score(scope, D, predictor, rhs, idx, y)
         if value !== nothing
             assigned === nothing || (output[previous] = replacement)
@@ -310,7 +338,13 @@ function partition_rows(selector)
     return groups
 end
 
-function group_statistics(::Type{D}, y, selector, trials=nothing) where {D}
+function group_statistics(
+    ::Type{D},
+    y,
+    selector,
+    trials=nothing,
+    reversed=nothing,
+) where {D}
     # Continuous predictors rarely repeat. Avoid building a table of
     # singleton groups when the first rows already look distinct.
     if !(selector isa Array) &&
@@ -330,7 +364,11 @@ function group_statistics(::Type{D}, y, selector, trials=nothing) where {D}
     stats = map(labels) do label
         indices = groups[label]
         data = view(y, indices)
-        trials isa Vector && return varying_trials(data, view(trials, indices))
+        if trials isa Vector || reversed !== nothing
+            counts = trials isa Vector ? view(trials, indices) : trials
+            flip = reversed === nothing ? nothing : view(reversed, indices)
+            return varying_trials(data, counts, flip)
+        end
         return summarize(D, data, trials)
     end
     all(s -> s isa NamedTuple, stats) || return nothing

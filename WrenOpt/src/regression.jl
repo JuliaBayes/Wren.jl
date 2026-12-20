@@ -18,16 +18,41 @@ end
 # A scalar predictor a + b*x[i] and its broadcast equivalent a .+ b .* x
 # share the one-column case of the matrix regression. Keep b in a tuple to
 # avoid materializing a one-element parameter vector at each evaluation.
-function regression(scope, assigned, rhs, idx, y)
+function regression(scope, D, assigned, rhs, idx, y)
     y isa Vector && length(rhs.args) in (2, 3) || return nothing
     σ = length(rhs.args) == 3 ? rhs.args[3] : 1
-    WrenCore.occurs_in_expr(σ, idx) && return nothing
+    widths = nothing
+    jac = 0.0
+    if WrenCore.occurs_in_expr(σ, idx)
+        scales = row_scales(scope, σ, idx, length(y))
+        scales === nothing && return nothing
+        σ = common_scale(scales)
+        widths = scales.divide ? inv.(scales.e) : scales.e
+        all(isfinite, widths) || return nothing
+    end
+    if D === WD.LogNormal
+        y isa Vector{Float64} && all(>(0), y) || return nothing
+        y = log.(y)
+        jac = sum(y)
+    end
     expr = assigned === nothing ? rhs.args[2] : assigned
-    plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing)
+    if widths !== nothing &&
+       assigned === nothing &&
+       expr !== idx &&
+       parameter_shape(scope, expr) == ()
+        s = weighted_normal(y, widths)
+        s === nothing && return nothing
+        value = :($(-)($normal_kernel($expr, $(QuoteNode(s)), $σ), $jac))
+        return (; value, guard=precision_guard(y, expr))
+    end
+    plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing, widths)
     if plan !== nothing
         value = :($regression_score($(plan.args...), $σ))
+        widths === nothing || (jac += sum(log, widths))
+        iszero(jac) || (value = :($(-)($value, $jac)))
         return (; value, plan.guard)
     end
+    widths === nothing && D === WD.Normal || return nothing
     isexpr(assigned, :call, 3) && first(assigned.args) === :.+ || return nothing
     design = line_design(scope, assigned, length(y))
     return design === nothing ? crossed_regression(scope, assigned, y, σ) :
@@ -75,7 +100,7 @@ function design_column(scope, expr, idx)
     return map(f, x)
 end
 
-function regression_terms(scope, expr, y, idx)
+function regression_terms(scope, expr, y, idx, widths=nothing)
     expr, intercept = split_intercept(scope, expr, idx)
     intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
     product = idx === nothing ? matrix_product(scope, expr) : nothing
@@ -113,6 +138,12 @@ function regression_terms(scope, expr, y, idx)
             x=map(center_column!, eachcol(view(A, :, 1:p))),
             y=center_column!(view(A, :, size(A, 2))),
         )
+    end
+    # Whiten the whole centered row, including the column of ones. The
+    # residual norm then weights row i by the inverse of its variance.
+    if widths !== nothing
+        A ./= widths
+        all(isfinite, A) || return nothing
     end
     # Include the response to retain the orthogonal residual even at low rank.
     R = qr!(A).R

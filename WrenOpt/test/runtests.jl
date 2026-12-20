@@ -712,6 +712,73 @@ end
         @test optimize_model(shadowed) === shadowed
     end
 
+    @testset "Symmetric observations and comparisons" begin
+        @wren function symmetric(y, m)
+            b ~ Exponential()
+            @observe @iid y ~ Cauchy(m, b)
+            @observe @iid y ~ Logistic(m, b)
+            @observe @iid y ~ TDist(4.0, m, b)
+        end
+        check_model(symmetric([-1.0, 5.0, 4.0, 0.0], 2.0))
+        @wren function matches(y, n, g, h)
+            @iid θ ~ Normal() size=2
+            for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(n[i], θ[g[i]]-θ[h[i]])
+            end
+        end
+        m = matches([1, 1], [3, 5], [1, 2], [2, 1])
+        fast = check_model(m)
+        point = VarNamedTuple(θ=[log(3.0), 0.0])
+        # Reverse the second match. The coefficients are still 3 and 5.
+        @test loglikelihood(fast, point) ≈ log(15*0.75^5*0.25^3)
+        point32 = VarNamedTuple(θ=Float32[0.5, -1])
+        @test loglikelihood(fast, point32) === loglikelihood(m, point32)
+        @wren function gaps(y, g, h)
+            @iid θ ~ Normal() size=3
+            @track η = θ[g] .- θ[h]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(η[i])
+            end
+        end
+        m = gaps([0.2, 0.3, -0.4, 0.8], [1, 2, 2, 3], [2, 1, 3, 2])
+        fast = check_model(m)
+        @test tracked_quantities(simulate(fast, Xoshiro(3))) ==
+              tracked_quantities(simulate(m, Xoshiro(3)))
+    end
+
+    @testset "Unequal Gaussian errors" begin
+        @wren function calibrated(y, x, e)
+            a ~ Normal()
+            b ~ Normal()
+            s ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(a+b*x[i], s*e[i])
+            end
+        end
+        x = collect(1.0:8.0)
+        e = repeat([1.0, 2.0], 4)
+        y = copy(x)
+        y[end] = 10.0
+        fast = check_model(calibrated(y, x, e))
+        point = VarNamedTuple(a=0.0, b=1.0, s=1.0)
+        expected = -4log(2π)-4log(2.0)-0.5
+        @test loglikelihood(fast, point) ≈ expected
+        @wren function transformed(y, X, e)
+            @iid b ~ Normal() size=size(X, 2)
+            a ~ Normal()
+            fit = X*b
+            μ = a .+ fit
+            s ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ LogNormal(μ[i], e[i]*s)
+            end
+        end
+        fast = check_model(transformed(exp.(y), reshape(x, :, 1), e))
+        @test loglikelihood(fast, VarNamedTuple(a=0.0, b=[1.0], s=1.0)) ≈ expected-sum(y)
+        bad = calibrated(y, x, zeros(8))
+        @test optimize_model(bad) === bad
+    end
+
     @testset "Gaussian regression" begin
         @wren function regression(y, X)
             @iid β ~ Normal() size=size(X, 2)
@@ -863,6 +930,48 @@ end
         end
         model = batched(zeros(4))
         @test optimize_model(model) === model
+    end
+
+    @testset "Single-use likelihood calculations" begin
+        @wren function chain(y, X)
+            @iid b ~ Normal() size=size(X, 2)
+            a ~ Normal()
+            fit = X*b
+            pred = a .+ fit
+            residual = y .- pred
+            ss = sum(abs2, residual)
+            @addloglikelihood -ss/2
+        end
+        x = collect(1.0:12.0) ./ 13
+        X = hcat(sin.(x), x)
+        check_model(chain(x, X))
+        @wren function waiting(x)
+            a ~ Normal()
+            t ~ Exponential()
+            logs = x .- a
+            z = exp.(logs)
+            r = sum(z)
+            @addloglikelihood -r-sum(exp.(a .- x))-sum(x ./ t)
+        end
+        check_model(waiting(x))
+        shifted = waiting([1000.0, 1001.0])
+        p = VarNamedTuple(a=1000.0, t=1.0)
+        @test loglikelihood(optimize_model(shifted), p) ≈ loglikelihood(shifted, p)
+        @wren function unused_maximum(y, X)
+            @iid b ~ Normal() size=size(X, 2)
+            z = X*b
+            w = exp.(z)
+            h = w .^ 2
+            v = h ./ y
+            u = maximum(v)
+            @addloglikelihood -sum(b)
+        end
+        m = unused_maximum(x, X)
+        @test optimize_model(m) !== m
+        bad = unused_maximum(x[1:10], X)
+        @test_throws DimensionMismatch loglikelihood(optimize_model(bad), Xoshiro(7))
+        empty = unused_maximum(Float64[], zeros(0, 2))
+        @test_throws ArgumentError loglikelihood(optimize_model(empty), Xoshiro(7))
     end
 
     @testset "Redundant computations" begin

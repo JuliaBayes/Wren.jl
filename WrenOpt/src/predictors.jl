@@ -154,6 +154,46 @@ function replace_columns(x, columns)
     )
 end
 
+# Reversing a comparison negates its predictor. Orient each pair once,
+# flipping Gaussian observations or interchanging wins and losses. Keep
+# the original trial coefficients even when two rows have different totals.
+function paired_rows(scope, D, expr, rhs, idx, y)
+    D in (WD.Normal, WD.BernoulliLogit, WD.BinomialLogit) || return nothing
+    y isa Vector && isexpr(expr, :call, 3) && first(expr.args) === :.- || return nothing
+    left, right = expr.args[2:3]
+    isexpr(left, :ref, 2) && isexpr(right, :ref, 2) || return nothing
+    a, g = left.args
+    a isa Symbol && a === first(right.args) || return nothing
+    dims = parameter_shape(scope, a)
+    dims isa Tuple{Int} || return nothing
+    u, v = fixed(scope, g), fixed(scope, last(right.args))
+    u isa Vector{Int} && v isa Vector{Int} && length(u) == length(v) == length(y) ||
+        return nothing
+    all(j -> 1 <= j <= only(dims), u) && all(j -> 1 <= j <= only(dims), v) || return nothing
+    shared = ()
+    flip = u .> v
+    pairs = minmax.(u, v)
+    if D === WD.Normal
+        y isa Vector{Float64} && length(rhs.args) in (2, 3) || return nothing
+        shared = rhs.args[3:end]
+        any(x -> WrenCore.occurs_in_expr(x, idx), shared) && return nothing
+        groups = group_statistics(D, ifelse.(flip, .-y, y), pairs)
+    else
+        length(rhs.args) == (D === WD.BinomialLogit ? 3 : 2) || return nothing
+        trials =
+            D === WD.BinomialLogit ? trial_counts(scope, rhs.args[2], idx, length(y)) : 1
+        trials === nothing && return nothing
+        groups = group_statistics(D, y, pairs, trials, flip)
+        D = WD.BernoulliLogit
+    end
+    groups === nothing && return nothing
+    i, j = first.(groups.labels), last.(groups.labels)
+    predictor = :($a[$(QuoteNode(i))] .- $a[$(QuoteNode(j))])
+    ordered = (; labels=eachindex(groups.labels), groups.stats)
+    value = :($group_score($D, $predictor, $(QuoteNode(ordered)), $(shared...)))
+    return (; value, guard=:($wide_slope($a)))
+end
+
 function predictor_score(scope, D, assigned, rhs, idx, y)
     y isa Vector && isexpr(assigned, :call) || return nothing
     trials = nothing

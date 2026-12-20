@@ -312,6 +312,28 @@ end
     @test logjoint(marginalize(m).model, Xoshiro(4)) ≈ log(72/1024)
 end
 
+@testset "Exponential waiting times with exposures" begin
+    @wren function times(y, e)
+        t ~ InverseGamma(2.0, 1.0)
+        r ~ Gamma(2.0, 1.0)
+        for i in eachindex(y)
+            @observe y[i] ~ Exponential(t/e[i])
+        end
+        for i in eachindex(y)
+            @observe y[i] ~ Exponential(inv(r*e[i]))
+        end
+    end
+    m = times([0.0, 1.5], [2.0, 4.0])
+    fast = check_model(m)
+    point = VarNamedTuple(t=2.0, r=0.5)
+    # Each factor has total exposure-weighted time 6 and Jacobian 2 * 4.
+    @test loglikelihood(fast, point) ≈ 2*(log(2.0)-3.0)
+    @test logjoint(posterior(m), point) ≈
+          logdensityof(InverseGamma(4.0, 7.0), 2.0) + logdensityof(Gamma(4.0, 1/7), 0.5)
+    @test logjoint(marginalize(m).model, Xoshiro(2)) ≈ 2log(48/7^4)
+    @test_throws ArgumentError marginalize(times([1.0, 2.0], [2.0, 0.0]))
+end
+
 @testset "Independent count blocks" begin
     @wren function players(y, n, g)
         a ~ Exponential()

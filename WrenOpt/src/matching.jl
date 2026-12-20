@@ -120,6 +120,17 @@ function scalar_statistics(scope, prior, obs, assigned)
         elseif D in (WD.Exponential, WD.Gamma, WD.InverseGamma)
             n == (D === WD.Exponential ? 1 : 2) || return nothing
             inverted = rate != (D === WD.InverseGamma)
+            if idx !== nothing && WrenCore.occurs_in_expr(last(args), idx)
+                scales = row_scales(scope, last(args), idx, length(y))
+                scales !== nothing && scales.θ === x && scales.rate == inverted ||
+                    return nothing
+                transformed = rescale(y, scales)
+                transformed === nothing && return nothing
+                data, jac = transformed
+                s = scale_observations(D, data, data_argument(scope, args[1], obs))
+                s === nothing && return nothing
+                return (; s.shape, s.rate, constant=s.constant-jac)
+            end
             (inverted ? reciprocal(scope, last(args), x) : last(args) === x) ||
                 return nothing
             return scale_observations(D, y, data_argument(scope, args[1], obs))

@@ -54,6 +54,7 @@ const Counted = Union{
     WD.NegativeBinomial,
     WD.Weibull,
     WD.Cauchy,
+    WD.TDist,
     WD.HalfCauchy,
     WD.HalfTDist,
     WD.Logistic,
@@ -128,13 +129,22 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         logs = sum(x -> log(Float64(x)), y)
         return (; n, z, ref, powers, logs)
     elseif D <: Counted
-        # Evaluate each distinct observation once with the native density.
-        counts = Dict{eltype(y),Int}()
+        # With a fixed center these densities only see the absolute distance.
+        # Keep an actual observation to avoid rounding a reflected value.
+        symmetric =
+            D in (WD.Cauchy, WD.Logistic, WD.TDist) &&
+            eltype(y) === Float64 &&
+            fixed_first isa Real &&
+            isfinite(fixed_first)
+        T = eltype(y)
+        counts = Dict{T,Tuple{T,Int}}()
         for x in y
-            counts[x] = get(counts, x, 0) + 1
+            key = symmetric ? abs(x - fixed_first) : x
+            value, multiplicity = get(counts, key, (x, 0))
+            counts[key] = (value, multiplicity + 1)
             2 * length(counts) > n && return nothing
         end
-        return collect(counts)
+        return collect(values(counts))
     end
 
     all(isfinite, y) || return nothing
@@ -167,6 +177,10 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         all(x -> 0 < x < 1, y) || return nothing
         return (; n, z, a=sum(x -> log(Float64(x)), y), b=sum(x -> log1p(-Float64(x)), y))
     elseif D === WD.Laplace && y isa Array{Float64}
+        if fixed_first isa Real && isfinite(fixed_first)
+            distance = sum(x -> abs(x - fixed_first), y)
+            isfinite(distance) && return (; n, distance)
+        end
         return absolute_summary(y)
     elseif D <: Union{WD.Uniform,WD.TruncatedFlat,WD.PositiveFlat,WD.Flat}
         lo, hi = extrema(y)
@@ -400,6 +414,11 @@ function absolute_sum(s, μ::Number, b::Number)
         total += (j-i+1) * abs((x[i] - μ) / b)
     end
     return total
+end
+
+function score(d::WD.Laplace, s::NamedTuple{(:n, :distance)})
+    b = d.b * 1.0
+    return -s.distance / b - s.n * (WD.logtwo + log(b))
 end
 
 function score(d::WD.Laplace, s)

@@ -128,8 +128,9 @@ can still dominate the time for a gradient.
 | Gamma, InverseGamma, NegativeBinomial with row shapes     | Total shape, data or reciprocal sum and row constants        |
 | Exponential, Gamma, InverseGamma, fixed-shape Weibull     | For scales `θ * e[i]`, summarize `y ./ e` and its Jacobian   |
 | Weibull with fixed shape                                  | Sum of logs and scaled powers                                |
-| Laplace                                                   | Sorted observations and distances to each side               |
-| Categorical, Cauchy, HalfCauchy, HalfTDist, Logistic      | Frequencies of repeated values                               |
+| Laplace                                                   | Sum of distances for a fixed center, sorted data otherwise   |
+| Categorical, HalfCauchy, HalfTDist                        | Frequencies of repeated values                               |
+| Cauchy, Logistic, TDist                                   | Frequencies of values or distances from a fixed center       |
 | Exponential, Gamma, InverseGamma, Beta, Uniform           | Sums, log sums, reciprocal sums or bounds                    |
 | Flat, PositiveFlat, TruncatedFlat                         | Endpoints of the sample                                      |
 | Dirichlet, Multinomial                                    | Log sums or counts per category and constant terms           |
@@ -185,6 +186,17 @@ Some rows can also share just one parameter. For `Gamma(r[i], θ)`, the part tha
 For a known positive scale multiplier `e[i]`, it scores `y[i] / e[i]` at the common scale
 and subtracts `sum(log, e)` for the Jacobian.
 
+Division reverses both operations. For example, an Exponential waiting time with rate
+`r * e[i]` has scale `inv(r * e[i])`. The joint log likelihood is
+
+```math
+n \log r - r \sum_i e_i y_i + \sum_i \log e_i.
+```
+
+Only the total time at risk and the log exposure sum depend on the data.
+For a Gamma prior on `r`, the total time at risk adds to the prior rate.
+The same calculation works for an InverseGamma prior on `t` with scale `t / e[i]`.
+
 ## Supported model forms
 
 WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
@@ -211,6 +223,13 @@ With integer covariates, WrenOpt checks the slope precision at evaluation time.
 It preserves the original arithmetic for Float32 slopes.
 With an intercept, WrenOpt centers the design and response before QR and adjusts the
 intercept inside the likelihood. The caller still supplies the original coefficients.
+
+Known measurement errors can vary by row. For standard deviations `σ * e[i]`,
+WrenOpt divides each centered design row, intercept column and response by `e[i]`
+before QR. This gives the squared residuals their inverse variance weights.
+The score also subtracts `sum(log, e)` for the Normal normalization.
+For LogNormal regression, WrenOpt fits the log observations and subtracts
+`sum(log, y)` to retain the density of the original observations.
 
 For `μ = a[group] .+ b[group] .* x`, WrenOpt centers both variables within each group
 and projects the centered response onto the centered covariate. Each group contributes
@@ -261,6 +280,22 @@ For `BernoulliLogit`, a zero contributes `-log1pexp(η)` and a one contributes
 `-log1pexp(-η)`. WrenOpt folds these signs into a fixed Float64 design and applies
 the same signs to an optional scalar intercept.
 
+### Symmetry
+
+Suppose two teams play two series. The first team wins one game out of three at home.
+The other team wins one out of five when their roles reverse. With a logit
+`θ[home[i]] - θ[away[i]]`, reversing the teams negates the logit.
+Both rows can use the same probability if we also swap wins and losses.
+The first team then has five wins and three losses. The coefficient remains
+`binomial(3, 1) * binomial(5, 1) = 15`, since each row records a separate result.
+For Normal differences, reversing the pair instead negates the observed difference.
+An added home advantage would break the symmetry.
+
+Cauchy, Logistic and Student's t densities also have reflection symmetry.
+For a fixed center of 2, the observations −1 and 5 can share one density evaluation.
+WrenOpt uses an actual observation from each group. When the center can move,
+it groups only identical observations.
+
 ### Explicit likelihood terms and repeated calculations
 
 The same centered identity simplifies `@addloglikelihood -sum(abs2, y .- μ) / 2`.
@@ -274,9 +309,27 @@ When a fixed array contains repeated values, a transform such as `exp.(-0.5 .* d
 can evaluate each distinct distance once. WrenOpt restores the original shape and order.
 For a sum that contributes directly to the likelihood, it can instead weight each result by its frequency.
 
+Even distinct inputs can share work in `sum(exp.(x .+ a))`. With fixed `x` and scalar `a`,
+WrenOpt stores `m = maximum(x)` and `sum(exp.(x .- m))`. Each evaluation multiplies
+that sum by `exp(m + a)`. Subtracting the maximum keeps the fixed terms bounded by one.
+
 For deterministic assignments, WrenOpt checks the input shapes and counts references.
 It removes unused calculations in reverse order and shares repeated scalar expressions.
 It retains separate arrays, every sampling site and the final implicit return value.
+
+For example, the following calculations can use the same QR reduction as an inline penalty.
+
+```julia
+fit = X * β
+prediction = a .+ fit
+residual = y .- prediction
+ss = sum(abs2, residual)
+@addloglikelihood -ss / 2
+```
+
+Each intermediate has one reader. Once the reduction succeeds, no intermediate
+array needs to survive. Returning the prediction or using it in a second calculation
+keeps that dependency. An unused calculation that can throw also stays in the model.
 
 Copying conditioned arrays, including a device transfer, can also select the original statements.
 Backend limits still apply to other operations, including transformations of constrained parameters.
