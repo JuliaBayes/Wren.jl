@@ -1,12 +1,17 @@
-function rewrite(scope, stmts)
+function rewrite(scope, stmts; threaded=true)
     output = copy(stmts)
     definitions = prune!(scope, output)
     merge_trials!(scope, output)
     final = findlast(s -> !(s isa LineNumberNode), output)
+    prepared =
+        threaded && Threads.nthreads() > 1 ? prepare_sites!(scope, output, final) : nothing
     previous = nothing
     for (i, stmt) in pairs(output)
         stmt isa LineNumberNode && continue
-        if stmt isa Union{IID,Observe,Sample}
+        if prepared !== nothing && i in prepared
+            previous = i
+            continue
+        elseif stmt isa Union{IID,Observe,Sample}
             output[i] = rewrite_iid(scope, stmt, i == final)
         elseif independent_batch(stmt)
             output[i] = rewrite_batch(scope, stmt, output, definitions, i)
@@ -34,12 +39,61 @@ function rewrite(scope, stmts)
     return output
 end
 
+# Independent reductions read fixed data and write one output slot each.
+# Keep transformations that edit use counts or consume producers serial.
+function prepare_sites!(scope, output, final)
+    large(x) = x isa DataArray && length(x) >= 16_384
+    any(large, values(scope.args)) || any(large, values(scope.conditioned)) || return
+    sites = BitSet()
+    for (i, stmt) in pairs(output)
+        obs = observation(scope, stmt)
+        obs === nothing && continue
+        large(obs.y) && parentmodule(obs.D) === WD || continue
+        name = obs.idx === nothing ? obs.site.lhs : first(obs.site.lhs.args)
+        get(scope.observed, name, nothing) === nothing || continue
+        if obs.idx !== nothing && WrenCore.occurs_in_expr(syntax(obs.site.rhs), obs.idx)
+            continue
+        end
+        push!(sites, i)
+    end
+    length(sites) > 1 || return
+    @sync for i in sites
+        Threads.@spawn begin
+            stmt = output[i]
+            output[i] = if stmt isa Union{IID,Observe,Sample}
+                rewrite_iid(scope, stmt, i == final)
+            else
+                loop = observation_loop(scope, stmt)
+                rhs = syntax(fold_data(scope, loop.site.rhs))
+                shared_loop(
+                    scope,
+                    stmt,
+                    loop,
+                    distribution(scope, loop.site.rhs),
+                    rhs,
+                    false,
+                )
+            end
+        end
+    end
+    return sites
+end
+
 # These reductions can dominate a grouped likelihood even after its rows are
 # compressed. A precomputed dimension also stays static under Reactant tracing.
 fold_data(scope, x) = x
 function fold_data(scope, x::AddLogLikelihood)
     expr = fold_data(scope, simplify_penalty(scope, x.expr))
     return expr === x.expr ? x : AddLogLikelihood(x.name, expr)
+end
+function fold_data(scope, x::ReturnStatement)
+    expr = fold_data(scope, x.expr)
+    return expr === x.expr ? x : ReturnStatement(expr)
+end
+function fold_data(scope, x::TrackedQuantity)
+    expr = fold_data(scope, x.expr)
+    return expr === x.expr ? x :
+           TrackedQuantity(x.name, expr, x.always_evaluated, x.tqs_triggering_evaluation)
 end
 function fold_data(scope, x::IID)
     dims = fold_data(scope, x.size)
@@ -52,11 +106,20 @@ function fold_data(scope, x::Union{Observe,Sample})
 end
 function fold_data(scope, x::Union{Expr,WrenExpr})
     if unary_broadcast(x)
-        return repeated_map(scope, x)
+        reduced = hoist_broadcast(scope, x)
+        return reduced === x ? repeated_map(scope, x) : reduced
     elseif isexpr(x, :call)
+        reduced = hoist_broadcast(scope, x)
+        reduced === x || return reduced
         f = binding(scope, first(x.args))
         if length(x.args) == 2 && f in (sum, prod, minimum, maximum)
-            data = fixed(scope, last(x.args))
+            input = last(x.args)
+            data = if unary_broadcast(input)
+                op = binding(scope, first(input.args))
+                fixed_transform(op, fixed(scope, only(input.args[2].args)), true)
+            else
+                fixed(scope, input)
+            end
             data isa DataArray && !isempty(data) && return f(data)
         elseif f === sum && length(x.args) == 3 && binding(scope, x.args[2]) in (abs, abs2)
             data = fixed(scope, last(x.args))
@@ -67,6 +130,10 @@ function fold_data(scope, x::Union{Expr,WrenExpr})
     end
     x.head in (:call, :(=), :tuple) || return x
     args = map(a -> fold_data(scope, a), x.args)
+    if x.head === :call && length(args) == 2 && f in ROW_MAPS
+        value = fixed(scope, last(args))
+        value isa Union{Float32,Float64} && valid_input(f, value) && return f(value)
+    end
     all(i -> args[i] === x.args[i], eachindex(args)) && return x
     return x isa Expr ? Expr(x.head, args...) : WrenExpr(x.head, args)
 end
@@ -201,25 +268,30 @@ function rewrite_batch(scope, stmt, output, definitions, i)
     return changed ? WrenExpr(:block, parts) : stmt
 end
 
+function shared_loop(scope, stmt, loop, D, rhs, split)
+    (; site, y) = loop
+    # Wren's batched Normal subtracts before promotion by the scale.
+    # An integer difference can change if the summary promotes it first.
+    stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
+    stats = summarize(D, y, fixed_parameter(scope, D, rhs))
+    stats === nothing && return stmt
+    if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
+        drop_reads!(scope, site.lhs)
+        drop_reads!(scope, loop.iters)
+    end
+    return AddLogLikelihood(site.name, summary_expr(rhs, stats))
+end
+
 function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false)
     loop = observation_loop(scope, stmt)
-    loop === nothing && return stmt
+    loop === nothing && return penalty_loop(scope, stmt)
     (; site, idx, y) = loop
     length(y) > 1 || return stmt
     D = distribution(scope, site.rhs)
     D === nothing && return stmt
     rhs = syntax(fold_data(scope, site.rhs))
     if !WrenCore.occurs_in_expr(rhs, idx)
-        # Wren's batched Normal subtracts before promotion by the scale.
-        # An integer difference can change if the summary promotes it first.
-        stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
-        stats = summarize(D, y, fixed_parameter(scope, D, rhs))
-        stats === nothing && return stmt
-        if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
-            drop_reads!(scope, site.lhs)
-            drop_reads!(scope, loop.iters)
-        end
-        return AddLogLikelihood(site.name, summary_expr(rhs, stats))
+        return shared_loop(scope, stmt, loop, D, rhs, split)
     end
     stmt isa Batch && stmt.force && return stmt
     parameter =
@@ -312,18 +384,64 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     return batch_rows(scope, stmt, loop, D, rhs)
 end
 
+# Move scalar subtrees outside the broadcast. For example, exp(t) * log(x[i])
+# needs one exp per proposal and one table of logs for the whole data set.
+# A lazy broadcast lets the native loop read one entry without allocating
+# a predictor vector or its tangent.
+function row_argument(scope, expr, idx, n)
+    if !WrenCore.occurs_in_expr(expr, idx)
+        return scalar_input(scope, expr) ? expr : nothing
+    elseif isexpr(expr, :ref, 2)
+        x = indexed(expr, idx)
+        return x isa Symbol && parameter_shape(scope, x) == (n,) ? x : nothing
+    end
+    isexpr(expr, :call) || return nothing
+    f = binding(scope, first(expr.args))
+    if length(expr.args) == 2 && f in ROW_MAPS
+        arg = row_argument(scope, last(expr.args), idx, n)
+        arg === nothing && return nothing
+        values = fixed_transform(f, fixed(scope, arg), false)
+        return values === nothing ? :($(Base.broadcasted)($f, $arg)) : QuoteNode(values)
+    elseif length(expr.args) == 3 && f in (+, -, *, /) && first(expr.args) === nameof(f)
+        a = row_argument(scope, expr.args[2], idx, n)
+        b = row_argument(scope, expr.args[3], idx, n)
+        (a === nothing || b === nothing) && return nothing
+        return :($(Base.broadcasted)($f, $a, $b))
+    end
+    return nothing
+end
+
+# Replacing ordinary row arithmetic with a broadcast alone saves no work.
+# Look for a shared calculation or a transform of a fixed column.
+function hoistable(scope, expr, idx)
+    isexpr(expr, :call) || return false
+    WrenCore.occurs_in_expr(expr, idx) || return scalar_input(scope, expr)
+    if length(expr.args) == 2 && fixed(scope, indexed(expr.args[2], idx)) isa DataArray
+        return true
+    end
+    return any(x -> hoistable(scope, x, idx), Iterators.drop(expr.args, 1))
+end
+
 # Hoist shared arguments once per evaluation. Broadcast the scalar density
 # on array backends so promotion and support still follow the original loop.
 function batch_rows(scope, stmt, loop, D, rhs)
     (; site, idx, y) = loop
-    stmt isa Batch && return stmt
     parentmodule(D) === WD || return stmt
     site isa Observe && y isa AbstractVector || return stmt
+    # Keep Wren's batched distribution when it can already vectorize every
+    # argument. A nested use of i otherwise builds a distribution per row.
+    direct(arg) = !WrenCore.occurs_in_expr(arg, idx) || indexed(arg, idx) isa Symbol
+    inputs = Iterators.drop(rhs.args, 1)
+    if all(direct, inputs)
+        stmt isa Batch && return stmt
+    elseif !any(arg -> hoistable(scope, arg, idx), inputs)
+        return stmt
+    end
     args = Any[]
     for arg in rhs.args[2:end]
         if WrenCore.occurs_in_expr(arg, idx)
-            x = indexed(arg, idx)
-            x isa Symbol && parameter_shape(scope, x) == size(y) || return stmt
+            x = row_argument(scope, arg, idx, length(y))
+            x === nothing && return stmt
             push!(args, x)
         else
             push!(args, :($(Ref)($arg)))
@@ -331,6 +449,37 @@ function batch_rows(scope, stmt, loop, D, rhs)
     end
     data = first(site.lhs.args)
     return AddLogLikelihood(site.name, :($row_score($D, $data, $(args...))))
+end
+
+function penalty_loop(scope, stmt)
+    isexpr(stmt, :for, 2) || return stmt
+    header, body = stmt.args
+    isexpr(header, :(=), 2) && isexpr(body, :block) || return stmt
+    idx, iters = header.args
+    isexpr(iters, :call, 2) && binding(scope, first(iters.args)) === eachindex ||
+        return stmt
+    name = last(iters.args)
+    data = fixed(scope, name)
+    # A preceding likelihood may already have promoted the accumulator.
+    # Summing a Float32 block separately would then lose precision.
+    data isa Vector{Float64} && length(data) > 1 || return stmt
+    terms = filter(x -> !(x isa LineNumberNode), body.args)
+    length(terms) == 1 && only(terms) isa AddLogLikelihood || return stmt
+    term = only(terms)
+    expr = syntax(fold_data(scope, term.expr))
+    WrenCore.occurs_in_expr(expr, idx) && WrenCore.occurs_in_expr(expr, name) || return stmt
+    rows = row_argument(scope, expr, idx, length(data))
+    rows === nothing && return stmt
+    return AddLogLikelihood(term.name, :($row_sum($rows, $(length(data)))))
+end
+
+function row_sum(rows, n)
+    WD.within_compile() && return sum(Base.materialize(rows))
+    result = rows[1]
+    for i in 2:n
+        result += rows[i]
+    end
+    return result
 end
 
 @inline function row_density(::Type{D}, y, i, args) where {D}
@@ -341,7 +490,8 @@ end
 function row_score(::Type{D}, y, args::Vararg{Any,N}) where {D,N}
     if WD.within_compile()
         term(x, params...) = logdensityof(D(params...), x)
-        return sum(term.(y, args...))
+        arrays = map(Base.materialize, args)
+        return sum(term.(y, arrays...))
     end
     total = row_density(D, y, 1, args)
     for i in 2:length(y)

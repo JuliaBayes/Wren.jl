@@ -190,13 +190,15 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
             end
             α = line_effect(graph, plan.a, j, size(plan.stats.y), names)
             α !== nothing && α.take || return false
-            terms = (QuoteNode(plan.stats), plan.β, α.law, σ, α.mult, α.shift)
-            retained[i] = AddLogLikelihood(obs.site.name, :($intercept_score($(terms...))))
+            terms = (plan.β, α.law, σ, α.mult, α.shift)
+            summary = QuoteNode(marginal_means(plan.stats))
+            retained[i] =
+                AddLogLikelihood(obs.site.name, :($intercept_score($summary, $(terms...))))
             retained[α.prior.i] = OtherStatement(nothing)
             j == i || (retained[j] = OtherStatement(nothing))
             α.index == i || (retained[α.index] = OtherStatement(nothing))
             push!(eliminated, α.name)
-            law = :($intercept_conditional($(terms...)))
+            law = :($intercept_conditional($(QuoteNode(plan.stats)), $(terms...)))
             push!(draws, WrenCore._with_rhs(α.prior.site, law))
             return true
         end

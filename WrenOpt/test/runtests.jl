@@ -31,6 +31,7 @@ function counted_conversion(x)
 end
 custom_conversion(x) = to_celsius(x)
 Base.broadcasted(::typeof(custom_conversion), x::Vector{Float64}) = x
+change_first!(x) = (x[1] = 4.0)
 
 struct Sites <: AbstractAccumulator
     entries::Vector{Any}
@@ -143,6 +144,61 @@ end
         check_model(
             votes_by_row([1, 0, 1, 2], [2, 3, 1, 5], [2, 1, 2, 1], [1.0, 0.0, 1.0, 0.0]),
         )
+    end
+
+    @testset "Hoisting inside rows and broadcasts" begin
+        @wren function rates(y, x)
+            t ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(exp(t) * log(x[i]))
+            end
+        end
+        check_model(rates([3, 0, 1, 5], [1.1, 0.9, 0.8, 1.2]))
+        @wren function batch_rates(y, x)
+            t ~ Normal()
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(exp(t) * log(x[i]))
+            end
+        end
+        check_model(batch_rates([3, 0, 1, 5], [1.1, 0.9, 0.8, 1.2]))
+        @wren function penalties(x)
+            t ~ Normal()
+            for i in eachindex(x)
+                @addloglikelihood -abs2(exp(t) - log(x[i]))
+            end
+        end
+        check_model(penalties([1.0, 2.0, 3.0]))
+        @wren function mixed_penalty(x)
+            @addloglikelihood 1.0
+            for i in eachindex(x)
+                @addloglikelihood x[i]
+            end
+        end
+        mixed = mixed_penalty(Float32[1e8, 1, -1e8])
+        @test loglikelihood(optimize_model(mixed), Xoshiro(4)) === 2.0
+        @wren function curves(x)
+            t ~ Normal()
+            fit = tanh.(log.(x) .+ exp.(t .+ 0.5))
+            @addloglikelihood -sum(abs2, fit)
+            return fit
+        end
+        m = curves([1.0, 2.0, 3.0])
+        fast = check_model(m)
+        p = VarNamedTuple(t=0.2)
+        result = return_value(simulate(fast, p))
+        result[1] = -1
+        @test return_value(simulate(fast, p)) == return_value(simulate(m, p))
+        invalid = curves([-1.0, 2.0])
+        @test_throws DomainError logjoint(optimize_model(invalid), p)
+
+        @wren function empty_rows(y, x)
+            t ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(log(x[i]) * exp(t))
+            end
+        end
+        m = empty_rows(Float64[], [-1.0])
+        @test logjoint(optimize_model(m), p) == logjoint(m, p)
     end
 
     @testset "Fixed scale multipliers" begin
@@ -1223,6 +1279,98 @@ end
         )
             @test loglikelihood(recorded(optimize_model(m))) === loglikelihood(recorded(m))
         end
+    end
+
+    @testset "Independent model statements" begin
+        @wren function annotated(y, label)
+            m ~ Normal()
+            @observe @iid y ~ Normal(m)
+            return (label, to_celsius(m))
+        end
+        for label in (:first, "first")
+            model = annotated([1.0, 3.0, 4.0], label)
+            fast = check_model(model)
+            @test return_value(simulate(fast, Xoshiro(1))) ===
+                  return_value(simulate(model, Xoshiro(1)))
+        end
+        @wren function separate(y, z)
+            m ~ Normal()
+            alias = y
+            change_first!(alias)
+            @observe @iid y ~ Normal(m)
+            @observe @iid z ~ Normal(m)
+        end
+        m = separate(ones(4), zeros(3))
+        fast = optimize_model(m)
+        @test fast !== m
+        @test m.args.y == fast.args.y == ones(4)
+        point = VarNamedTuple(m=0.1)
+        @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+        @test_throws ArgumentError marginalize(m, :m)
+        data = ones(4)
+        shared = m | (; y=data, z=data)
+        @test optimize_model(shared) === shared
+        apart = m | (; y=data, z=copy(data))
+        fast = optimize_model(apart)
+        @test fast !== apart
+        @test loglikelihood(fast, point) ≈ loglikelihood(apart, point)
+        @wren function ambiguous(y)
+            var"~" = y
+            change_first!(var"~")
+            @observe @iid y ~ Normal()
+        end
+        m = ambiguous(ones(4))
+        @test optimize_model(m) === m
+
+        @wren function conversions_and_loop(f, y)
+            μ ~ Normal()
+            @batch for i in eachindex(f)
+                @observe f[i] ~ Normal(to_celsius(μ))
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ)
+            end
+        end
+        check_model(conversions_and_loop([0.0, 1.0], [1.0, 2.0, 3.0]))
+    end
+
+    @testset "Fresh data for repeated model definitions" begin
+        @wren function readings(y)
+            m ~ Normal()
+            @observe @iid y ~ Normal(m)
+        end
+        first_model = readings([1.0, 3.0])
+        second_model = readings([7.0, 2.0, 1.0])
+        p = VarNamedTuple(m=0.25)
+        a = optimize_model(first_model)
+        b = optimize_model(second_model)
+        @test logjoint(a, p) ≈ logjoint(first_model, p)
+        @test logjoint(b, p) ≈ logjoint(second_model, p)
+        second_model.args.y[2] = 9.0
+        c = optimize_model(second_model)
+        @test logjoint(c, p) ≈ logjoint(second_model, p)
+        @test logjoint(b, p) != logjoint(c, p)
+        @test return_value(simulate(b, p)) == [7.0, 2.0, 1.0]
+        @test return_value(simulate(c, p)) == [7.0, 9.0, 1.0]
+    end
+
+    @testset "Independent summaries" begin
+        @wren function measurements(x, y, z)
+            m ~ Normal()
+            @observe @iid x ~ Normal(m)
+            for i in eachindex(y)
+                @observe y[i] ~ LogNormal(m)
+            end
+            @observe @iid z ~ Exponential(exp(m))
+        end
+        data = repeat([1.0, 2.0], 10_000)
+        model = measurements(data, data .+ 0.1, data .+ 0.2)
+        parallel = optimize_model(model)
+        serial = optimize_model(model; threaded=false)
+        p = VarNamedTuple(m=0.25)
+        @test logjoint(serial, p) ≈ logjoint(model, p)
+        @test logjoint(parallel, p) === logjoint(serial, p)
+        @test return_value(simulate(parallel, p)) == model.args.z
     end
 
     @testset "Unsupported expressions retain their semantics" begin

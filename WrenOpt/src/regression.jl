@@ -99,14 +99,8 @@ function design_column(scope, expr, idx)
         return fixed(scope, idx === nothing ? expr : indexed(expr, idx))
     end
     x = fixed(scope, input)
-    x isa Vector{Float64} && all(isfinite, x) || return nothing
-    f = binding(scope, first(expr.args))
-    f in (log, log1p, sqrt, abs, abs2, exp, expm1, sin, cos, tanh) || return nothing
-    idx === nothing && !ordinary_broadcast(f, x, Float64) && return nothing
-    f === log && !all(>(0), x) && return nothing
-    f === log1p && !all(>(-1), x) && return nothing
-    f === sqrt && !all(>=(0), x) && return nothing
-    return map(f, x)
+    x isa Vector{Float64} || return nothing
+    return fixed_transform(binding(scope, first(expr.args)), x, idx === nothing)
 end
 
 function regression_terms(scope, expr, y, idx, widths=nothing)
@@ -224,36 +218,57 @@ function intercept_design(scope, expr, y)
         A[:, j] = col
     end
     A[:, end] = y
-    origins = Matrix{Float64}(undef, k, p+1)
-    offsets = similar(origins)
-    counts = Vector{Int}(undef, k)
-    for i in 1:k
-        indices = rows[i]
-        counts[i] = length(indices)
-        for j in axes(A, 2)
-            # Store a mean as origin + offset. Rounding them together can
-            # add a spurious residual when the noise is small.
-            col = view(A, indices, j)
-            origins[i, j] = first(col)
-            col .-= origins[i, j]
-            offsets[i, j] = sum(col) / counts[i]
-            col .-= offsets[i, j]
-        end
-    end
+    means = center_groups!(A, [rows[i] for i in 1:k])
     all(isfinite, A) || return nothing
     R = qr!(A).R
     all(isfinite, R) || return nothing
-    stats = (;
-        n,
-        R,
-        z=0.0,
+    stats = (; n, R, z=0.0, means...)
+    return (; a, β, stats, integer_columns=any(col -> eltype(col) <: Integer, columns))
+end
+
+function center_groups!(A, groups, shifts=nothing)
+    origins = similar(A, length(groups), size(A, 2))
+    offsets = similar(origins)
+    counts = length.(groups)
+    for (i, indices) in pairs(groups), j in axes(A, 2)
+        # Store a mean as origin + offset. Rounding them together can
+        # add a spurious residual when the noise is small.
+        col = view(A, indices, j)
+        origins[i, j] = first(col)
+        col .-= origins[i, j]
+        shifts === nothing || (col .+= view(shifts, indices, j))
+        offsets[i, j] = sum(col) / counts[i]
+        col .-= offsets[i, j]
+    end
+    return (;
         counts,
-        X=origins[:, 1:p],
+        X=origins[:, 1:(end-1)],
         y=origins[:, end],
-        dx=offsets[:, 1:p],
+        dx=offsets[:, 1:(end-1)],
         dy=offsets[:, end],
     )
-    return (; a, β, stats, integer_columns=any(col -> eltype(col) <: Integer, columns))
+end
+
+# After integration, groups of equal size have the same residual weight.
+# Center their means a second time and reduce each set of deviations by QR.
+function marginal_means(s)
+    rows = partition_rows(s.counts)
+    rows === nothing && return s
+    width = size(s.R, 2)
+    length(rows) * width < length(s.counts) || return s
+    counts = collect(keys(rows))
+    groups = [rows[n] for n in counts]
+    A = hcat(s.X, s.y)
+    means = center_groups!(A, groups, hcat(s.dx, s.dy))
+    all(isfinite, A) || return s
+    factors = zeros(length(groups) * width, width)
+    for (i, indices) in pairs(groups)
+        length(indices) == 1 && continue
+        R = qr!(A[indices, :]).R
+        all(isfinite, R) || return s
+        factors[(i-1)*width .+ axes(R, 1), :] = R
+    end
+    return (; s.n, s.R, s.z, means..., frequency=means.counts, counts, factors)
 end
 
 # The mean of n residuals has variance σ²/n. Integrating out a Gaussian
@@ -262,6 +277,11 @@ mean_penalty(δ, n, σ, ::Nothing) = n * abs2(δ / σ)
 function mean_penalty(δ, n, σ, variance)
     w = n * variance
     return log1p(w) + n * abs2(δ / σ) / (1 + w)
+end
+
+function class_penalty(δ, n, σ, variance, freq, ss)
+    w = n * variance
+    return freq * log1p(w) + n * (freq * abs2(δ / σ) + ss) / (1 + w)
 end
 
 mean_errors(s, β, μ) = ((μ .- s.y) .+ s.X * β) .+ (s.dx * β .- s.dy)
@@ -275,7 +295,14 @@ function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
     end
     if WD.within_compile()
         μ = a isa Number || axes(a) == axes(s.y) ? a : a[eachindex(s.y)]
-        ss += sum(mean_penalty.(mean_errors(s, β, μ), s.counts, σ, variance))
+        δ = mean_errors(s, β, μ)
+        if hasproperty(s, :factors)
+            residual = s.factors[:, 1:(end-1)] * β .- s.factors[:, end]
+            squares = vec(sum(reshape(abs2.(residual ./ σ), size(s.R, 2), :); dims=1))
+            ss += sum(class_penalty.(δ, s.counts, σ, variance, s.frequency, squares))
+        else
+            ss += sum(mean_penalty.(δ, s.counts, σ, variance))
+        end
     else
         for i in eachindex(s.y)
             δ = group_value(a, i) - s.y[i]
@@ -284,7 +311,28 @@ function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
                 δ += s.X[i, j] * β[j]
                 offset += s.dx[i, j] * β[j]
             end
-            ss += mean_penalty(δ + offset, s.counts[i], σ, variance)
+            if hasproperty(s, :factors)
+                width = size(s.R, 2)
+                squares = zero(ss)
+                for k in 1:min(width, s.frequency[i])
+                    row = (i - 1) * width + k
+                    r = -s.factors[row, end]
+                    for j in k:length(β)
+                        r += s.factors[row, j] * β[j]
+                    end
+                    squares += abs2(r / σ)
+                end
+                ss += class_penalty(
+                    δ + offset,
+                    s.counts[i],
+                    σ,
+                    variance,
+                    s.frequency[i],
+                    squares,
+                )
+            else
+                ss += mean_penalty(δ + offset, s.counts[i], σ, variance)
+            end
         end
     end
     return s.n * logdensityof(WD.Normal(zero(ss), σ), zero(ss)) - ss / 2

@@ -31,7 +31,7 @@ include("rewrite.jl")
 struct Rewrite <: AbstractWrenExpr
     original::AbstractWrenExpr
     reduced::AbstractWrenExpr
-    conditioned::NamedTuple
+    conditioned::Union{NamedTuple,Expr}
     guard::Union{Bool,Expr}
     captures::Tuple
 end
@@ -76,6 +76,7 @@ const StandardAccumulator = Union{
 end
 
 function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
+    snapshot = r.conditioned isa Expr ? r.conditioned : QuoteNode(r.conditioned)
     reduced = WrenCore.emit_model_expr(r.reduced, accs, conditioned, rest...)
     original = WrenCore.emit_model_expr(r.original, accs, conditioned, rest...)
     if !isempty(r.captures)
@@ -83,9 +84,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
         original = Expr(:let, bindings, original)
     end
     return quote
-        if $(use_reduction)($accs) &&
-           $conditioned === $(QuoteNode(r.conditioned)) &&
-           $(r.guard)
+        if $(use_reduction)($accs) && $conditioned === $snapshot && $(r.guard)
             $reduced
         else
             $original
@@ -93,6 +92,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
     end
 end
 
+include("evaluator.jl")
 include("conjugacy.jl")
 include("linear.jl")
 include("matching.jl")
@@ -106,20 +106,21 @@ function original_statements(model)
 end
 
 """
-    optimize_model(model::Model) -> Model
+    optimize_model(model::Model; threaded=true) -> Model
 
 Specialize a Wren model for repeated log density and gradient evaluation.
 Precompute sufficient statistics, combine observations with a shared probability,
 simplify residual sums and Gaussian regressions, and remove redundant calculations.
-Return the input unchanged
-when no rule applies.
+Return the input unchanged when no rule applies. With multiple Julia threads,
+prepare large independent summaries in parallel. Use `threaded=false` for
+serial preparation. Evaluation of the resulting model is the same either way.
 
 Call this after conditioning. The optimized model owns a snapshot of the data.
 Treat these data as read-only. Changing the conditioning selects the original
 statements. Call `optimize_model` again to specialize for the new observations.
 Reductions change floating-point summation order.
 """
-function optimize_model(model::Model)
+function optimize_model(model::Model; threaded::Bool=true)
     original = WrenCore._model_stmts(model)
     i = findfirst(s -> s isa Rewrite, original)
     if i !== nothing
@@ -127,18 +128,28 @@ function optimize_model(model::Model)
         original = original_statements(model)
     end
     scope = analyze(model.mod, model.args, model.conditioned, original)
-    scope === nothing && return model
-    stmts = rewrite(scope, original)
+    if scope === nothing
+        parts = independent_statements(model, original)
+        parts === nothing && return model
+        scope = analyze(model.mod, model.args, model.conditioned, parts.safe; partial=true)
+        scope === nothing && return model
+        stmts = rewrite(scope, parts.safe; threaded)
+        stmts[parts.blocked] = original[parts.blocked]
+    else
+        stmts = rewrite(scope, original; threaded)
+    end
     changed = false
     for i in eachindex(stmts)
         stmts[i] === original[i] && continue
         stmts[i] isa Rewrite || (stmts[i] = Rewrite(original[i], stmts[i], scope))
         changed = true
     end
-    return changed ? rebuild(model, scope, stmts) : model
+    changed || return model
+    evaluator = prepare_evaluator(model, stmts, scope.conditioned)
+    return rebuild(model, scope, stmts; evaluator)
 end
 
-function rebuild(model::Model, scope, stmts)
+function rebuild(model::Model, scope, stmts; evaluator=nothing)
     return Model(
         model.name,
         model.args,
@@ -146,6 +157,7 @@ function rebuild(model::Model, scope, stmts)
         model.mod;
         conditioned=scope.conditioned,
         enzyme_copy_argnames=model.enzyme_copy_argnames,
+        _unsafe_reuse_evaluation_fn=evaluator,
     )
 end
 

@@ -1,0 +1,96 @@
+# Wren builds one evaluator per model definition. Keep the same separation
+# between code and data for rewrites. The native evaluator takes the current
+# summaries as one extra argument. Wren's public arguments and the statements
+# used for Reactant tracing still contain exactly the original bindings.
+const SUMMARY_ARG = gensym(:summaries)
+
+struct PreparedEvaluator{F,T}
+    evaluate::F
+    data::T
+end
+
+@inline function (f::PreparedEvaluator)(source, space, accs, args, conditioned, copies, ctx)
+    inputs = merge(args, NamedTuple{(SUMMARY_ARG,)}((f.data,)))
+    return f.evaluate(source, space, accs, inputs, conditioned, copies, ctx)
+end
+
+function slot!(data, x)
+    push!(data, x)
+    return :($(getfield)($SUMMARY_ARG, $(length(data))))
+end
+
+template!(data, x) = x
+template!(data, x::QuoteNode) = x.value isa Symbol ? x : slot!(data, x.value)
+template!(data, x::Expr) = Expr(x.head, map(a -> template!(data, a), x.args)...)
+template!(data, x::WrenExpr) = WrenExpr(x.head, map(a -> template!(data, a), x.args))
+template!(data, x::AddLogLikelihood) = AddLogLikelihood(x.name, template!(data, x.expr))
+template!(data, x::ReturnStatement) = ReturnStatement(template!(data, x.expr))
+template!(data, x::OtherStatement) = OtherStatement(template!(data, x.expr))
+function template!(data, x::TrackedQuantity)
+    return TrackedQuantity(
+        x.name,
+        template!(data, x.expr),
+        x.always_evaluated,
+        x.tqs_triggering_evaluation,
+    )
+end
+function template!(data, r::Rewrite)
+    return Rewrite(
+        r.original,
+        template!(data, r.reduced),
+        :($(getfield)($SUMMARY_ARG, 1)),
+        r.guard,
+        r.captures,
+    )
+end
+
+# Match literals by identity. In particular 1 and 1.0 require different code.
+# This visits the generated syntax. It never compares data arrays.
+# Unrecognized statement forms can only match the very same statement.
+function same_code(a, b)
+    a === b && return true
+    typeof(a) === typeof(b) || return false
+    if a isa Union{Expr,WrenExpr}
+        return a.head === b.head && same_statements(a.args, b.args)
+    elseif a isa
+           Union{Rewrite,AddLogLikelihood,OtherStatement,ReturnStatement,TrackedQuantity}
+        return all(i -> same_code(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))
+    end
+    return false
+end
+
+function same_statements(a, b)
+    return length(a) == length(b) && all(i -> same_code(a[i], b[i]), eachindex(a))
+end
+
+# Each @wren definition owns its original statement vector. Keep at most
+# one template per live definition so alternating models do not evict each
+# other. Neither the key nor the generated code needs the model's data.
+struct EvaluatorTemplate
+    mod::Module
+    names::Tuple
+    code::Vector
+    evaluate::WrenCore.EvaluationFn
+end
+const TEMPLATES = WeakKeyDict{Vector,EvaluatorTemplate}()
+
+function prepare_evaluator(model, stmts, conditioned)
+    data = Any[conditioned]
+    code = copy(stmts)
+    for (i, stmt) in pairs(code)
+        stmt isa Rewrite && (code[i] = template!(data, stmt))
+    end
+    names = (keys(model.args)..., SUMMARY_ARG)
+    original = WrenCore._model_stmts(model)
+    last = get(TEMPLATES, original, nothing)
+    if last === nothing ||
+       last.mod !== model.mod ||
+       last.names !== names ||
+       !same_statements(last.code, code)
+        evaluate = WrenCore.make_evaluation_fn(names, code, model.mod)
+        TEMPLATES[original] = EvaluatorTemplate(model.mod, names, code, evaluate)
+    else
+        evaluate = last.evaluate
+    end
+    return WrenCore.EvaluationFn(PreparedEvaluator(evaluate, Tuple(data)))
+end

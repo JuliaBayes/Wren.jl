@@ -509,6 +509,35 @@ end
     point = VarNamedTuple(a=[nextfloat(1.0)], b=zeros(2))
     @test loglikelihood(optimize_model(m), point) ≈ loglikelihood(m, point)
 
+    @wren function repeated_sizes(y, g, X, σ)
+        @iid a ~ Normal(1.0, σ) size=8
+        @iid b ~ Normal() size=2
+        μ = a[g] .+ X * b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    y = repeat([1.0, nextfloat(1.0), 1.0, 1.0], 4)
+    m = repeated_sizes(y, repeat(1:8; inner=2), zeros(16, 2), eps())
+    small = marginalize(m, :a).model
+    expected = 16 * logdensityof(Normal(0.0, eps()), 0.0) - 4 * (log(3) + 1/3)
+    @test loglikelihood(small, VarNamedTuple(b=zeros(2))) ≈ expected
+
+    g = [repeat(1:4; inner=2); repeat(5:8; inner=3)]
+    X = hcat(Float64.(g), collect(1.0:20.0))
+    y = cos.(g)
+    m = repeated_sizes(y, g, X, 1.0)
+    small, draw = marginalize(m, :a)
+    v = VarNamedTuple(b=[0.1, -0.2])
+    p = draw(Xoshiro(3), v)
+    r = y - X * v[@vn(b)]
+    laws = map(1:8) do i
+        rows = findall(==(i), g)
+        n = length(rows) + 1
+        Normal((1 + sum(r[rows])) / n, inv(sqrt(n)))
+    end
+    @test logjoint(m, p) ≈ logjoint(small, v) + logdensityof(independent(laws), p[@vn(a)])
+
     @wren function narrow(y, g, x, b)
         @iid a ~ Normal() size=1
         μ = a[g] .+ b[1] .* x

@@ -17,18 +17,134 @@ end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
 
-function analyze(mod, args, conditioned, stmts)
-    all(plain_data, values(args)) && all(plain_data, values(conditioned)) || return nothing
-    scope = Scope(mod, args, deepcopy(conditioned), Dict(), Dict(), Dict(), Any[], Dict())
-    all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
-    for call in scope.calls
-        if isexpr(call, :(=), 2)
-            prepare_observations!(scope, call) && continue
-            call = first(last(call.args).args)
-        end
-        known_function(binding(scope, call)) || return nothing
+function known_call!(scope, call; prepare=true)
+    if isexpr(call, :(=), 2)
+        prepare_observations!(scope, call; prepare) && return true
+        call = first(last(call.args).args)
     end
+    return known_function(binding(scope, call))
+end
+
+function analyze(mod, args, conditioned, stmts; partial=false)
+    plain = all(plain_data, values(conditioned))
+    partial || (plain && all(plain_data, values(args))) || return nothing
+    # Unknown conditioned objects may not support copying. They and any
+    # potentially aliased observations remain on the original path.
+    snapshot = plain ? deepcopy(conditioned) : conditioned
+    scope = Scope(mod, args, snapshot, Dict(), Dict(), Dict(), Any[], Dict())
+    all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
+    all(call -> known_call!(scope, call), scope.calls) || return nothing
     return scope
+end
+
+# Only pay for the dependency graph when the whole-model scan fails. An
+# unknown call can mutate its arguments through aliases. Preserve every
+# statement connected to those inputs, including the definitions it reads.
+function independent_statements(model, stmts)
+    (; mod, args, conditioned) = model
+    scope = Scope(mod, args, conditioned, Dict(), Dict(), Dict(), Any[], Dict())
+    unparsed = falses(length(stmts))
+    calls = Int[]
+    users = Dict{Symbol,Vector{Int}}()
+    for (i, stmt) in pairs(stmts)
+        stmt isa LineNumberNode && continue
+        expr = syntax(stmt)
+        hidden_bindings(expr) && return nothing
+        names = WrenCore.get_used_symbols(expr)
+        # A loop index belongs to its own body, even if another loop
+        # elsewhere uses the same spelling.
+        if stmt isa Batch || (isexpr(stmt, :for, 2) && isexpr(stmt.args[1], :(=), 2))
+            idx, iters =
+                stmt isa Batch ? (stmt.loop_idx, stmt.loop_iters) : stmt.args[1].args
+            if idx isa Symbol && !WrenCore.occurs_in_expr(syntax(iters), idx)
+                delete!(names, idx)
+            end
+        end
+        for name in names
+            push!(get!(Vector{Int}, users, name), i)
+        end
+        unparsed[i] = !scan_statement!(scope, stmt)
+        while length(calls) < length(scope.calls)
+            push!(calls, i)
+        end
+    end
+    blocked = copy(unparsed)
+    for (call, i) in zip(scope.calls, calls)
+        known_call!(scope, call; prepare=false) || (blocked[i] = true)
+    end
+    edges = [Int[] for _ in stmts]
+    conditioned_arrays = Symbol[]
+    for (name, indices) in users
+        uncertain = any(i -> unparsed[i], indices)
+        if haskey(args, name) || haskey(conditioned, name)
+            value = haskey(conditioned, name) ? conditioned[name] : args[name]
+            if !plain_data(value)
+                blocked[indices] .= true
+            elseif !uncertain && value isa DataNumber && !haskey(scope.writes, name)
+                continue
+            end
+            # Conditioned values can alias each other. Model arguments
+            # already have separate storage.
+            if haskey(conditioned, name) && !(value isa DataNumber)
+                for other in conditioned_arrays
+                    x = conditioned[other]
+                    if !plain_data(value) || !plain_data(x) || Base.mightalias(value, x)
+                        connect!(edges, (first(indices), first(users[other])))
+                    end
+                end
+                push!(conditioned_arrays, name)
+            end
+        elseif name === :~ && !haskey(scope.writes, name)
+            continue
+        elseif !uncertain && !haskey(scope.writes, name)
+            # Constructors and operators do not connect unrelated sites.
+            f = binding(scope, name)
+            (known_function(f) || f isa Module) && continue
+        elseif !uncertain &&
+               haskey(scope.samples, name) &&
+               parameter_shape(scope, name) == ()
+            # An opaque consumer cannot mutate a scalar draw.
+            continue
+        end
+        connect!(edges, indices)
+    end
+    pending = findall(blocked)
+    while !isempty(pending)
+        for i in edges[pop!(pending)]
+            blocked[i] && continue
+            blocked[i] = true
+            push!(pending, i)
+        end
+    end
+    # A placeholder keeps statement positions and the implicit return intact.
+    safe = copy(stmts)
+    safe[blocked] .= Ref(OtherStatement(nothing))
+    return (; safe, blocked)
+end
+
+function connect!(edges, indices)
+    for i in Iterators.drop(indices, 1)
+        push!(edges[first(indices)], i)
+        push!(edges[i], first(indices))
+    end
+end
+
+# Macros can introduce reads and writes that are absent from their syntax.
+hidden_bindings(x) = false
+function hidden_bindings(x::Expr)
+    x.head === :macrocall &&
+        !(
+            first(x.args) in (
+                Symbol("@observe"),
+                Symbol("@sample"),
+                Symbol("@iid"),
+                Symbol("@track"),
+                Symbol("@batch"),
+                Symbol("@addloglikelihood"),
+            )
+        ) &&
+        return true
+    return any(hidden_bindings, x.args)
 end
 
 # Delay checking the callback in y = f.(x) until we know all writes and
@@ -139,10 +255,12 @@ function scan!(scope, x::Union{Expr,WrenExpr})
     elseif x.head === :call
         f = first(x.args)
         # Check the callback again after all local bindings are known.
-        if length(x.args) > 2 && binding(scope, f) in (sum, prod, minimum, maximum)
+        reducer = length(x.args) > 2 ? binding(scope, f) : nothing
+        if any(g -> reducer === g, (sum, prod, minimum, maximum))
+            callback = binding(scope, x.args[2])
             length(x.args) == 3 &&
-            binding(scope, f) === sum &&
-            binding(scope, x.args[2]) in (abs, abs2) || return false
+            reducer === sum &&
+            (callback === abs || callback === abs2) || return false
             push!(scope.calls, x.args[2])
         end
         if f isa Symbol && f in (:.+, :.-, :.*, :./, :.^)
@@ -186,12 +304,13 @@ function fixed(scope, name)
         haskey(scope.samples, name) &&
         scope.writes[name] == 1 || return nothing
     end
-    return get(scope.conditioned, name, scope.args[name])
+    value = get(scope.conditioned, name, scope.args[name])
+    return plain_data(value) ? value : nothing
 end
 
 # Only the scalar call on this element type is known to be safe. Other calls
 # to the same function must still pass the ordinary checks.
-function prepare_observations!(scope, stmt)
+function prepare_observations!(scope, stmt; prepare=true)
     name, expr = stmt.args
     haskey(scope.observed, name) && !haskey(scope.args, name) && scope.writes[name] == 1 ||
         return false
@@ -202,7 +321,7 @@ function prepare_observations!(scope, stmt)
     Core.Compiler.is_foldable_nothrow(Base.infer_effects(f, (eltype(x),))) || return false
     T = Base.promote_op(f, eltype(x))
     isconcretetype(T) && T <: DataNumber && ordinary_broadcast(f, x, T) || return false
-    scope.observed[name] = f.(x)
+    prepare && (scope.observed[name] = f.(x))
     return true
 end
 

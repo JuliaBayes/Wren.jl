@@ -109,6 +109,38 @@ The optimized model keeps the arguments, parameter coordinates, sites, tracked q
 The private evaluator type can change. Floating-point reductions can differ in their last digits.
 The [model tests](test/runtests.jl) compare values and gradients with the original model at the same parameter vectors.
 
+An unsupported statement can coexist with a fast likelihood. For example, a model
+can return a string label and call a helper on a sampled mean. Neither prevents
+WrenOpt from summarizing a separate vector of readings. If the helper receives
+the vector itself, it might change those readings. WrenOpt leaves that calculation
+and its aliases alone. A macro with hidden dependencies can still prevent the
+whole rewrite. Exact inference requires all factors to be accounted for.
+
+### What runs once?
+
+Consider a Poisson model with log rate `exp(t) * log(x[i])`, where `x` contains
+fixed positive predictors and `t` is sampled.
+
+  - During setup WrenOpt computes the logarithms of the predictors.
+  - At each proposal it computes `exp(t)` once.
+  - Each row still needs a multiplication and a Poisson log density.
+
+The native loop reads the predictor one element at a time. Reactant can broadcast
+the computation. The same split works inside a fused broadcast such as
+`tanh.(log.(x) .+ exp.(t .+ 0.5))`. The outer expression still creates a fresh array.
+An invalid logarithm stays in the model so that setup does not raise an error early.
+
+With multiple Julia threads WrenOpt can prepare large independent summaries in
+parallel. Workers read fixed observations and write separate results. The order
+of each reduction and of the model statements stays the same. Use
+`optimize_model(model; threaded=false)` to run setup serially. Neither choice
+adds threads to model evaluation.
+
+The [native evaluator](src/evaluator.jl) takes the summaries as a private input.
+Each live model definition keeps its last evaluator. If the generated statements match,
+another data set can use the same code. WrenOpt always builds fresh summaries
+from the original model. A different rewrite can require new code.
+
 **Treat input data as read-only.** Rebuild from the original model after changing data, conditioning or a conversion function.
 The optimized model retains its inputs. Setup can allocate temporary arrays and new data can trigger compilation.
 
@@ -487,6 +519,10 @@ With shared slopes and independent `Normal(μ, τ)` intercepts, only the group m
 depend on the intercepts. Calling `marginalize(model, :a)` changes each mean's variance
 from `σ² / n_g` to `σ² / n_g + τ²`. The score includes the new normalization.
 The same QR factor still describes the deviations within groups.
+After integration, counties with the same number of observations also share the
+same variance for their means. When enough group sizes repeat, a second QR
+factorization compresses the means for each size. The normalizer counts every
+county. Reconstruction still uses each county's own data.
 
 These are structural rules. WrenOpt checks the whole use of each site, including other likelihood terms.
 `posterior` throws `ArgumentError` when it cannot account for every factor.

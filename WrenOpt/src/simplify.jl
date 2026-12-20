@@ -1,3 +1,61 @@
+const TOTAL_MAPS = (exp, expm1, abs, abs2, tanh, WD.logistic, -)
+const ROW_MAPS = (TOTAL_MAPS..., log, log1p, sqrt, sin, cos)
+
+function valid_input(f, x)
+    isfinite(x) || return false
+    f === log && return x > 0
+    f === log1p && return x > -1
+    f === sqrt && return x >= 0
+    return true
+end
+
+# Preserve domain errors at evaluation time. Reject custom array dispatch
+# even if the corresponding scalar operation is pure.
+function fixed_transform(f, x, dotted)
+    x isa Array{<:Union{Float32,Float64}} && !isempty(x) || return nothing
+    f in ROW_MAPS && all(v -> valid_input(f, v), x) || return nothing
+    dotted && !ordinary_broadcast(f, x, eltype(x)) && return nothing
+    return map(f, x)
+end
+
+# A fused broadcast evaluates even a scalar dotted subexpression once per
+# element. Remove the dot for total scalar functions. A fixed array transform
+# can be cached inside a larger broadcast, which still makes a fresh result.
+function hoist_broadcast(scope, x, nested=false)
+    if unary_broadcast(x)
+        f = binding(scope, first(x.args))
+        f in ROW_MAPS || return x
+        input = only(x.args[2].args)
+        if nested
+            data = fixed_transform(f, fixed(scope, input), true)
+            data === nothing || return QuoteNode(data)
+        end
+        arg = hoist_broadcast(scope, input, true)
+        if f in TOTAL_MAPS && scalar_input(scope, arg)
+            return :($f($(syntax(arg))))
+        end
+        return arg === input ? x : Expr(:., first(x.args), Expr(:tuple, syntax(arg)))
+    elseif isexpr(x, :call, 3) && first(x.args) in (:.+, :.-, :.*, :./)
+        op, a, b = x.args
+        left = hoist_broadcast(scope, a, true)
+        right = hoist_broadcast(scope, b, true)
+        if scalar_input(scope, left) && scalar_input(scope, right)
+            f = binding(scope, Symbol(chop(String(op); head=1, tail=0)))
+            return :($f($(syntax(left)), $(syntax(right))))
+        end
+        return a === left && b === right ? x : Expr(:call, op, syntax(left), syntax(right))
+    end
+    return x
+end
+
+function scalar_input(scope, x)
+    isexpr(x, :call) || return parameter_shape(scope, x) == ()
+    f = first(x.args)
+    op = f isa Function ? f : binding(scope, f)
+    op in TOTAL_MAPS || op in (+, *, /) || return false
+    return all(a -> scalar_input(scope, a), Iterators.drop(x.args, 1))
+end
+
 # A pointwise transform with one fixed array input needs one evaluation per
 # distinct value. Keep the original shape and order for all its consumers.
 function map_input!(columns, scope, x)
