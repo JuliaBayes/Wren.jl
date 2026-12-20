@@ -1,6 +1,28 @@
-# 0.2.8
+# 0.3.2
 
 Implement 13 more PosteriorDB models, including time series, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)
+
+# 0.3.1
+
+When using `VecModel`s created with Reactant, convert parameter inputs back to the type that the `lp` and `lp_and_grad` functions were compiled with. (#439)
+
+# 0.3.0
+
+Allow model evaluation functions to be compiled under Reactant.
+(Previously, only a `VecModel` i.e. a linearised interface was provided.)
+Please see the ['Working with Reactant' docs](https://juliabayes.org/Wren.jl/stable/explanations/reactant/) for more information. (#446)
+
+`WrenCore.REACTANT_AD` is now exported (it is equivalent to `AutoReactant(AutoEnzyme(; mode=Reverse))`). (#446)
+
+## Breaking changes
+
+The only breaking change is to a very low-level constructor of `WrenCore.Model`.
+Technically, this was exported and thus the constructor was public.
+Going forward, everything about `Model` is now documented as being internal, apart from the type itself (but not its type parameters).
+
+# 0.2.8
+
+Prevent `@batch` from vectorising loops where iterations were not provably independent. (#433, #435)
 
 # 0.2.7
 

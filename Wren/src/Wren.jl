@@ -46,6 +46,7 @@ using WrenCore:
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,
@@ -96,6 +97,7 @@ export WrenCore,
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,
@@ -138,7 +140,12 @@ using LinearAlgebra: I, Diagonal, Symmetric
 export I, Diagonal, Symmetric
 
 using MCMCProgress: TermBackend, ProgressLoggingBackend, PlainTextBackend
-export TermBackend, ProgressLoggingBackend, PlainTextBackend
+export TermBackend,
+    ProgressLoggingBackend,
+    PlainTextBackend,
+    set_progress_backend!,
+    reset_progress_backend!,
+    disable_progress_backend!
 
 using FlexiChains:
     Wide,

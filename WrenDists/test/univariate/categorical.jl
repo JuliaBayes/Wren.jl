@@ -15,6 +15,14 @@ if RUN_REACTANT
     using Reactant
 end
 
+@testset "Categorical labels" begin
+    d = WrenDists.Categorical([0.25, 0.75])
+    @test logdensityof(d, 2.0) == logdensityof(d, 2) == log(0.75)
+    for x in (0, 3, -1, 0.0, 3.0, 1.5)
+        @test logdensityof(d, x) == -Inf
+    end
+end
+
 @testset "BatchedCategorical labels" begin
     P = [0.25 0.75; 0.75 0.25]
     d = WrenDists.BatchedCategorical(P)

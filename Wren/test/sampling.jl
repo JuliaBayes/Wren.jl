@@ -122,6 +122,29 @@ end
         end
         @test sibling_finished[]
     end
+
+    @testset "setting default backends" begin
+        try
+            # Disabling backends
+            set_progress_backend!(())
+            @test Wren.progress_backends(true) == ()
+            disable_progress_backend!()
+            @test Wren.progress_backends(true) == ()
+            # A single backend as default
+            set_progress_backend!(PlainTextBackend())
+            @test only(Wren.progress_backends(true)) isa PlainTextBackend
+            # A tuple as default
+            set_progress_backend!((TermBackend(), PlainTextBackend()))
+            @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
+            # Test `progress_backends` (and a bit of `reset_progress_backend`)
+            reset_progress_backend!()
+            @test length(Wren.progress_backends(true)) == 1
+            @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
+                  ProgressLoggingBackend
+        finally
+            reset_progress_backend!()
+        end
+    end
 end
 
 end # module WrenSamplingTests

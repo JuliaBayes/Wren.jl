@@ -347,8 +347,13 @@ function batched(
     end
 end
 
-# This returns `WrenCore.independent([$rhs for $loop_idx in $loop_iters])`.
 abstract type BatchFallbackReason end
+struct LoopDependency <: BatchFallbackReason
+    sym::Symbol
+end
+batch_info(
+    r::LoopDependency,
+) = "`$(r.sym)` cannot be proven to be independent of other loop iterations"
 struct FunctionHasKwargs <: BatchFallbackReason
     fname::Symbol
 end
@@ -384,7 +389,7 @@ end
 function Base.showerror(io::IO, c::CannotBatch)
     print(
         io,
-        "`@batch` could not vectorise the statement $(c.rhs) because $(batch_info(c.reason)).\n\nSince `force=true` was set, this is an error. If you want to fall back to a product of independent distributions, remove `force=true`.\n",
+        "`@batch` could not vectorise the statement $(c.rhs) because $(batch_info(c.reason)).\n\nSince `force=true` was set, this is an error. If you want to allow Wren to fall back to an unvectorised form, remove `force=true`.\n",
     )
 end
 
@@ -714,11 +719,8 @@ function vectorise_batch_stmt(
 end
 
 function _maybe_view(v::AbstractArray, idxs...)
-    return if ndims(view(v, idxs...)) == 0
-        v[idxs...]
-    else
-        view(v, idxs...)
-    end
+    slice = view(v, idxs...)
+    return ndims(slice) == 0 ? v[idxs...] : slice
 end
 
 function emit_model_expr(

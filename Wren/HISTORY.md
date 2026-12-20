@@ -1,3 +1,28 @@
+# 0.3.1
+
+Allow globally setting the progress backend by passing an `AbstractBackend` or a tuple thereof to `set_progress_backend!`.
+
+The default varies depending on the environment Julia is running in.
+
+  - Pluto and VSCode `ProgressLoggingBackend`
+  - IJulia and non-terminal stdout `PlainTextBackend`
+  - otherwise `TermBackend`.
+
+Use `reset_progress_backend!()` to reset progress displays to the default, and `disable_progress_backend!()` to disable progress displays for this session.
+
+# 0.3.0
+
+Compatibility bump for WrenCore 0.3, which greatly improves support for Reactant; please see [the WrenCore changelog](https://github.com/JuliaBayes/Wren.jl/blob/main/WrenCore/HISTORY.md) for more information.
+
+## Breaking changes
+
+The only breaking change is to the low-level constructor of `WrenCore.Model`, which is unlikely to have been used anywhere, but has been marked as a breaking change out of an abundance of caution.
+This constructor is now marked as internal in future versions and should not be used directly.
+
+# 0.2.3
+
+Additionally report the number of the current warmup stage in progress displays for `nuts`. (#442)
+
 # 0.2.2
 
 Wren now re-exports `TermBackend`, `ProgressLoggingBackend`, and `PlainTextBackend` from MCMCProgress.jl. (#328)

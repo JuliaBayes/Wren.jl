@@ -10,10 +10,10 @@ mutable struct ChainReporter
     const run::RunProgress
     const chain_index::Int
     phase::Union{MCMCProgress.Phase,Nothing}
-end
+    warmup_phase_counter::Int
 
-ChainReporter(run::RunProgress, chain_index::Integer) =
-    ChainReporter(run, Int(chain_index), nothing)
+    ChainReporter(run, chain_index) = new(run, chain_index, nothing, 0)
+end
 
 function DynamicHMC.make_mcmc_reporter(
     reporter::ChainReporter,
@@ -22,11 +22,14 @@ function DynamicHMC.make_mcmc_reporter(
     meta...,
 )
     close_phases!(reporter)
-    reporter.phase = open_phase!(
-        chain_at(reporter.run, reporter.chain_index),
-        currently_warmup ? "Warmup" : "Sampling",
-        Determinate(total_steps),
-    )
+    label = if currently_warmup
+        reporter.warmup_phase_counter += 1
+        "Warmup stage $(reporter.warmup_phase_counter)"
+    else
+        "Sampling"
+    end
+    chain_progress = chain_at(reporter.run, reporter.chain_index)
+    reporter.phase = open_phase!(chain_progress, label, Determinate(total_steps))
     return reporter
 end
 
@@ -70,7 +73,8 @@ Each chain starts from an independent prior draw by default. Use `init` to selec
 of model arguments that turn out not to be needed (see [`reduce_copies`](@ref)).
 
 Configure `progress` displays by passing a backend, or several as a tuple. The default
-`progress=true` uses `TermBackend`, and setting `progress=false` skips progress displays.
+`progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and
+setting `progress=false` skips progress displays.
 
 By default, all tracked quantities will be included in the returned chain. To include only
 one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
