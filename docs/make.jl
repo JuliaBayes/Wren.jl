@@ -25,6 +25,13 @@ snippets = Snippets(; gallery="../gallery/src")
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
 
+# Every page in `src/gallery` except its index. These are left out of the sidebar, since
+# there may be many of them; `gallery/index.md` lists them instead.
+gallery_pages = [
+    "gallery/$f" for f in readdir(joinpath(@__DIR__, "src", "gallery")) if
+    endswith(f, ".md") && f != "index.md"
+]
+
 makedocs(;
     sitename="Wren.jl",
     # Explicitly pass an empty `inventory_version` to silence warnings when building docs.
@@ -75,7 +82,7 @@ makedocs(;
         ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
-        "Gallery" => ["gallery/stochastic_volatility.md"],
+        hide("Gallery" => "gallery/index.md", gallery_pages),
     ],
     checkdocs=:exports,
     warnonly=false,
