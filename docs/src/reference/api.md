@@ -15,6 +15,9 @@ Pathfinder.multipathfinder(::Model, ::Integer)
 ```
 
 ```@docs
+Wren.TermBackend
+Wren.ProgressLoggingBackend
+Wren.PlainTextBackend
 Wren.set_progress_backend!
 Wren.reset_progress_backend!
 Wren.disable_progress_backend!
