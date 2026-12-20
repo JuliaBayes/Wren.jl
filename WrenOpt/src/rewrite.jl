@@ -84,6 +84,12 @@ end
 fold_data(scope, x) = x
 function fold_data(scope, x::AddLogLikelihood)
     expr = fold_data(scope, simplify_penalty(scope, x.expr))
+    if scope.drop_constants
+        value = fixed(scope, expr)
+        if value isa Union{Float32,Float64} && isfinite(value) && !iszero(value)
+            return AddLogLikelihood(x.name, zero(value))
+        end
+    end
     return expr === x.expr ? x : AddLogLikelihood(x.name, expr)
 end
 function fold_data(scope, x::ReturnStatement)
@@ -146,7 +152,9 @@ function distribution(scope, rhs, family=WD.UnivariateDist)
 end
 
 function fixed_parameter(scope, D, rhs)
-    if D === WD.TDist && length(rhs.args) >= 2
+    if D in (WD.Normal, WD.LogNormal)
+        return length(rhs.args) <= 2 ? 1 : fixed(scope, rhs.args[3])
+    elseif D === WD.TDist && length(rhs.args) >= 2
         return length(rhs.args) == 2 ? 0.0 : fixed(scope, rhs.args[3])
     elseif D in (WD.Cauchy, WD.Logistic, WD.Laplace) && length(rhs.args) == 1
         return 0.0
@@ -176,7 +184,8 @@ function rewrite_iid(scope, stmt, final)
         shape == size(y) || return stmt
         data = y
     end
-    stats = summarize(D, data, fixed_parameter(scope, D, rhs))
+    stats =
+        summarize(D, data, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
     value = summary_expr(rhs, stats)
     term = AddLogLikelihood(site.name, value)
@@ -190,7 +199,7 @@ function rewrite_iid(scope, stmt, final)
     # A tilde also binds a conditioned sample and evaluates to its observed value.
     result = site isa Sample ? :($name = $(QuoteNode(y))) : name
     block = WrenExpr(:block, Any[term, result])
-    if D === WD.Multinomial
+    if D === WD.Multinomial && !scope.drop_constants
         # Rounding per-column factorials in Float32 can change the mass substantially.
         p = last(rhs.args)
         p isa Symbol || return stmt
@@ -273,7 +282,7 @@ function shared_loop(scope, stmt, loop, D, rhs, split)
     # Wren's batched Normal subtracts before promotion by the scale.
     # An integer difference can change if the summary promotes it first.
     stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
-    stats = summarize(D, y, fixed_parameter(scope, D, rhs))
+    stats = summarize(D, y, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
     if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
         drop_reads!(scope, site.lhs)
@@ -515,7 +524,7 @@ function group_observations(scope, D, idx, rhs, y, assigned)
     any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return nothing
     selector = fixed(scope, key)
     selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return nothing
-    groups = group_statistics(D, y, selector)
+    groups = group_statistics(scope, D, rhs, y, selector)
     groups === nothing && return nothing
     return :($group_score($D, $source, $(QuoteNode(groups)), $(shared...)))
 end
@@ -532,7 +541,9 @@ function partition_rows(selector)
 end
 
 function group_statistics(
+    scope,
     ::Type{D},
+    rhs,
     y,
     selector,
     trials=nothing,
@@ -546,14 +557,15 @@ function group_statistics(
        allunique(Iterators.take(selector, 128))
         return nothing
     end
+    parameter = D in (WD.Normal, WD.LogNormal) ? fixed_parameter(scope, D, rhs) : trials
     return group_statistics(selector) do indices
         data = view(y, indices)
         if trials isa Vector || reversed !== nothing
             counts = trials isa Vector ? view(trials, indices) : trials
             flip = reversed === nothing ? nothing : view(reversed, indices)
-            return varying_trials(data, counts, flip)
+            return varying_trials(data, counts, flip; aggressive=scope.drop_constants)
         end
-        return summarize(D, data, trials)
+        return summarize(D, data, parameter; aggressive=scope.drop_constants)
     end
 end
 

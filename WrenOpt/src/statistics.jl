@@ -40,10 +40,14 @@ function summary_expr(rhs, stats)
 end
 
 # Centre relative to an observation so even a sub-ulp mean offset survives.
-function centered_moments(data)
+function centered_moments(data; mean_only=false)
     n = length(data)
     origin = Float64(first(data))
     offset = sum(x -> Float64(x) - origin, data) / n
+    if mean_only
+        isfinite(offset) || return nothing
+        return (; n, z=zero(eltype(data)), origin, offset)
+    end
     ss = sum(x -> abs2((Float64(x) - origin) - offset), data)
     isfinite(ss) || return nothing
     return (; n, z=zero(eltype(data)), origin, offset, ss)
@@ -102,7 +106,7 @@ end
 
 # Summarise fixed observations once. Keep the data type for WrenDists' promotion rules.
 # Return nothing when the reduction is unsafe or cannot save work.
-function summarize(::Type{D}, y, fixed_first=nothing) where {D}
+function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
     n = length(y)
     z = zero(eltype(y))
     if D <: Union{WD.Bernoulli,WD.BernoulliLogit}
@@ -110,16 +114,17 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         yes = count(isone, y)
         return (; z, yes, no=n-yes, coefficient=0.0)
     elseif D <: Union{WD.Binomial,WD.BinomialLogit}
-        trials = fixed_first
+        trials = parameter
         trials isa Integer || return nothing
         all(x -> isinteger(x) && 0 <= x <= trials, y) || return nothing
-        if y isa Tuple
+        if y isa Tuple && !aggressive
             k = only(y)
             return (; k, trials, coefficient=WD.logbinom(Float64(trials), Float64(k)))
         end
         yes = sum(Float64, y)
         no = sum(x -> Float64(trials) - Float64(x), y)
-        coefficient = sum(x -> WD.logbinom(Float64(trials), Float64(x)), y)
+        coefficient =
+            aggressive ? 0.0 : sum(x -> WD.logbinom(Float64(trials), Float64(x)), y)
         return (; z, yes, no, coefficient)
     elseif D <: WD.Geometric
         all(x -> isinteger(x) && x >= 0, y) || return nothing
@@ -132,25 +137,27 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         # large, nearly equal log factorial and log rate terms.
         rate = total / n
         center = iszero(total) ? 0.0 : log(rate)
-        peak = iszero(total) ? 0.0 : sum(x -> logdensityof(WD.PoissonLog(center), x), y)
+        peak =
+            aggressive || iszero(total) ? 0.0 :
+            sum(x -> logdensityof(WD.PoissonLog(center), x), y)
         # Match the full score at the empirical rate. The same centered
         # kernel as a single count then supplies WrenDists' k - exp(η) rule.
         correction = -peak / n - (WD.log2π + center) / 2
         return (; z, n, rate, correction)
-    elseif D === WD.NegativeBinomial && fixed_first isa Real
-        r = Float64(fixed_first)
+    elseif D === WD.NegativeBinomial && parameter isa Real
+        r = Float64(parameter)
         isfinite(r) && r > 0 && all(x -> isinteger(x) && x >= 0, y) || return nothing
         total = sum(Float64, y)
-        correction = negative_binomial_correction(y, r)
+        correction = aggressive ? 0.0 : negative_binomial_correction(y, r)
         isfinite(correction) && isfinite(total) || return nothing
         return (; n, z, total, correction)
-    elseif D === WD.Weibull && fixed_first isa Real
-        α = Float64(fixed_first)
+    elseif D === WD.Weibull && parameter isa Real
+        α = Float64(parameter)
         isfinite(α) && α > 0 && all(x -> isfinite(x) && x > 0, y) || return nothing
         # Scale the powers before summing so that even a large shape is safe.
         ref = Float64(maximum(y))
         powers = sum(x -> (Float64(x) / ref)^α, y)
-        logs = sum(x -> log(Float64(x)), y)
+        logs = aggressive ? 0.0 : sum(x -> log(Float64(x)), y)
         return (; n, z, ref, powers, logs)
     elseif D <: Counted
         # With a fixed center these densities only see the absolute distance.
@@ -158,12 +165,12 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         symmetric =
             D in (WD.Cauchy, WD.Logistic, WD.TDist) &&
             eltype(y) === Float64 &&
-            fixed_first isa Real &&
-            isfinite(fixed_first)
+            parameter isa Real &&
+            isfinite(parameter)
         T = eltype(y)
         counts = Dict{T,Tuple{T,Int}}()
         for x in y
-            key = symmetric ? abs(x - fixed_first) : x
+            key = symmetric ? abs(x - parameter) : x
             value, multiplicity = get(counts, key, (x, 0))
             counts[key] = (value, multiplicity + 1)
             2 * length(counts) > n && return nothing
@@ -180,9 +187,13 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         D === WD.HalfNormal && any(<(0), y) && return nothing
         D === WD.LogNormal && any(<=(0), y) && return nothing
         data = D === WD.LogNormal ? log.(y) : y
+        # With a fixed scale, the residual sum of squares is constant in μ.
+        if aggressive && D !== WD.HalfNormal && positive_scale(parameter)
+            return centered_moments(data; mean_only=true)
+        end
         moments = centered_moments(data)
         moments === nothing && return nothing
-        jac = D === WD.LogNormal ? sum(Float64, data) : 0.0
+        jac = D === WD.LogNormal && !aggressive ? sum(Float64, data) : 0.0
         return (;
             n,
             z=moments.z,
@@ -200,13 +211,14 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         any(<=(0), y) && return nothing
         total = D === WD.Gamma ? sum(Float64, y) : sum(x -> inv(Float64(x)), y)
         isfinite(total) || return nothing
+        aggressive && positive_scale(parameter) && return (; n, z, total)
         return (; n, z, total, logsum=sum(x -> log(Float64(x)), y))
     elseif D === WD.Beta
         all(x -> 0 < x < 1, y) || return nothing
         return (; n, z, a=sum(x -> log(Float64(x)), y), b=sum(x -> log1p(-Float64(x)), y))
     elseif D === WD.Laplace && y isa Array{Float64}
-        if fixed_first isa Real && isfinite(fixed_first)
-            distance = sum(x -> abs(x - fixed_first), y)
+        if parameter isa Real && isfinite(parameter)
+            distance = sum(x -> abs(x - parameter), y)
             isfinite(distance) && return (; n, distance)
         end
         return absolute_summary(y)
@@ -218,12 +230,15 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
     family === nothing && return nothing
     totals = mapreduce(family.statistics, add_statistics, y)
     (totals === nothing || !all(isfinite, totals)) && return nothing
+    aggressive && (totals = (zero(first(totals)), Base.tail(totals)...))
     return FamilySummary(n, totals, family.canonical)
 end
 
+positive_scale(x) = x isa Real && isfinite(x) && x > 0
+
 # Columns are independent vector observations. Validate support on the full
 # columns before collapsing any of them, including the per-draw trial count.
-function summarize(::Type{WD.Dirichlet}, y::Matrix, _)
+function summarize(::Type{WD.Dirichlet}, y::Matrix, _; aggressive=false)
     y isa Matrix{Float64} && all(>(0), y) || return nothing
     d = WD.Dirichlet(first(eachcol(y)))
     all(x -> WD.insupport(d, x), eachcol(y)) || return nothing
@@ -238,25 +253,30 @@ function score(d::WD.Dirichlet, s)
     return WD.select(WD.checkparams(d), () -> value, () -> convert(T, -Inf))
 end
 
-function summarize(::Type{WD.Multinomial}, y::Matrix, trials)
+function summarize(::Type{WD.Multinomial}, y::Matrix, trials; aggressive=false)
     trials isa Integer && trials >= 0 || return nothing
     d = WD.Multinomial(trials, first(eachcol(y)))
     all(x -> WD.insupport(d, x), eachcol(y)) || return nothing
+    totals = vec(sum(Float64, y; dims=2))
+    aggressive && return (; totals, z=zero(eltype(y)))
     norm = WD.loggamma(Float64(trials) + 1)
     coefficient = sum(eachcol(y)) do col
         norm - sum(k -> WD.loggamma(Float64(k) + 1), col)
     end
-    return (; totals=vec(sum(Float64, y; dims=2)), coefficient)
+    return (; totals, coefficient)
 end
 
 function score(d::WD.Multinomial, s)
     size(d) == size(s.totals) || throw(DimensionMismatch("wrong Multinomial dimension"))
-    return s.coefficient + sum(WD.xlogy.(s.totals, d.p))
+    value = sum(WD.xlogy.(s.totals, d.p))
+    hasproperty(s, :coefficient) && return s.coefficient + value
+    T = float(promote_type(typeof(d.n), eltype(d.p), typeof(s.z)))
+    return convert(T, value)
 end
 
 # Right multiplication by an orthogonal matrix preserves the squared norm
 # after whitening. Include a column of ones for the unknown mean.
-function summarize(::Type{WD.MvNormalScale}, y::Matrix, _)
+function summarize(::Type{WD.MvNormalScale}, y::Matrix, _; aggressive=false)
     p, n = size(y)
     y isa Matrix{Float64} && n > 2 * (p + 1) && all(isfinite, y) || return nothing
     origin = y[:, 1]
@@ -391,6 +411,15 @@ end
     )
 end
 
+@inline function score(
+    d::Union{WD.Normal,WD.LogNormal},
+    s::NamedTuple{(:n, :z, :origin, :offset)},
+)
+    T = WD.masstype(d, s.z)
+    delta = (convert(T, d.μ) - convert(T, s.origin)) - convert(T, s.offset)
+    return -s.n * abs2(delta / convert(T, d.σ)) / 2
+end
+
 @inline function score(d::Union{WD.Normal,WD.LogNormal,WD.HalfNormal}, s)
     T = WD.masstype(d, s.z)
     μ, σ = convert(T, d.μ), convert(T, d.σ)
@@ -404,6 +433,14 @@ end
     T = WD.masstype(d, s.z)
     θ = convert(T, d.θ)
     return -convert(T, s.total) / θ - s.n * log(θ)
+end
+
+@inline function score(d::Union{WD.Gamma,WD.InverseGamma}, s::NamedTuple{(:n, :z, :total)})
+    T = WD.masstype(d, s.z)
+    θ = convert(T, d.θ)
+    total = convert(T, s.total)
+    norm = s.n * convert(T, d.α) * log(θ)
+    return d isa WD.Gamma ? -norm - total / θ : norm - θ * total
 end
 
 @inline function score(d::Union{WD.Gamma,WD.InverseGamma}, s)

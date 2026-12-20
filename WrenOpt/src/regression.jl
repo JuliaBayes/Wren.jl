@@ -33,14 +33,14 @@ function regression(scope, D, assigned, rhs, idx, y)
     if D === WD.LogNormal
         y isa Vector{Float64} && all(>(0), y) || return nothing
         y = log.(y)
-        jac = sum(y)
+        scope.drop_constants || (jac = sum(y))
     end
     expr = assigned === nothing ? rhs.args[2] : assigned
     if widths !== nothing &&
        assigned === nothing &&
        expr !== idx &&
        parameter_shape(scope, expr) == ()
-        s = weighted_normal(y, widths)
+        s = weighted_normal(y, widths; aggressive=scope.drop_constants)
         s === nothing && return nothing
         value = :($(-)($normal_kernel($expr, $(QuoteNode(s)), $σ), $jac))
         return (; value, guard=precision_guard(y, expr))
@@ -48,7 +48,7 @@ function regression(scope, D, assigned, rhs, idx, y)
     plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing, widths)
     if plan !== nothing
         value = :($regression_score($(plan.args...), $σ))
-        widths === nothing || (jac += sum(log, widths))
+        widths === nothing || scope.drop_constants || (jac += sum(log, widths))
         iszero(jac) || (value = :($(-)($value, $jac)))
         return (; value, plan.guard)
     end

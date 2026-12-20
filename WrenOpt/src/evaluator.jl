@@ -41,6 +41,7 @@ function template!(data, r::Rewrite)
         :($(getfield)($SUMMARY_ARG, 1)),
         r.guard,
         r.captures,
+        r.aggressive,
     )
 end
 

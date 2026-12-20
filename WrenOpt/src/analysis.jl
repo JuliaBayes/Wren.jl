@@ -13,9 +13,16 @@ struct Scope
     calls::Vector{Any}
     # Only observations can benefit from evaluating a conversion at setup.
     observed::Dict{Symbol,Union{Nothing,DataArray}}
+    aggressive::Bool
+    drop_constants::Bool
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
+
+# A return in a branch can make even a literal likelihood term depend on
+# the parameters. Copies of conditioned arrays can also switch paths when
+# Wren sends a model to a worker or device. Keep constants in both cases.
+has_return(x) = x isa Expr && (x.head === :return || any(has_return, x.args))
 
 function known_call!(scope, call; prepare=true)
     if isexpr(call, :(=), 2)
@@ -25,13 +32,33 @@ function known_call!(scope, call; prepare=true)
     return known_function(binding(scope, call))
 end
 
-function analyze(mod, args, conditioned, stmts; partial=false)
+function analyze(
+    mod,
+    args,
+    conditioned,
+    stmts;
+    partial=false,
+    aggressive=false,
+    early_return=false,
+)
     plain = all(plain_data, values(conditioned))
     partial || (plain && all(plain_data, values(args))) || return nothing
     # Unknown conditioned objects may not support copying. They and any
     # potentially aliased observations remain on the original path.
     snapshot = plain ? deepcopy(conditioned) : conditioned
-    scope = Scope(mod, args, snapshot, Dict(), Dict(), Dict(), Any[], Dict())
+    drop_constants = aggressive && isbits(conditioned) && !early_return
+    scope = Scope(
+        mod,
+        args,
+        snapshot,
+        Dict(),
+        Dict(),
+        Dict(),
+        Any[],
+        Dict(),
+        aggressive,
+        drop_constants,
+    )
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
     all(call -> known_call!(scope, call), scope.calls) || return nothing
     return scope
@@ -42,8 +69,10 @@ end
 # statement connected to those inputs, including the definitions it reads.
 function independent_statements(model, stmts)
     (; mod, args, conditioned) = model
-    scope = Scope(mod, args, conditioned, Dict(), Dict(), Dict(), Any[], Dict())
+    scope =
+        Scope(mod, args, conditioned, Dict(), Dict(), Dict(), Any[], Dict(), false, false)
     unparsed = falses(length(stmts))
+    early_return = false
     calls = Int[]
     users = Dict{Symbol,Vector{Int}}()
     for (i, stmt) in pairs(stmts)
@@ -64,6 +93,7 @@ function independent_statements(model, stmts)
             push!(get!(Vector{Int}, users, name), i)
         end
         unparsed[i] = !scan_statement!(scope, stmt)
+        early_return |= unparsed[i] && has_return(expr)
         while length(calls) < length(scope.calls)
             push!(calls, i)
         end
@@ -119,7 +149,7 @@ function independent_statements(model, stmts)
     # A placeholder keeps statement positions and the implicit return intact.
     safe = copy(stmts)
     safe[blocked] .= Ref(OtherStatement(nothing))
-    return (; safe, blocked)
+    return (; safe, blocked, early_return)
 end
 
 function connect!(edges, indices)
@@ -150,6 +180,8 @@ end
 # Delay checking the callback in y = f.(x) until we know all writes and
 # observations. Only a top-level definition before the first read qualifies.
 function scan_statement!(scope, stmt)
+    # A nested return needs the control flow check in independent_statements.
+    stmt isa ReturnStatement && return scan!(scope, stmt.expr)
     if isexpr(stmt, :(=), 2) && unary_broadcast(last(stmt.args))
         name, expr = stmt.args
         if !haskey(scope.uses, name)
@@ -247,8 +279,7 @@ function scan!(scope, x::Batch)
     return true
 end
 scan!(scope, x::TrackedQuantity) = write!(scope, x.name) && scan!(scope, x.expr)
-scan!(scope, x::Union{AddLogLikelihood,ReturnStatement,OtherStatement}) =
-    scan!(scope, x.expr)
+scan!(scope, x::Union{AddLogLikelihood,OtherStatement}) = scan!(scope, x.expr)
 function scan!(scope, x::Union{Expr,WrenExpr})
     if x.head === :(=)
         write!(scope, first(x.args)) || return false

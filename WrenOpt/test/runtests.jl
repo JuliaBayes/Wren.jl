@@ -53,21 +53,23 @@ function WrenCore.accumulate_observe!!(acc::Sites, value, vn, dist, template, na
 end
 
 # Differentiate the original, row-wise model independently of either target.
-function check_model(model; backends=(DEFAULT_AD, REACTANT_AD))
-    fast = optimize_model(model)
+function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false)
+    fast = optimize_model(model; aggressive)
     @test fast isa Model
     @test fast !== model
     @test typeof(fast.args) === typeof(model.args)
     @test fast.args == model.args
     @test typeof(conditioned(fast)) === typeof(conditioned(model))
     @test conditioned(fast) == conditioned(model)
-    @test optimize_model(fast) === fast
+    @test optimize_model(fast; aggressive) === fast
     initial = FromPrior(Xoshiro(42))
     reference = VecModel(model, AutoForwardDiff(); latent_source=initial)
     v = reference.sample
     values = parameters(reference, v)
     @test logprior(fast, values) == logprior(model, values)
-    @test loglikelihood(fast, values) ≈ loglikelihood(model, values)
+    offset = aggressive ? loglikelihood(fast, values) - loglikelihood(model, values) : 0
+    aggressive && @test isfinite(offset)
+    @test loglikelihood(fast, values) ≈ loglikelihood(model, values) + offset
     for ad in backends
         vm = VecModel(fast, ad; latent_source=FromValues(values))
         @test typeof(vector_parameters(vm, values)) === typeof(v)
@@ -77,8 +79,8 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD))
             actual, result = lp_and_grad(vm, point)
             @test typeof(actual) === typeof(expected)
             @test typeof(result) === typeof(gradient)
-            @test lp(vm, point) ≈ expected
-            @test actual ≈ expected
+            @test lp(vm, point) ≈ expected + offset
+            @test actual ≈ expected + offset
             @test result ≈ gradient
         end
     end
@@ -87,6 +89,147 @@ end
 
 @testset "WrenOpt" begin
     include("conjugacy.jl")
+
+    @testset "Likelihoods up to a constant" begin
+        @wren function votes(y)
+            p ~ Beta(2.0, 3.0)
+            @observe @iid y ~ Binomial(5, p)
+        end
+        m = votes([1, 2, 5])
+        fast = check_model(m; aggressive=true)
+        point = VarNamedTuple(p=0.4)
+        expected = 8 * log(0.4) + 7 * log(0.6)
+        @test loglikelihood(fast, point) ≈ expected
+        @test loglikelihood(optimize_model(fast), point) ≈ expected + log(50)
+        @test loglikelihood(optimize_model(optimize_model(m); aggressive=true), point) ≈
+              expected
+        @test logjoint(posterior(fast), point) ≈ logjoint(posterior(m), point)
+        @test logjoint(first(marginalize(fast)), Xoshiro(1)) ≈
+              logjoint(first(marginalize(m)), Xoshiro(1))
+
+        @wren function measured(y)
+            μ ~ Normal()
+            @observe @iid y ~ Normal(μ, 2.0)
+        end
+        point = VarNamedTuple(μ=3.0)
+        fast = check_model(measured([2.0, 4.0, 6.0]); aggressive=true)
+        @test loglikelihood(fast, point) ≈ -3/8
+
+        # A device or worker may copy conditioned arrays. Both paths must
+        # agree on which constant to include in the score.
+        @wren function readings(n)
+            μ ~ Normal()
+            @iid y ~ Normal(μ, 2.0) size=n
+        end
+        original = readings(3) | (; y=[2.0, 4.0, 6.0])
+        fast = check_model(original; aggressive=true)
+        @test loglikelihood(fast, point) ≈ loglikelihood(original, point)
+        @test loglikelihood(fast, point) ≈ loglikelihood(deepcopy(fast), point)
+        @test return_value(fast, point) == return_value(original, point)
+        other = (; y=[1.0, 2.0, 3.0])
+        @test logjoint(fast | other, point) ≈ logjoint(original | other, point)
+        @test loglikelihood(optimize_model(fast | other; aggressive=true), point) ≈
+              loglikelihood(original | other, point)
+        @test simulate(decondition(fast), Xoshiro(7)) == simulate(readings(3), Xoshiro(7))
+
+        @wren function scales_and_counts(y, k, e, n)
+            a ~ Normal()
+            s ~ Exponential()
+            p ~ Beta(1.0, 2.0)
+            @observe @iid y ~ Normal(a, s)
+            @observe @iid y ~ LogNormal(a)
+            @observe @iid y ~ Rayleigh(s)
+            @observe @iid y ~ InverseGamma(2.0, s)
+            @observe @iid y ~ Weibull(1.4, s)
+            @observe @iid k ~ NegativeBinomial(2.5, p)
+            @observe @iid k ~ PoissonLog(a)
+            @batch for i in eachindex(k)
+                @observe k[i] ~ Binomial(n[i], p)
+                @observe k[i] ~ Poisson(s*e[i])
+                @observe k[i] ~ PoissonLog(a+e[i])
+                @observe k[i] ~ NegativeBinomial(e[i], p)
+                @observe y[i] ~ Gamma(e[i], s)
+                @observe y[i] ~ Gamma(s, s*e[i])
+                @observe y[i] ~ Gamma(2.0, s*e[i])
+            end
+        end
+        check_model(
+            scales_and_counts([2.0, 1.0, 3.0], [1, 2, 0], [1.0, 2.0, 0.3], [3, 5, 6]);
+            aggressive=true,
+        )
+
+        @wren function penalty(c)
+            t ~ Normal()
+            @addloglikelihood c
+        end
+        point = VarNamedTuple(t=0.3)
+        fast = optimize_model(penalty(7.5); aggressive=true)
+        @test iszero(loglikelihood(fast, point))
+        @test loglikelihood(optimize_model(fast), point) == 7.5
+        @test loglikelihood(optimize_model(penalty(-Inf); aggressive=true), point) == -Inf
+        @wren function exposed(k, e)
+            t ~ Exponential()
+            for i in eachindex(k)
+                @observe k[i] ~ Poisson(t * e[i])
+            end
+        end
+        bad = exposed([2, 3], [0.0, 1.0])
+        @test loglikelihood(optimize_model(bad; aggressive=true), point) == -Inf
+
+        # A constant after a conditional return depends on which path runs.
+        @wren function stopped()
+            z ~ Normal()
+            if z < 0
+                return nothing
+            end
+            @addloglikelihood 1.0
+        end
+        m = stopped()
+        fast = optimize_model(m; aggressive=true)
+        for z in (-1.0, 1.0)
+            point = VarNamedTuple(; z)
+            @test logjoint(fast, point) == logjoint(m, point)
+        end
+
+        # Selecting a different precision must not restore a coefficient.
+        @wren function precision_choice(y, probs)
+            i ~ Categorical(probs)
+            @observe y ~ Binomial(5, (0.5f0, 0.5)[Int(i)])
+        end
+        m = precision_choice(2, [0.5, 0.5])
+        fast = optimize_model(m; aggressive=true)
+        for i in (1, 2)
+            @test loglikelihood(fast, VarNamedTuple(; i)) ≈ -5 * log(2.0) rtol=1e-6
+        end
+    end
+
+    @testset "Reordered likelihood arithmetic" begin
+        @wren function factors(x)
+            a ~ Normal()
+            s ~ Exponential()
+            @addloglikelihood a * sum(log.(x .* s))
+            @addloglikelihood -sum(log.(x ./ s)) + sum(log.(s ./ x))
+            @addloglikelihood sum(x .+ a) - 0.3 * sum(a .- x) + sum(x .- a)
+            @addloglikelihood -sum(abs2, s .* x) - sum(abs, x ./ s)
+        end
+        m = factors([1.0, 0.1, 0.8, 2.0])
+        fast = check_model(m; aggressive=true)
+        point = VarNamedTuple(a=0.25, s=1.5)
+        @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+        @wren function divided(x, s)
+            @addloglikelihood -sum(abs2, x ./ s)
+        end
+        m = divided([0.0, 1.0], 0.0)
+        @test isnan(loglikelihood(optimize_model(m; aggressive=true), Xoshiro(4)))
+        @wren function centered(x)
+            μ ~ Normal()
+            @addloglikelihood sum(x .- μ)
+        end
+        m = centered(1e14 .+ [0.0, 0.015625, 0.0])
+        fast = optimize_model(m; aggressive=true)
+        @test fast !== m
+        @test loglikelihood(fast, VarNamedTuple(μ=1e14)) ≈ 0.015625
+    end
 
     @testset "Custom exponential family" begin
         @wren function lengths(y)
@@ -385,6 +528,7 @@ end
         end
         varying = varying_counts([0, 1, 4, 2], [0, 3, 4, 6], [-1.0, 2.0, 0.0, 1.0])
         fast = check_model(varying)
+        check_model(varying; aggressive=true)
         a = simulate(varying, Xoshiro(12))
         b = simulate(fast, Xoshiro(12))
         @test return_value(a) == return_value(b)
@@ -559,6 +703,7 @@ end
         end
         counts = reshape(repeat([1 0; 3 4; 1 1], 1, 2), 3, 2, 2)
         check_model(repeated_counts(counts))
+        check_model(repeated_counts(counts); aggressive=true)
         counts[1, 1, 2] += 1
         invalid = repeated_counts(counts)
         @test optimize_model(invalid) === invalid
@@ -799,6 +944,10 @@ end
         @test loglikelihood(fast, point) ≈ log(15*0.75^5*0.25^3)
         point32 = VarNamedTuple(θ=Float32[0.5, -1])
         @test loglikelihood(fast, point32) === loglikelihood(m, point32)
+        kernel = optimize_model(m; aggressive=true)
+        for p in (point, point32)
+            @test loglikelihood(kernel, p) ≈ loglikelihood(m, p) - log(15) rtol=1e-6
+        end
         @wren function gaps(y, g, h)
             @iid θ ~ Normal() size=3
             @track η = θ[g] .- θ[h]
@@ -860,7 +1009,9 @@ end
                 @observe y[i] ~ NegativeBinomial(r[i], p[i])
             end
         end
-        check_model(varying([0, 1, 3], [0.5, 1.3, 5.0], [1, 1, 4]))
+        m = varying([0, 1, 3], [0.5, 1.3, 5.0], [1, 1, 4])
+        check_model(m)
+        check_model(m; aggressive=true)
         @wren function rare(y, n, p)
             @batch for i in eachindex(y)
                 @observe y[i] ~ Binomial(n[i], p[i])

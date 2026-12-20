@@ -1,6 +1,6 @@
 # WrenOpt
 
-WrenOpt moves work that depends only on the data out of repeated log density and gradient evaluations.
+WrenOpt is a graph-based model optimizer for Wren. It computes fixed parts of a likelihood once and reuses them at each proposal.
 
 ```julia
 using WrenOpt
@@ -10,11 +10,12 @@ fast = optimize_model(model)
 Apply conditioning first. Use `fast` anywhere you use the original model.
 If no rule applies, `optimize_model` returns the input unchanged.
 
-| Goal                                       | Call                                                       | What changes                         |
-|:------------------------------------------ |:---------------------------------------------------------- |:------------------------------------ |
-| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)        | The work per evaluation              |
-| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)      | The distribution of the draws        |
-| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model) | The parameter vector and the density |
+| Goal                                       | Call                                                                         | What changes                         |
+|:------------------------------------------ |:---------------------------------------------------------------------------- |:------------------------------------ |
+| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)                          | The work per evaluation              |
+| Work with posterior ratios and gradients   | [`optimize_model(model; aggressive=true)`](#when-only-density-ratios-matter) | The absolute log density can change  |
+| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)                        | The distribution of the draws        |
+| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model)                   | The parameter vector and the density |
 
 Only the last two calls change the inference problem. They require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
 
@@ -65,6 +66,41 @@ Why keep the data-dependent constants too? A likelihood for the sample mean and 
 can give the same posterior while assigning a different log density to the summaries.
 Callers of `loglikelihood(fast, point)` expect the density of the original readings.
 
+## When only density ratios matter
+
+```julia
+kernel = optimize_model(model; aggressive=true)
+full = optimize_model(kernel)
+```
+
+For fixed data, the log density of `kernel` can differ from the original by an additive constant.
+The constant must be independent of **every** parameter. Log density differences and gradients stay the same up to floating-point error.
+Use the default for absolute scores, model comparison and evidence. Keep one mode throughout a run.
+
+For the readings above, suppose the scale is fixed at 2. The Normal log likelihood becomes
+
+```math
+-3\log(2\sqrt{2\pi}) - 8/8 - 3(4-\mu)^2/8.
+```
+
+Only the last term changes with `μ`. WrenOpt can skip the entire pass that computes the residual sum of squares.
+In `measurements` above, the model samples `σ`. Both the residual term and the normalization then depend on `σ` and must stay.
+
+The same distinction applies to counts. A binomial coefficient with fixed trials and observed successes can disappear.
+A negative binomial coefficient with sampled dispersion must stay.
+Even a literal `@addloglikelihood 1.0` can matter if an earlier return depends on a parameter.
+WrenOpt keeps constants when control flow can skip a term or copying conditioned arrays can select the original statements.
+An impossible observation, such as a positive count at zero exposure, still has zero probability.
+
+Aggressive mode also reorders arithmetic in explicit likelihood terms. For positive fixed `x` and a positive scalar `s`,
+`sum(log.(x .* s))` becomes `sum(log, x) + length(x) * log(s)`.
+If a parameter multiplies that expression, even the first sum matters.
+For nonzero fixed entries, `sum(abs2, x ./ s)` can use `abs2(norm(x) / s)`.
+These rewrites change where rounding, underflow and overflow occur. They can save a pass over the data per proposal.
+Dropping a coefficient that the default already precomputes mainly saves setup time.
+
+Both `posterior` and `marginalize` read the original statements and retain the normalizers required for exact inference.
+
 ## Which calculations can disappear?
 
 A model can convert fixed observations before scoring them.
@@ -109,7 +145,10 @@ The optimized model keeps the arguments, parameter coordinates, sites, tracked q
 The private evaluator type can change. Floating-point reductions can differ in their last digits.
 The [model tests](test/runtests.jl) compare values and gradients with the original model at the same parameter vectors.
 
-An unsupported statement can coexist with a fast likelihood. For example, a model
+A model that passes the initial scan needs no separate graph traversal.
+Otherwise WrenOpt connects statements that share a binding or potentially aliased data.
+It follows those edges from unsupported statements and optimizes the independent regions.
+For example, a model
 can return a string label and call a helper on a sampled mean. Neither prevents
 WrenOpt from summarizing a separate vector of readings. If the helper receives
 the vector itself, it might change those readings. WrenOpt leaves that calculation
@@ -191,8 +230,8 @@ For independent observations with a shared parameter, an exponential family has 
 ```
 
 WrenOpt can compute both sums once. Each evaluation then needs only the natural parameters
-`η` and the log normalizer `A`. Keep the first sum even when it has zero gradient.
-It gives the log density of the original data.
+`η` and the log normalizer `A`. The default keeps the first sum to recover the log density of the original data.
+Aggressive mode can omit it after checking support.
 
 For example, a Rayleigh distribution with positive scale `s` has density
 `x * exp(-x² / (2s²)) / s²` for positive `x`. Given a distribution type

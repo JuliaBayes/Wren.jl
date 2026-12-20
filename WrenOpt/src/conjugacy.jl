@@ -83,16 +83,16 @@ function normal_conditional(d::WD.Normal, y, σ, a, b)
     return WrenCore.independent(laws)
 end
 
-function trial_observations(D, y, n)
+function trial_observations(D, y, n; aggressive=false)
     if D === WD.NegativeBinomial
-        n isa AbstractVector && return varying_shapes(D, y, n)
+        n isa AbstractVector && return varying_shapes(D, y, n; aggressive)
         n isa Real || return nothing
-        s = summarize(D, y, n)
+        s = summarize(D, y, n; aggressive)
         s === nothing && return nothing
         return (; s.z, yes=s.n * Float64(n), no=s.total, coefficient=-s.correction)
     end
-    n isa Vector && return varying_trials(y, n)
-    return summarize(D, y, n)
+    n isa Vector && return varying_trials(y, n; aggressive)
+    return summarize(D, y, n; aggressive)
 end
 
 function category_observations(D, y, n, k)

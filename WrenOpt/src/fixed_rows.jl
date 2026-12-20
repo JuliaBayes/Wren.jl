@@ -1,6 +1,6 @@
 # Use a nearby origin to retain sub-ulp offsets. Normalize the weights before
 # squaring them, so even a very precise observation has weight at most one.
-function weighted_normal(y, σ)
+function weighted_normal(y, σ; aggressive=false)
     length(y) == length(σ) && !isempty(y) || return nothing
     all(isfinite, y) && all(x -> isfinite(x) && x > 0, σ) || return nothing
     scale, i = findmin(σ)
@@ -9,7 +9,7 @@ function weighted_normal(y, σ)
     offset = sum(j -> abs2(scale / σ[j]) * (y[j] - origin), eachindex(y)) / weight
     ss = sum(j -> abs2(((y[j] - origin) - offset) / σ[j]), eachindex(y))
     width = scale / sqrt(weight)
-    norm = -sum(log, σ) - length(y) * WD.log2π / 2
+    norm = aggressive ? 0.0 : -sum(log, σ) - length(y) * WD.log2π / 2
     peak = norm - ss / 2
     isfinite(peak) && width > 0 || return nothing
     return (; origin, offset, width, peak, norm, residual=sqrt(ss), n=length(y))
@@ -45,14 +45,20 @@ function exposures(scope, expr, idx, n)
     return pair
 end
 
-function poisson_exposure(y, e)
+function poisson_exposure(y, e; aggressive=false)
     all(k -> isinteger(k) && k >= 0, y) || return nothing
     all(t -> isfinite(t) && t >= 0, e) || return nothing
     total, exposure = sum(Float64, y), sum(e)
     isfinite(exposure) && exposure > 0 || return nothing
     # Retain every original factorial and exposure term at the empirical rate.
     center = iszero(total) ? 1.0 : total / exposure
-    peak = sum(i -> logdensityof(WD.Poisson(center * e[i]), y[i]), eachindex(y))
+    if aggressive
+        # A positive count at zero exposure is impossible for every rate.
+        any(i -> iszero(e[i]) && !iszero(y[i]), eachindex(y)) && return nothing
+        peak = 0.0
+    else
+        peak = sum(i -> logdensityof(WD.Poisson(center * e[i]), y[i]), eachindex(y))
+    end
     isfinite(peak) && isfinite(center) && center > 0 || return nothing
     return (; total, exposure, center, peak)
 end
@@ -69,15 +75,18 @@ end
 # Independent Poisson counts add. Their allocation given the total is
 # multinomial with probabilities proportional to exp(offset), independent
 # of the shared log rate. Keep its contribution in the score at the mode.
-function poisson_offsets(y, offset)
+function poisson_offsets(y, offset; aggressive=false)
     all(k -> isinteger(k) && k >= 0, y) && all(isfinite, offset) || return nothing
     total = sum(Float64, y)
     anchor = maximum(offset)
     mass = log(sum(x -> exp(x - anchor), offset))
     iszero(total) && return (; total, anchor, mass, correction=0.0)
     center = log(total) - mass
-    peak = sum(eachindex(y)) do i
-        logdensityof(WD.PoissonLog(center + (offset[i] - anchor)), y[i])
+    peak = 0.0
+    if !aggressive
+        peak = sum(eachindex(y)) do i
+            logdensityof(WD.PoissonLog(center + (offset[i] - anchor)), y[i])
+        end
     end
     isfinite(peak) || return nothing
     correction = -peak - (WD.log2π + log(total)) / 2
@@ -107,7 +116,7 @@ function poisson_rows(scope, D, expr, idx, y)
     x, e = pair
     summarize_rows = D === WD.Poisson ? poisson_exposure : poisson_offsets
     if x isa Symbol && x !== idx && parameter_shape(scope, x) == ()
-        s = summarize_rows(y, e)
+        s = summarize_rows(y, e; aggressive=scope.drop_constants)
         s === nothing && return nothing
         return (; value=:($score($D($x), $(QuoteNode(s)))), guard=true)
     end
@@ -115,13 +124,13 @@ function poisson_rows(scope, D, expr, idx, y)
     grouped === nothing && return nothing
     p, selector = grouped
     groups = group_statistics(selector) do rows
-        summarize_rows(view(y, rows), view(e, rows))
+        summarize_rows(view(y, rows), view(e, rows); aggressive=scope.drop_constants)
     end
     groups === nothing && return nothing
     return (; value=:($group_score($D, $p, $(QuoteNode(groups)))), guard=true)
 end
 
-function varying_trials(y, trials, reversed=nothing)
+function varying_trials(y, trials, reversed=nothing; aggressive=false)
     trials isa Integer ||
         (trials isa AbstractVector{<:Integer} && length(trials) == length(y)) ||
         return nothing
@@ -130,7 +139,7 @@ function varying_trials(y, trials, reversed=nothing)
         t = group_value(trials, i)
         isinteger(y[i]) && 0 <= y[i] <= t || return nothing
         n, k = Float64(t), Float64(y[i])
-        t > 1 && (coefficient += WD.logbinom(n, k))
+        !aggressive && t > 1 && (coefficient += WD.logbinom(n, k))
         flip = reversed !== nothing && reversed[i]
         yes += flip ? n - k : k
         no += flip ? k : n - k
@@ -144,13 +153,14 @@ end
 
 # The shapes can vary even when the natural parameter of interest is shared.
 # Keep the row normalizers: the sum of log Γ(aᵢ) is not log Γ(sum(aᵢ)).
-function varying_shapes(D, y, a)
+function varying_shapes(D, y, a; aggressive=false)
     all(x -> isfinite(x) && x > 0, a) || return nothing
     shape = sum(Float64, a)
     isfinite(shape) || return nothing
     if D === WD.NegativeBinomial
         all(x -> isinteger(x) && x >= 0, y) || return nothing
         coefficient =
+            aggressive ? 0.0 :
             sum(i -> failure_coefficient(Float64(y[i]), Float64(a[i])), eachindex(y))
         no = sum(Float64, y)
         isfinite(no) && isfinite(coefficient) || return nothing
@@ -160,13 +170,15 @@ function varying_shapes(D, y, a)
         isfinite(y[i]) && (y[i] > 0 || (D === WD.Gamma && iszero(y[i]) && isone(a[i])))
     end || return nothing
     rate = D === WD.Gamma ? sum(Float64, y) : sum(x -> inv(Float64(x)), y)
+    isfinite(rate) || return nothing
+    aggressive && return (; shape, rate, constant=0.0)
     constant = sum(eachindex(y)) do i
         iszero(y[i]) && return 0.0
         α = Float64(a[i])
         power = D === WD.Gamma ? α-1 : -α-1
         power * log(Float64(y[i])) - WD.loggamma(α)
     end
-    isfinite(rate) && isfinite(constant) || return nothing
+    isfinite(constant) || return nothing
     return (; shape, rate, constant)
 end
 
@@ -201,11 +213,11 @@ end
 # The original scale combines the parameter with a Float64 exposure.
 common_scale(s) = s.rate ? :($(/)(1.0, $(s.θ))) : :($(*)($(s.θ), 1.0))
 
-function rescale(y, scales)
+function rescale(y, scales; aggressive=false)
     (; e, divide) = scales
     data = divide ? y .* e : y ./ e
     all(i -> iszero(y[i]) || !iszero(data[i]), eachindex(y)) || return nothing
-    jac = sum(log, e)
+    jac = aggressive ? 0.0 : sum(log, e)
     return data, divide ? -jac : jac
 end
 
@@ -215,10 +227,10 @@ function scaled_rows(scope, D, args, idx, y)
     scales === nothing && return nothing
     shape = args[2:(end-1)]
     any(a -> WrenCore.occurs_in_expr(a, idx), shape) && return nothing
-    transformed = rescale(y, scales)
+    transformed = rescale(y, scales; aggressive=scope.drop_constants)
     transformed === nothing && return nothing
     data, jac = transformed
-    s = summarize(D, data, fixed(scope, args[2]))
+    s = summarize(D, data, fixed(scope, args[2]); aggressive=scope.drop_constants)
     s isa NamedTuple || return nothing
     value = :($(-)($score($D($(shape...), $(common_scale(scales))), $(QuoteNode(s))), $jac))
     return (; value, guard=true)
@@ -235,7 +247,7 @@ function failure_rows(scope, args, idx, y, assigned)
         all(k -> isinteger(k) && k >= 0, y) || return nothing
         all(x -> isfinite(x) && x > 0, r) || return nothing
         yes, no = Float64.(r), Float64.(y)
-        coefficient = failure_coefficient.(no, yes)
+        coefficient = scope.drop_constants ? 0.0 : failure_coefficient.(no, yes)
         all(isfinite, coefficient) || return nothing
         stats = (; z=zero(eltype(y)), yes, no, coefficient)
         groups = (; labels=eachindex(y), stats)
@@ -246,13 +258,18 @@ function failure_rows(scope, args, idx, y, assigned)
         p, selector = grouped
         groups = group_statistics(selector) do rows
             shape = r isa Vector ? view(r, rows) : r
-            trial_observations(WD.NegativeBinomial, view(y, rows), shape)
+            trial_observations(
+                WD.NegativeBinomial,
+                view(y, rows),
+                shape;
+                aggressive=scope.drop_constants,
+            )
         end
         groups === nothing && return nothing
     end
     return (;
         value=:($group_score($(WD.Bernoulli), $p, $(QuoteNode(groups)))),
-        guard=:($wide_slope($p)),
+        guard=scope.drop_constants || :($wide_slope($p)),
     )
 end
 
@@ -276,10 +293,15 @@ function fixed_rows(scope, D, rhs, idx, y, assigned)
         WrenCore.occurs_in_expr(θ, idx) && return nothing
         a = indexed_vector(scope, args[2], idx, length(y))
         a === nothing && return nothing
-        s = varying_shapes(D, y, a)
+        # A precision fallback must never switch a fixed term on and off
+        # with the value of the parameter.
+        omit =
+            scope.drop_constants &&
+            (D === WD.NegativeBinomial || eltype(a) === Float64 || eltype(y) === Float64)
+        s = varying_shapes(D, y, a; aggressive=omit)
         s === nothing || return (;
             value=:($shape_score($D, $θ, $(QuoteNode(s)))),
-            guard=:($wide_slope($θ)),
+            guard=omit || :($wide_slope($θ)),
         )
     elseif D in (WD.Binomial, WD.BinomialLogit) && length(args) == 3
         p = assigned === nothing ? args[3] : assigned
@@ -288,7 +310,8 @@ function fixed_rows(scope, D, rhs, idx, y, assigned)
            p isa Symbol &&
            p !== idx &&
            parameter_shape(scope, p) == ()
-            s = varying_trials(y, indexed_vector(scope, args[2], idx, length(y)))
+            trials = indexed_vector(scope, args[2], idx, length(y))
+            s = varying_trials(y, trials; aggressive=scope.drop_constants)
             s === nothing && return nothing
             value = :($score($coin($p), $(QuoteNode(s))))
         else
@@ -298,11 +321,11 @@ function fixed_rows(scope, D, rhs, idx, y, assigned)
             p, selector = grouped
             trials = trial_counts(scope, args[2], idx, length(y))
             trials === nothing && return nothing
-            groups = group_statistics(D, y, selector, trials)
+            groups = group_statistics(scope, D, rhs, y, selector, trials)
             groups === nothing && return nothing
             value = :($group_score($coin, $p, $(QuoteNode(groups))))
         end
-        return (; value, guard=:($wide_slope($p)))
+        return (; value, guard=scope.drop_constants || :($wide_slope($p)))
     end
     return nothing
 end
@@ -335,7 +358,7 @@ function merge_trials!(scope, output)
             args = output[i].rhs.args
             length(args) == 2 ? 1 : fixed(scope, args[2])
         end
-        s = varying_trials(y, trials)
+        s = varying_trials(y, trials; aggressive=scope.drop_constants)
         s === nothing && continue
         coin = logit ? WD.BernoulliLogit : WD.Bernoulli
         value = :($score($coin($p), $(QuoteNode(s))))
@@ -345,7 +368,8 @@ function merge_trials!(scope, output)
                 i == first(indices) ?
                 WrenExpr(:block, Any[AddLogLikelihood(site.name, value), site.lhs]) :
                 OtherStatement(site.lhs)
-            output[i] = Rewrite(site, reduced, scope, :($wide_slope($p)))
+            output[i] =
+                Rewrite(site, reduced, scope, scope.drop_constants || :($wide_slope($p)))
         end
     end
 end

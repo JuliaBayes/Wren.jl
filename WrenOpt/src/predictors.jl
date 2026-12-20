@@ -25,7 +25,7 @@ function indexed_score(scope, D, rhs, idx, y)
         μ = indexed(args[2], idx)
         μ isa Symbol && μ !== idx || return nothing
         all(s -> isfinite(s) && s > 0, σ) || return nothing
-        logs = sum(log, σ)
+        logs = scope.drop_constants ? zero(float(eltype(σ))) : sum(log, σ)
         return :($scaled_score($μ, $(QuoteNode(copy(y))), $(QuoteNode(copy(σ))), $logs))
     end
     y isa Vector{Int} || return nothing
@@ -35,8 +35,12 @@ function indexed_score(scope, D, rhs, idx, y)
         trials = trial_counts(scope, args[2], idx, n)
         trials === nothing && return nothing
         all(i -> 0 <= y[i] <= group_value(trials, i), eachindex(y)) || return nothing
-        coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
-        stats = (; k=copy(y), trials=copy(trials), coefficient)
+        if scope.drop_constants
+            stats = (; z=0, yes=copy(y), no=trials .- y, coefficient=0.0)
+        else
+            coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
+            stats = (; k=copy(y), trials=copy(trials), coefficient)
+        end
         # The trial counts are already in the per-row summaries.
         D = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
@@ -45,6 +49,7 @@ function indexed_score(scope, D, rhs, idx, y)
         # Near the mode, k*η and log(k!) both grow like k*log(k). Keep the
         # direct subtraction only while rounding costs about √eps or less.
         stats = if hi * log1p(hi) <= inv(sqrt(eps(Float64)))
+            scope.drop_constants ? (; k=copy(y)) :
             (; k=copy(y), logfactorial=WD.loggamma.(Float64.(y) .+ 1))
         else
             (; k=copy(y), correction=WD._stirlerr.(Float64.(max.(y, 1))))
@@ -59,12 +64,17 @@ end
 @inline function score(d::WD.PoissonLog, s::NamedTuple{(:k, :logfactorial)})
     T = WD.masstype(d, s.k)
     WD.basefloat(T) === Float64 || return logdensityof(d, s.k)
+    return score(d, (; s.k)) - s.logfactorial
+end
+
+@inline function score(d::WD.PoissonLog, s::NamedTuple{(:k,)})
+    T = WD.masstype(d, s.k)
     η = convert(T, d.logλ)
     rate = exp(η)
     # Avoid 0*(-Inf) at zero rate and Inf-Inf when both k*η and exp(η)
     # overflow for a finite log rate.
     skip_linear = iszero(s.k) | (isfinite(η) & isinf(rate))
-    return ifelse(skip_linear, -rate, s.k * η - rate - s.logfactorial)
+    return ifelse(skip_linear, -rate, convert(T, s.k) * η - rate)
 end
 
 # Keep the distribution's derivative k - exp(η) even when η rounds to log(k).
@@ -177,13 +187,13 @@ function paired_rows(scope, D, expr, rhs, idx, y)
         y isa Vector{Float64} && length(rhs.args) in (2, 3) || return nothing
         shared = rhs.args[3:end]
         any(x -> WrenCore.occurs_in_expr(x, idx), shared) && return nothing
-        groups = group_statistics(D, ifelse.(flip, .-y, y), pairs)
+        groups = group_statistics(scope, D, rhs, ifelse.(flip, .-y, y), pairs)
     else
         length(rhs.args) == (D === WD.BinomialLogit ? 3 : 2) || return nothing
         trials =
             D === WD.BinomialLogit ? trial_counts(scope, rhs.args[2], idx, length(y)) : 1
         trials === nothing && return nothing
-        groups = group_statistics(D, y, pairs, trials, flip)
+        groups = group_statistics(scope, D, rhs, y, pairs, trials, flip)
         D = WD.BernoulliLogit
     end
     groups === nothing && return nothing
@@ -191,7 +201,7 @@ function paired_rows(scope, D, expr, rhs, idx, y)
     predictor = :($a[$(QuoteNode(i))] .- $a[$(QuoteNode(j))])
     ordered = (; labels=eachindex(groups.labels), groups.stats)
     value = :($group_score($D, $predictor, $(QuoteNode(ordered)), $(shared...)))
-    return (; value, guard=:($wide_slope($a)))
+    return (; value, guard=scope.drop_constants || :($wide_slope($a)))
 end
 
 function predictor_score(scope, D, assigned, rhs, idx, y)
@@ -213,7 +223,7 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         X, β = product
         size(X, 1) == length(y) || return nothing
         intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
-        groups = group_statistics(D, y, eachrow(X), trials)
+        groups = group_statistics(scope, D, rhs, y, eachrow(X), trials)
         if groups === nothing
             D === WD.BernoulliLogit || return nothing
             return signed_logits(X, β, intercept, y)
@@ -230,7 +240,7 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         D in (WD.PoissonLog, WD.BinomialLogit) &&
             !any(x -> x isa Vector{Float64}, data) &&
             return nothing
-        groups = group_statistics(D, y, zip(data...), trials)
+        groups = group_statistics(scope, D, rhs, y, zip(data...), trials)
         groups === nothing && return nothing
         inputs = Dict(
             name => QuoteNode(getindex.(groups.labels, i)) for (i, name) in pairs(columns)

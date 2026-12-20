@@ -1,6 +1,7 @@
 module WrenOpt
 
-using LinearAlgebra: qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd
+using LinearAlgebra:
+    qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd, norm
 using WrenCore: WrenCore, Model, logdensityof
 using WrenCore.Expressions:
     AbstractWrenExpr,
@@ -34,6 +35,7 @@ struct Rewrite <: AbstractWrenExpr
     conditioned::Union{NamedTuple,Expr}
     guard::Union{Bool,Expr}
     captures::Tuple
+    aggressive::Bool
 end
 
 function Rewrite(original, reduced, scope::Scope, guard=true)
@@ -57,7 +59,7 @@ function Rewrite(original, reduced, scope::Scope, guard=true)
         captures =
             Tuple(x for x in names if haskey(scope.samples, x) && scope.writes[x] == 1)
     end
-    return Rewrite(original, reduced, scope.conditioned, guard, captures)
+    return Rewrite(original, reduced, scope.conditioned, guard, captures, scope.aggressive)
 end
 
 WrenCore.Expressions._wren_expr_to_display_expr(r::Rewrite) = syntax(r.original)
@@ -106,7 +108,7 @@ function original_statements(model)
 end
 
 """
-    optimize_model(model::Model; threaded=true) -> Model
+    optimize_model(model::Model; aggressive=false, threaded=true) -> Model
 
 Specialize a Wren model for repeated log density and gradient evaluation.
 Precompute sufficient statistics, combine observations with a shared probability,
@@ -115,23 +117,40 @@ Return the input unchanged when no rule applies. With multiple Julia threads,
 prepare large independent summaries in parallel. Use `threaded=false` for
 serial preparation. Evaluation of the resulting model is the same either way.
 
+Set `aggressive=true` to preserve the target up to a parameter-independent
+additive constant in log space. This permits dropping fixed terms and
+reordering arithmetic in the likelihood. Use the default for absolute scores,
+model comparison and evidence. Call `optimize_model` again with the default
+to restore the full score.
+
 Call this after conditioning. The optimized model owns a snapshot of the data.
 Treat these data as read-only. Changing the conditioning selects the original
 statements. Call `optimize_model` again to specialize for the new observations.
 Reductions change floating-point summation order.
 """
-function optimize_model(model::Model; threaded::Bool=true)
+function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=true)
     original = WrenCore._model_stmts(model)
-    i = findfirst(s -> s isa Rewrite, original)
-    if i !== nothing
-        original[i].conditioned === model.conditioned && return model
+    existing = findfirst(s -> s isa Rewrite, original)
+    if existing !== nothing
+        previous = original[existing]
+        previous.conditioned === model.conditioned &&
+            previous.aggressive == aggressive &&
+            return model
         original = original_statements(model)
     end
-    scope = analyze(model.mod, model.args, model.conditioned, original)
+    scope = analyze(model.mod, model.args, model.conditioned, original; aggressive)
     if scope === nothing
         parts = independent_statements(model, original)
         parts === nothing && return model
-        scope = analyze(model.mod, model.args, model.conditioned, parts.safe; partial=true)
+        scope = analyze(
+            model.mod,
+            model.args,
+            model.conditioned,
+            parts.safe;
+            partial=true,
+            aggressive,
+            early_return=parts.early_return,
+        )
         scope === nothing && return model
         stmts = rewrite(scope, parts.safe; threaded)
         stmts[parts.blocked] = original[parts.blocked]
@@ -144,7 +163,9 @@ function optimize_model(model::Model; threaded::Bool=true)
         stmts[i] isa Rewrite || (stmts[i] = Rewrite(original[i], stmts[i], scope))
         changed = true
     end
-    changed || return model
+    if !changed
+        return existing === nothing ? model : rebuild(model, scope, original)
+    end
     evaluator = prepare_evaluator(model, stmts, scope.conditioned)
     return rebuild(model, scope, stmts; evaluator)
 end

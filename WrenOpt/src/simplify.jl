@@ -149,6 +149,44 @@ function shifted_exponentials(scope, expr)
     return :($(*)($mass, $(exp)($op($hi, $shift))))
 end
 
+# Factor a scalar out of a whole reduction. The result can feed a product
+# with a parameter, so even here the reduced sum must keep its fixed part.
+function factored_sum(scope, f, input)
+    isexpr(input, :call, 3) || return nothing
+    op, a, b = input.args
+    op in (:.+, :.-, :.*, :./) || return nothing
+    left = parameter_shape(scope, a) == ()
+    data, t = left ? (fixed(scope, b), a) : (fixed(scope, a), b)
+    data isa Array{Float64} && length(data) > 1 && parameter_shape(scope, t) == () ||
+        return nothing
+    if op in (:.+, :.-)
+        f === identity || return nothing
+        s = centered_moments(data; mean_only=true)
+        s === nothing && return nothing
+        if op === :.+
+            return :($(*)($(s.n), $(+)($(+)($(s.origin), $t), $(s.offset))))
+        elseif left
+            return :($(*)($(s.n), $(-)($(-)($t, $(s.origin)), $(s.offset))))
+        end
+        return :($(*)($(s.n), $(+)($(-)($(s.origin), $t), $(s.offset))))
+    end
+    if f === log
+        all(positive_scale, data) || return nothing
+        base = sum(log, data)
+        term = :($(*)($(length(data)), $(log)($(*)($t, 1.0))))
+        op === :.* && return :($(+)($base, $term))
+        return left ? :($(-)($term, $base)) : :($(-)($base, $term))
+    end
+    left && op === :./ && return nothing
+    # A zero observation divided by zero gives NaN even if the remaining
+    # entries have nonzero norm. Leave that case to the original expression.
+    f in (abs, abs2) && all(x -> isfinite(x) && !iszero(x), data) || return nothing
+    total = f === abs2 ? norm(data) : sum(abs, data)
+    isfinite(total) || return nothing
+    scale = op === :.* ? (*) : (/)
+    return :($f($scale($total, $t)))
+end
+
 function reduce_residuals(scope, expr)
     if length(expr.args) == 3 && binding(scope, expr.args[2]) in (abs, abs2)
         f = binding(scope, expr.args[2])
@@ -164,10 +202,18 @@ function reduce_residuals(scope, expr)
             f = binding(scope, first(square.args))
             residual = only(square.args[2].args)
         elseif isexpr(square, :., 2) && isexpr(square.args[2], :tuple, 1)
+            if scope.aggressive && binding(scope, first(square.args)) === log
+                factored = factored_sum(scope, log, only(square.args[2].args))
+                factored === nothing || return factored
+            end
             shifted = shifted_exponentials(scope, square)
             shifted === nothing || return shifted
             reduced = repeated_map(scope, square; summed=true)
             return reduced === square ? expr : reduced
+        elseif scope.aggressive &&
+               isexpr(square, :call, 3) &&
+               first(square.args) in (:.+, :.-)
+            return something(factored_sum(scope, identity, square), expr)
         elseif isexpr(square, :call, 3) && first(square.args) in (:./, :.*)
             op, a, b = square.args
             data = fixed(scope, a)
@@ -184,6 +230,10 @@ function reduce_residuals(scope, expr)
         end
     else
         return expr
+    end
+    if scope.aggressive
+        factored = factored_sum(scope, f, residual)
+        factored === nothing || return factored
     end
     scale = 1
     if isexpr(residual, :call, 3) && first(residual.args) === :./
