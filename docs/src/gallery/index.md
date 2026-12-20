@@ -28,7 +28,7 @@ If you want to add a new model to this gallery, follow these steps:
     Each model (or group of related models) should be defined in its own module.
     See the existing models for examples of how to do this.
 
- 2. Edit `gallery/src/WrenGallery.jl` to include your new model, plus a name, in the `MODELS` dictionary.
+ 2. Edit `gallery/src/WrenGallery.jl` to include your new model, plus a name, in the `MODELS` list.
 
  3. Add a docs page.
     Create `docs/src/gallery/my_model.md`, and use [DocumenterSnippets.jl](https://github.com/penelopeysm/DocumenterSnippets.jl) to add the source code of your model to the docs page.
