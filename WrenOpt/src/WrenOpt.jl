@@ -101,14 +101,15 @@ function optimize_model(model::Model)
     stmts = rewrite(scope, original)
     changed = false
     for i in eachindex(stmts)
-        if stmts[i] !== original[i]
-            if !(stmts[i] isa Rewrite)
-                stmts[i] = Rewrite(original[i], stmts[i], scope.conditioned, true)
-            end
-            changed = true
-        end
+        stmts[i] === original[i] && continue
+        stmts[i] isa Rewrite ||
+            (stmts[i] = Rewrite(original[i], stmts[i], scope.conditioned, true))
+        changed = true
     end
-    changed || return model
+    return changed ? rebuild(model, scope, stmts) : model
+end
+
+function rebuild(model::Model, scope, stmts)
     return Model(
         model.name,
         model.args,

@@ -82,42 +82,26 @@ function rewrite_iid(scope, stmt, final)
     name = site.lhs
     name isa Symbol || return stmt
     y = observations(scope, site, name)
-    data = y
-    if y isa DataNumber && !(stmt isa IID)
+    y isa DataNumber || (y isa DataArray && length(y) > 1) || return stmt
+    info = site_call(scope, stmt)
+    info === nothing && return stmt
+    (; D, rhs, shape, dims) = info
+    if y isa DataNumber
         # A single binomial site still has a fixed log binomial coefficient.
-        rhs, dims = site.rhs, nothing
-        distribution(scope, rhs) in (WD.Binomial, WD.BinomialLogit) || return stmt
+        isempty(shape) && D in (WD.Binomial, WD.BinomialLogit) || return stmt
         data = (y,)
-    elseif !(y isa DataArray && length(y) > 1)
-        return stmt
-    elseif stmt isa IID
-        rhs, dims = site.rhs, stmt.size
+    elseif D <: WD.MultivariateDist
+        y isa Array && ndims(y) >= 2 && size(y, 1) > 0 || return stmt
+        shape == Base.tail(size(y)) || return stmt
+        data = reshape(y, size(y, 1), :)
+        size(data, 2) > 1 || return stmt
     else
-        isexpr(site.rhs, :call, 3) || return stmt
-        f, rhs, dims = site.rhs.args
-        binding(scope, f) === WrenCore.iid || return stmt
-    end
-    D = distribution(scope, rhs, WD.WrenDist)
-    D === nothing && return stmt
-    if dims !== nothing
-        shape = dimensions(scope, dims)
-        shape isa Int && (shape = (shape,))
-        shape isa Dims || return stmt
-        if D <: WD.MultivariateDist
-            y isa Array && ndims(y) >= 2 && size(y, 1) > 0 || return stmt
-            shape == Base.tail(size(y)) || return stmt
-            data = reshape(y, size(y, 1), :)
-            size(data, 2) > 1 || return stmt
-        else
-            shape == size(y) || return stmt
-        end
-    elseif D <: WD.MultivariateDist ||
-           (stmt isa IID && site isa Sample && !haskey(scope.args, name))
-        return stmt
+        shape == size(y) || return stmt
+        data = y
     end
     stats = summarize(D, data, fixed_parameter(scope, rhs))
     stats === nothing && return stmt
-    value = :($score($(syntax(rhs)), $(QuoteNode(stats))))
+    value = :($score($rhs, $(QuoteNode(stats))))
     term = AddLogLikelihood(site.name, value)
     # A final observation returns the array. Earlier observations only need
     # the summary, so the conversion can disappear if nothing else reads it.
@@ -161,8 +145,7 @@ function observation_loop(scope, stmt)
     length(sites) == 1 || return nothing
     site = only(sites)
     site isa Union{Observe,Sample} || return nothing
-    isexpr(site.lhs, :ref, 2) && last(site.lhs.args) === idx || return nothing
-    name = first(site.lhs.args)
+    name = indexed(site.lhs, idx)
     y = observations(scope, site, name)
     y isa DataArray && full_range(scope, iters, y) || return nothing
     return (; site, idx, iters, y)
@@ -186,10 +169,7 @@ function rewrite_loop(scope, stmt, output, previous)
         return AddLogLikelihood(site.name, :($score($rhs, $(QuoteNode(stats)))))
     end
     stmt isa Batch && stmt.force && return stmt
-    if stmt isa Batch
-        value = indexed_score(scope, D, rhs, idx, y)
-        value === nothing || return AddLogLikelihood(site.name, value)
-    end
+    parameter = D === WD.BinomialLogit ? last(rhs.args) : rhs.args[2]
     # Inline a predictor only when this observation is its sole consumer.
     # Keep a tracked predictor available on request.
     assigned = nothing
@@ -199,7 +179,7 @@ function rewrite_loop(scope, stmt, output, previous)
         name = prior.name
         if scope.writes[name] == 1 &&
            get(scope.uses, name, 0) == 1 &&
-           rhs.args[2] == :($name[$idx]) &&
+           indexed(parameter, idx) === name &&
            known_gathers(scope, prior.expr)
             assigned = prior.expr
             replacement =
@@ -208,7 +188,7 @@ function rewrite_loop(scope, stmt, output, previous)
     elseif isexpr(prior, :(=), 2)
         name, expr = prior.args
         if scope.writes[name] == 1 && scope.uses[name] == 2
-            if rhs.args[2] == :($name[$idx])
+            if indexed(parameter, idx) === name
                 assigned = expr
             elseif D === WD.Categorical && length(rhs.args) == 2
                 value = categorical_product(scope, name, expr, rhs.args[2], idx, y)
@@ -219,69 +199,59 @@ function rewrite_loop(scope, stmt, output, previous)
             end
         end
     end
-    if y isa Vector
-        term = fixed_rows(scope, D, rhs, idx, y, assigned)
-        if term !== nothing
-            assigned === nothing || (output[previous] = replacement)
-            return Rewrite(
-                stmt,
-                AddLogLikelihood(site.name, term.value),
-                scope.conditioned,
-                term.guard,
-            )
-        end
+    term = y isa Vector ? fixed_rows(scope, D, rhs, idx, y, assigned) : nothing
+    if term === nothing && D === WD.Normal
+        term = regression(scope, assigned, rhs, idx, y)
     end
-    if D === WD.Normal && y isa Vector
-        reg = regression(scope, assigned, rhs, idx, y)
-        if reg === nothing && assigned !== nothing
-            reg = grouped_regression(scope, assigned, y, rhs, idx)
-            reg === nothing && (reg = crossed_regression(scope, assigned, y, rhs, idx))
+    if term !== nothing
+        # The assignment and its only consumer must take the same path.
+        if assigned !== nothing
+            output[previous] = Rewrite(prior, replacement, scope.conditioned, term.guard)
         end
-        if reg !== nothing
-            # The assignment and its only consumer must take the same path.
-            if assigned !== nothing
-                output[previous] =
-                    Rewrite(output[previous], replacement, scope.conditioned, reg.guard)
-            end
-            return Rewrite(
-                stmt,
-                AddLogLikelihood(site.name, reg.value),
-                scope.conditioned,
-                reg.guard,
-            )
-        end
+        return Rewrite(
+            stmt,
+            AddLogLikelihood(site.name, term.value),
+            scope.conditioned,
+            term.guard,
+        )
     end
-    reduced = group_observations(scope, stmt, site, D, idx, rhs, y, assigned)
-    if reduced === stmt && assigned !== nothing
+    if assigned !== nothing
         value = predictor_score(scope, D, assigned, rhs, idx, y)
-        value === nothing || (reduced = AddLogLikelihood(site.name, value))
+        if value !== nothing
+            output[previous] = replacement
+            return AddLogLikelihood(site.name, value)
+        end
     end
-    if reduced !== stmt && assigned !== nothing
-        output[previous] = replacement
+    # Cache individual row terms only if the predictor could not be reduced.
+    if stmt isa Batch
+        value = indexed_score(scope, D, rhs, idx, y)
+        value === nothing || return AddLogLikelihood(site.name, value)
     end
-    return reduced
+    value = group_observations(scope, D, idx, rhs, y, assigned)
+    if value !== nothing
+        assigned === nothing || (output[previous] = replacement)
+        return AddLogLikelihood(site.name, value)
+    end
+    return stmt
 end
 
 # A fixed selector such as μ[group[i]] partitions the rows into independent
 # likelihoods. Use one gather of the distinct labels on array backends.
-function group_observations(scope, stmt, site, D, idx, rhs, y, assigned)
-    length(rhs.args) >= 2 || return stmt
+function group_observations(scope, D, idx, rhs, y, assigned)
+    D === WD.BinomialLogit && return nothing
     parameter = assigned === nothing ? rhs.args[2] : assigned
-    isexpr(parameter, :ref, 2) || return stmt
+    isexpr(parameter, :ref, 2) || return nothing
     source, key = parameter.args
-    source isa Symbol && source !== idx || return stmt
-    if assigned === nothing
-        isexpr(key, :ref, 2) && last(key.args) === idx || return stmt
-        key = first(key.args)
-    end
+    source isa Symbol && source !== idx || return nothing
+    assigned !== nothing && parameter_shape(scope, source) == () && return nothing
+    assigned === nothing && (key = indexed(key, idx))
     shared = rhs.args[3:end]
-    any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return stmt
+    any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return nothing
     selector = fixed(scope, key)
-    selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return stmt
+    selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return nothing
     groups = group_statistics(D, y, selector)
-    groups === nothing && return stmt
-    expr = :($group_score($D, $source, $(QuoteNode(groups)), $(shared...)))
-    return AddLogLikelihood(site.name, expr)
+    groups === nothing && return nothing
+    return :($group_score($D, $source, $(QuoteNode(groups)), $(shared...)))
 end
 
 function partition_rows(selector)
@@ -295,7 +265,15 @@ function partition_rows(selector)
     return groups
 end
 
-function group_statistics(::Type{D}, y, selector) where {D}
+function group_statistics(::Type{D}, y, selector, trials=nothing) where {D}
+    # Continuous predictors rarely repeat. Avoid building a table of
+    # singleton groups when the first rows already look distinct.
+    if !(selector isa Array) &&
+       D in (WD.BernoulliLogit, WD.PoissonLog, WD.BinomialLogit) &&
+       length(y) > 128 &&
+       allunique(Iterators.take(selector, 128))
+        return nothing
+    end
     groups = partition_rows(selector)
     groups === nothing && return nothing
     # Store dense groups in parameter order. This removes a gather and its
@@ -304,26 +282,40 @@ function group_statistics(::Type{D}, y, selector) where {D}
     labels =
         eltype(selector) <: Integer && all(i -> haskey(groups, i), dense) ? dense :
         collect(keys(groups))
-    stats = map(label -> summarize(D, view(y, groups[label])), labels)
+    stats = map(labels) do label
+        indices = groups[label]
+        data = view(y, indices)
+        trials isa Vector && return varying_trials(data, view(trials, indices))
+        return summarize(D, data, trials)
+    end
     all(s -> s isa NamedTuple, stats) || return nothing
     return (; labels, stats)
+end
+
+# Keep small group summaries together for native gradients. Store full-length
+# row terms as numeric columns so Wren can serialize them in bulk.
+stat_row(rows, i) = rows[i]
+stat_row(cols::NamedTuple, i) = map(col -> group_value(col, i), cols)
+columns(cols::NamedTuple) = cols
+function columns(rows)
+    names = keys(first(rows))
+    return NamedTuple{names}(map(name -> getproperty.(rows, name), names))
 end
 
 function group_score(::Type{D}, params, groups, shared...) where {D}
     labels, stats = groups.labels, groups.stats
     if WD.within_compile()
-        names = keys(first(stats))
-        columns = map(name -> getproperty.(stats, name), names)
+        cols = columns(stats)
         selected =
             labels isa Base.OneTo && axes(params) == (labels,) ? params : params[labels]
-        cells = broadcast(selected, columns...) do x, fields...
-            score(D(x, shared...), NamedTuple{names}(fields))
+        cells = broadcast(selected, values(cols)...) do x, fields...
+            score(D(x, shared...), NamedTuple{keys(cols)}(fields))
         end
         return sum(cells)
     end
-    result = score(D(params[first(labels)], shared...), first(stats))
+    result = score(D(params[first(labels)], shared...), stat_row(stats, 1))
     for j in 2:length(labels)
-        result += score(D(params[labels[j]], shared...), stats[j])
+        result += score(D(params[labels[j]], shared...), stat_row(stats, j))
     end
     return result
 end

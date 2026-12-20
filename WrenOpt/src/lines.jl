@@ -66,13 +66,14 @@ end
 
 function line_evidence(rows, σ, a, b, transforms...)
     if WD.within_compile()
-        names = keys(first(rows))
-        columns = map(name -> getproperty.(rows, name), names)
+        cols = columns(rows)
         left = a isa WD.Normal ? Ref(a) : a
         right = b isa WD.Normal ? Ref(b) : b
-        return sum(broadcast(left, right, columns...) do ai, bi, fields...
-            line_logdensity(NamedTuple{names}(fields), σ, ai, bi, transforms...)
-        end)
+        return sum(
+            broadcast(left, right, values(cols)...) do ai, bi, fields...
+                line_logdensity(NamedTuple{keys(cols)}(fields), σ, ai, bi, transforms...)
+            end,
+        )
     end
     return sum(eachindex(rows)) do i
         line_logdensity(rows[i], σ, group_value(a, i), group_value(b, i), transforms...)
@@ -138,9 +139,8 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     (; D, args, idx, y) = obs
     D === WD.Normal && idx !== nothing && length(args) == 2 || return false
     rhs, σ = args[1], args[2]
-    isexpr(rhs, :ref, 2) && last(rhs.args) === idx || return false
     σ !== idx && parameter_shape(scope, σ) == () || return false
-    alias = first(rhs.args)
+    alias = indexed(rhs, idx)
     alias isa Symbol && get(scope.writes, alias, 0) == 1 && !haskey(scope.args, alias) ||
         return false
     j = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
@@ -151,24 +151,16 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     uses_of(graph, alias, j) == [i] || return false
     expr = syntax(last(pred.args))
     if isexpr(expr, :ref, 2)
-        left, right, x = coefficient(scope, expr), nothing, zeros(length(y))
-    elseif isexpr(expr, :call, 3) && first(expr.args) === :.+
-        _, offset, term = expr.args
-        isexpr(term, :call, 3) && first(term.args) === :.* || return false
-        _, slope, input = term.args
-        x = covariate(scope, input)
-        x isa Vector || ((slope, x) = (input, covariate(scope, slope)))
-        x isa Vector && length(x) == length(y) || return false
-        left, right = coefficient(scope, offset), coefficient(scope, slope)
-        right === nothing && return false
+        left = coefficient(scope, expr)
+        left === nothing && return false
+        a, ga = left
+        b, gb, x = nothing, nothing, zeros(length(y))
     else
-        return false
+        design = line_design(scope, expr, length(y))
+        design === nothing && return false
+        (; a, b, x, ga, gb) = design
     end
-    left === nothing && return false
-    a, ga = left
-    b, gb = right === nothing ? (nothing, nothing) : right
     a === b && return false
-    ga !== nothing && gb !== nothing && ga !== gb && return false
     selector = ga === nothing ? gb : ga
     selector === nothing || length(selector) == length(y) || return false
     # A shared coefficient couples groups, so keep it in the outer model.
@@ -178,18 +170,8 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     (α === nothing && ga === selector) && return false
     (β === nothing && b !== nothing && gb === selector) && return false
     any(e -> e !== nothing && e.take, (α, β)) || return false
-    rows = if selector === nothing
-        [centered_line(x, y)]
-    else
-        partition = partition_rows(selector)
-        partition !== nothing && length(partition) == only(groups) || return false
-        all(k -> haskey(partition, k), 1:only(groups)) || return false
-        [
-            centered_line(view(x, partition[k]), view(y, partition[k])) for
-            k in 1:only(groups)
-        ]
-    end
-    any(isnothing, rows) && return false
+    rows = centered_lines(x, y, selector)
+    (rows === nothing || any(isnothing, rows)) && return false
     am, ac, da = α === nothing ? (1.0, 0.0, a) : (α.mult, α.shift, α.law)
     bm, bc, db = β === nothing ? (1.0, 0.0, something(b, 0.0)) : (β.mult, β.shift, β.law)
     stats = QuoteNode(rows)

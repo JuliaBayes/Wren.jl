@@ -48,7 +48,7 @@ end
 end
 
 function varying_trials(y, trials)
-    trials isa Vector{<:Integer} && length(trials) == length(y) || return nothing
+    trials isa AbstractVector{<:Integer} && length(trials) == length(y) || return nothing
     all(i -> isinteger(y[i]) && 0 <= y[i] <= trials[i], eachindex(y)) || return nothing
     yes = sum(Float64, y)
     no = sum(i -> Float64(trials[i]) - y[i], eachindex(y))

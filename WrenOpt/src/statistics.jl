@@ -64,9 +64,13 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         isfinite(total) || return nothing
         # Centre the likelihood at its maximum. This avoids subtracting two
         # large, nearly equal log factorial and log rate terms.
-        center = iszero(total) ? 0.0 : log(total / n)
+        rate = total / n
+        center = iszero(total) ? 0.0 : log(rate)
         peak = iszero(total) ? 0.0 : sum(x -> logdensityof(WD.PoissonLog(center), x), y)
-        return (; z, n, total, center, peak)
+        # Match the full score at the empirical rate. The same centered
+        # kernel as a single count then supplies WrenDists' k - exp(η) rule.
+        correction = -peak / n - (WD.log2π + center) / 2
+        return (; z, n, rate, correction)
     elseif D === WD.NegativeBinomial && fixed_first isa Real
         r = Float64(fixed_first)
         isfinite(r) && r > 0 && all(x -> isinteger(x) && x >= 0, y) || return nothing
@@ -210,6 +214,17 @@ end
         WD.Bernoulli(d.p)
     T = WD.masstype(d, s.z)
     yes, no = convert(T, s.yes), convert(T, s.no)
+    if coin isa WD.BernoulliLogit && T <: AbstractFloat
+        # Both outcomes share one softplus. Mask the linear term for
+        # a zero count at an infinite logit. Keep the two fixed signs
+        # below for AD types that reuse a tape across changes of sign.
+        η = convert(T, coin.logitp)
+        positive = η >= zero(T)
+        a = ifelse(positive, -η, η)
+        c = ifelse(positive, no, yes)
+        return convert(T, s.coefficient) + c * ifelse(iszero(c), zero(T), a) -
+               (yes + no) * WD.log1pexp(a)
+    end
     a = WD.select(iszero(s.yes), () -> zero(T), () -> yes * logdensityof(coin, one(s.z)))
     b = WD.select(iszero(s.no), () -> zero(T), () -> no * logdensityof(coin, s.z))
     return convert(T, s.coefficient) + a + b
@@ -218,12 +233,12 @@ end
 @inline function score(d::Union{WD.Poisson,WD.PoissonLog}, s)
     T = WD.masstype(d, s.z)
     return WD.select(
-        iszero(s.total),
+        iszero(s.rate),
         () -> s.n * logdensityof(d, s.z),
         () -> begin
             η = d isa WD.PoissonLog ? convert(T, d.logλ) : log(convert(T, d.λ))
-            δ = η - convert(T, s.center)
-            convert(T, s.peak) - convert(T, s.total) * (expm1(δ) - δ)
+            rate = ifelse(iszero(s.rate), one(T), convert(T, s.rate))
+            s.n * WD._poissonlog_logpmf(η, rate, convert(T, s.correction))
         end,
     )
 end

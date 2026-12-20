@@ -10,19 +10,9 @@ function parameter_shape(scope, name)
     haskey(scope.conditioned, name) && return data_shape(scope.conditioned[name])
     # An earlier read can still refer to the argument before the sample binds it.
     haskey(scope.args, name) && return nothing
-    if sample isa IID
-        distribution(scope, sample.tilde.rhs) === nothing && return nothing
-        dims = dimensions(scope, sample.size)
-    else
-        rhs = sample.rhs
-        distribution(scope, rhs) === nothing || return ()
-        isexpr(rhs, :call, 3) && binding(scope, first(rhs.args)) === WrenCore.iid ||
-            return nothing
-        distribution(scope, rhs.args[2]) === nothing && return nothing
-        dims = dimensions(scope, last(rhs.args))
-    end
-    dims == () && return nothing
-    return dims isa Integer ? (dims,) : dims
+    info = site_call(scope, sample)
+    info === nothing && return nothing
+    return info.D <: WD.UnivariateDist ? info.shape : nothing
 end
 
 # A scalar predictor a + b*x[i] and its broadcast equivalent a .+ b .* x
@@ -34,25 +24,42 @@ function regression(scope, assigned, rhs, idx, y)
     WrenCore.occurs_in_expr(σ, idx) && return nothing
     expr = assigned === nothing ? rhs.args[2] : assigned
     plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing)
-    plan === nothing && return nothing
-    value = :($regression_score($(plan.args...), $σ))
-    return (; value, plan.guard)
+    if plan !== nothing
+        value = :($regression_score($(plan.args...), $σ))
+        return (; value, plan.guard)
+    end
+    isexpr(assigned, :call, 3) && first(assigned.args) === :.+ || return nothing
+    design = line_design(scope, assigned, length(y))
+    return design === nothing ? crossed_regression(scope, assigned, y, σ) :
+           grouped_regression(design, y, σ)
 end
 
-function regression_terms(scope, expr, y, idx)
+function split_intercept(scope, expr, idx)
     intercept = nothing
     if isexpr(expr, :call, 3)
         f, a, b = expr.args
         if idx === nothing ? f === :.+ : binding(scope, f) === (+)
             expr, intercept = parameter_shape(scope, a) == () ? (b, a) : (a, b)
-            parameter_shape(scope, intercept) == () || return nothing
         end
     end
-    if idx === nothing && isexpr(expr, :call, 3) && binding(scope, first(expr.args)) === (*)
-        _, matrix, β = expr.args
-        X = fixed(scope, matrix)
-        X isa Matrix{Float64} && β isa Symbol || return nothing
-        parameter_shape(scope, β) == (size(X, 2),) || return nothing
+    return expr, intercept
+end
+
+function matrix_product(scope, expr)
+    isexpr(expr, :call, 3) || return nothing
+    f, matrix, β = expr.args
+    binding(scope, f) === (*) && β isa Symbol || return nothing
+    X = fixed(scope, matrix)
+    X isa Matrix{Float64} && parameter_shape(scope, β) == (size(X, 2),) || return nothing
+    return X, β
+end
+
+function regression_terms(scope, expr, y, idx)
+    expr, intercept = split_intercept(scope, expr, idx)
+    intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
+    product = idx === nothing ? matrix_product(scope, expr) : nothing
+    if product !== nothing
+        X, β = product
     else
         slope = 1
         if isexpr(expr, :call, 3)
@@ -62,8 +69,7 @@ function regression_terms(scope, expr, y, idx)
             parameter_shape(scope, slope) == () || return nothing
         end
         if idx !== nothing
-            isexpr(expr, :ref, 2) && last(expr.args) === idx || return nothing
-            expr = first(expr.args)
+            expr = indexed(expr, idx)
         end
         x = fixed(scope, expr)
         # Rounding the triangular factor to Float32 can swamp a small residual.
@@ -174,10 +180,8 @@ function covariate(scope, expr)
     return fixed(scope, expr)
 end
 
-function grouped_regression(scope, expr, y, rhs, idx)
-    length(rhs.args) in (2, 3) || return nothing
-    σ = length(rhs.args) == 3 ? last(rhs.args) : 1
-    WrenCore.occurs_in_expr(σ, idx) && return nothing
+# Joint scoring and Gaussian marginalization use the same group partition.
+function line_design(scope, expr, n)
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
     _, a, term = expr.args
     isexpr(term, :call, 3) && first(term.args) === :.* || return nothing
@@ -186,25 +190,34 @@ function grouped_regression(scope, expr, y, rhs, idx)
     if !(x isa Vector)
         b, x = input, covariate(scope, b)
     end
-    x isa Vector{<:Union{Int,Float64}} && length(x) == length(y) || return nothing
-    y isa Vector{<:Union{Int,Float64}} && all(isfinite, y) && all(isfinite, x) ||
-        return nothing
+    x isa Vector && length(x) == n || return nothing
     left, right = coefficient(scope, a), coefficient(scope, b)
     (left === nothing || right === nothing) && return nothing
     a, ga = left
     b, gb = right
     (ga === nothing || gb === nothing || ga === gb) || return nothing
-    index = ga === nothing ? gb : ga
-    index === nothing && return nothing
-    length(index) == length(y) || return nothing
-    rows = partition_rows(index)
+    return (; a, b, x, ga, gb)
+end
+
+function centered_lines(x, y, selector)
+    selector === nothing && return [centered_line(x, y)]
+    length(selector) == length(y) || return nothing
+    rows = partition_rows(selector)
     rows === nothing && return nothing
     labels = Base.OneTo(length(rows))
     all(i -> haskey(rows, i), labels) || return nothing
-    stats = map(labels) do i
+    return map(labels) do i
         centered_line(view(x, rows[i]), view(y, rows[i]))
     end
-    any(isnothing, stats) && return nothing
+end
+
+function grouped_regression(design, y, σ)
+    (; a, b, x, ga, gb) = design
+    ga === nothing && gb === nothing && return nothing
+    x isa Vector{<:Union{Int,Float64}} && y isa Vector{<:Union{Int,Float64}} ||
+        return nothing
+    stats = centered_lines(x, y, ga === nothing ? gb : ga)
+    (stats === nothing || any(isnothing, stats)) && return nothing
     z = zero(promote_type(eltype(x), eltype(y)))
     summary = (; rows=stats, n=length(y), z)
     value = :($grouped_line_score($a, $b, $(QuoteNode(summary)), $σ))
@@ -249,10 +262,9 @@ function grouped_line_score(a, b, stats, σ)
     ss = if WD.within_compile()
         α = a isa Number || axes(a) == (indices,) ? a : a[indices]
         β = b isa Number || axes(b) == (indices,) ? b : b[indices]
-        names = keys(first(stats.rows))
-        columns = map(name -> getproperty.(stats.rows, name), names)
-        cells = broadcast(α, β, columns...) do intercept, slope, fields...
-            line_quadratic(intercept, slope, NamedTuple{names}(fields), σ)
+        cols = columns(stats.rows)
+        cells = broadcast(α, β, values(cols)...) do intercept, slope, fields...
+            line_quadratic(intercept, slope, NamedTuple{keys(cols)}(fields), σ)
         end
         sum(cells)
     else
@@ -267,11 +279,8 @@ end
 
 # With equally many observations in every cell, centered row and column
 # effects are orthogonal. Keep the error left after fitting both margins.
-function crossed_regression(scope, expr, y, rhs, idx)
-    y isa Vector{Float64} && length(rhs.args) in (2, 3) || return nothing
-    σ = length(rhs.args) == 3 ? last(rhs.args) : 1
-    WrenCore.occurs_in_expr(σ, idx) && return nothing
-    isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
+function crossed_regression(scope, expr, y, σ)
+    y isa Vector{Float64} || return nothing
     left, right = coefficient(scope, expr.args[2]), coefficient(scope, expr.args[3])
     (left === nothing || right === nothing) && return nothing
     a, g = left

@@ -541,6 +541,48 @@ end
         @test optimize_model(invalid) === invalid
     end
 
+    @testset "Repeated GLM predictors" begin
+        @wren function votes(y, trials, x, g)
+            @iid a ~ Normal() size=2
+            b ~ Normal()
+            @track η = a[g] .+ b .* x
+            for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(trials[i], η[i])
+            end
+        end
+        x = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+        g = [1, 2, 1, 2, 1, 1]
+        model = votes([0, 1, 2, 0, 1, 3], [0, 3, 5, 1, 1, 4], x, g)
+        fast = check_model(model)
+        @test tracked_quantities(simulate(fast, Xoshiro(17))) ==
+              tracked_quantities(simulate(model, Xoshiro(17)))
+        distinct = votes(model.args.y, model.args.trials, collect(1.0:6.0), g)
+        @test optimize_model(distinct) === distinct
+
+        @wren function certain(y, η)
+            @observe @iid y ~ BernoulliLogit(η)
+        end
+        for η in (-Inf, Inf)
+            m = certain(fill(η > 0, 3), η)
+            @test loglikelihood(optimize_model(m), Xoshiro(1)) == 0
+        end
+
+        @wren function incidents(y, x, scale)
+            b ~ Normal(0, scale)
+            η = b .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+        end
+        check_model(incidents([0, 0, 1, 0, 0, 0], x, 1.0))
+        for (k, T) in ((1_000_000, Float32), (10^12, Float64))
+            m = incidents(fill(k, 2), ones(T, 2), one(T))
+            point = [log(T(k))]
+            @test lp_and_grad(VecModel(optimize_model(m), DEFAULT_AD), point) ==
+                  lp_and_grad(VecModel(m, DEFAULT_AD), point)
+        end
+    end
+
     @testset "Binary regression" begin
         @wren function logistic_model(y, X)
             a ~ Normal()
@@ -552,6 +594,7 @@ end
         end
         X = [0.2 0.1; -0.5 0.4; 1.0 0.0]
         check_model(logistic_model([0, 1, 0], X))
+        check_model(logistic_model([0, 1, 0, 1, 1, 0], [X; X]))
         invalid = logistic_model([0, 2, 1], X)
         @test optimize_model(invalid) === invalid
 

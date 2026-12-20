@@ -61,60 +61,24 @@ function binding(scope, x)
     return isdefined(mod, name) && isconst(mod, name) ? getfield(mod, name) : nothing
 end
 
-function known_function(f)
-    f isa Type && f <: WD.WrenDist && parentmodule(f) === WD && return true
-    f isa Function &&
-        parentmodule(f) === parentmodule(WD.log1pexp) &&
-        nameof(f) in (:logit, :logaddexp, :log1pexp) &&
-        return true
-    return any(
-        g -> f === g,
-        (
-            WrenCore.iid,
-            WrenCore.independent,
-            Symmetric,
-            cholesky,
-            issuccess,
-            +,
-            -,
-            *,
-            /,
-            ^,
-            (:),
-            eachindex,
-            length,
-            size,
-            axes,
-            firstindex,
-            lastindex,
-            sum,
-            prod,
-            minimum,
-            maximum,
-            abs,
-            abs2,
-            sqrt,
-            exp,
-            expm1,
-            log,
-            log1p,
-            inv,
-            sin,
-            cos,
-            tanh,
-            min,
-            max,
-            zero,
-            one,
-            ones,
-            zeros,
-            fill,
-            Float32,
-            Float64,
-            Int,
-            WD.logistic,
-        ),
+# Check identity, including for user functions with a custom == method.
+const KNOWN_CALLS = let calls = Base.IdSet{Any}()
+    union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess))
+    union!(
+        calls,
+        (+, -, *, /, ^, (:), eachindex, length, size, axes, firstindex, lastindex),
     )
+    union!(calls, (sum, prod, minimum, maximum, abs, abs2, sqrt, min, max))
+    union!(calls, (exp, expm1, log, log1p, inv, sin, cos, tanh, WD.logistic))
+    union!(calls, (zero, one, ones, zeros, fill, Float32, Float64, Int))
+end
+
+function known_function(f)
+    f in KNOWN_CALLS && return true
+    f isa Type && f <: WD.WrenDist && parentmodule(f) === WD && return true
+    return f isa Function &&
+           parentmodule(f) === parentmodule(WD.log1pexp) &&
+           nameof(f) in (:logit, :logaddexp, :log1pexp)
 end
 
 isexpr(x, head) = x isa Union{Expr,WrenExpr} && x.head === head

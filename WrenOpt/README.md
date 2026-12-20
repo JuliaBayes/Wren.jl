@@ -133,7 +133,7 @@ can still dominate the time for a gradient.
 | Dirichlet, Multinomial                                    | Log sums or counts per category and constant terms           |
 | MvNormalScale                                             | QR factor of the centered observations and a constant column |
 | Repeated group labels such as `μ[group[i]]`               | Separate summaries for the distinct labels                   |
-| Normal means with repeated groups and covariates          | Centered moments for each distinct combination               |
+| Repeated means, logits and log rates                      | One summary per distinct combination of fixed inputs         |
 | Normal means with known observation scales                | Sum of log scales                                            |
 | Shared Normal mean with unequal known errors              | Precision-weighted mean and residual                         |
 | Shared Poisson rate with known exposures                  | Total exposure, count and log likelihood at the fitted rate  |
@@ -183,9 +183,20 @@ For example, `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)` uses one draw per
 WrenOpt checks each column before forming the summaries. It keeps the original
 Multinomial score for Float32 probabilities to preserve rounding of log factorials.
 
-For more complex predictors, WrenOpt groups rows by all their fixed selectors
-and covariates. It evaluates one mean per distinct combination when at least half
-the rows repeat. It keeps the full predictor if another calculation needs it.
+For `η = a[g] .+ b .* x`, two rows share a predictor whenever both `g` and `x` agree.
+WrenOpt can evaluate one Normal mean, Bernoulli or binomial logit, or Poisson log rate
+per distinct pair. For `η = X * β`, it compares whole rows of the fixed Float64 design.
+It keeps the full predictor when another calculation needs it.
+
+For example, suppose two rows with the same logit record 1 success in 2 trials
+and 2 in 4. Their joint mass is `12p³(1-p)³`. Pooling the trials into one binomial
+would give `20p³(1-p)³`. WrenOpt sums the successes and failures but keeps the
+original coefficients, so the log likelihood includes the correct constant.
+
+Grouping requires at least twice as many rows as distinct predictors.
+For logits and log rates with more than 128 rows, WrenOpt skips the search if
+the first 128 inputs are distinct. This saves setup time for continuous covariates
+but can miss repeats later in the data. The ordinary row scores still apply.
 
 For `P = A * B` followed by `Categorical(P[:, group[i]])`, each observation selects one
 entry of `P`. WrenOpt computes one dot product per distinct entry and weights its log

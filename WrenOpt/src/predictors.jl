@@ -1,7 +1,16 @@
+indexed(expr, idx) =
+    isexpr(expr, :ref, 2) && last(expr.args) === idx ? first(expr.args) : nothing
+
 function indexed_vector(scope, expr, idx, n)
-    isexpr(expr, :ref, 2) && last(expr.args) === idx || return nothing
-    data = fixed(scope, first(expr.args))
+    data = fixed(scope, indexed(expr, idx))
     return data isa Vector && length(data) == n ? data : nothing
+end
+
+function trial_counts(scope, arg, idx, n)
+    t = fixed(scope, arg)
+    t isa Int && return t
+    counts = indexed_vector(scope, arg, idx, n)
+    return counts isa Vector{Int} ? counts : nothing
 end
 
 # The predictor can be tracked or consumed again. Keep it intact and hoist
@@ -13,24 +22,21 @@ function indexed_score(scope, D, rhs, idx, y)
     if D === WD.Normal && length(args) == 3
         σ = indexed_vector(scope, args[3], idx, n)
         σ === nothing && return nothing
-        isexpr(args[2], :ref, 2) && last(args[2].args) === idx || return nothing
-        μ = first(args[2].args)
+        μ = indexed(args[2], idx)
         μ isa Symbol && μ !== idx || return nothing
         all(s -> isfinite(s) && s > 0, σ) || return nothing
         logs = sum(log, σ)
         return :($scaled_score($μ, $(QuoteNode(copy(y))), $(QuoteNode(copy(σ))), $logs))
     end
     y isa Vector{Int} || return nothing
-    isexpr(last(args), :ref, 2) && last(last(args).args) === idx || return nothing
-    η = first(last(args).args)
+    η = indexed(last(args), idx)
     η isa Symbol && η !== idx || return nothing
     if D === WD.BinomialLogit && length(args) == 3
-        trials = fixed(scope, args[2])
-        if !(trials isa Int)
-            trials = indexed_vector(scope, args[2], idx, n)
-            trials isa Vector{Int} || return nothing
-        end
-        stats = broadcast((k, t) -> summarize(D, (k,), t), y, trials)
+        trials = trial_counts(scope, args[2], idx, n)
+        trials === nothing && return nothing
+        all(i -> 0 <= y[i] <= group_value(trials, i), eachindex(y)) || return nothing
+        coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
+        stats = (; k=copy(y), trials=copy(trials), coefficient)
         # The trial counts are already in the per-row summaries.
         D = WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
@@ -39,14 +45,13 @@ function indexed_score(scope, D, rhs, idx, y)
         # Near the mode, k*η and log(k!) both grow like k*log(k). Keep the
         # direct subtraction only while rounding costs about √eps or less.
         stats = if hi * log1p(hi) <= inv(sqrt(eps(Float64)))
-            map(k -> (; k, logfactorial=WD.loggamma(Float64(k) + 1)), y)
+            (; k=copy(y), logfactorial=WD.loggamma.(Float64.(y) .+ 1))
         else
-            map(k -> (; k, correction=WD._stirlerr(Float64(max(k, 1)))), y)
+            (; k=copy(y), correction=WD._stirlerr.(Float64.(max.(y, 1))))
         end
     else
         return nothing
     end
-    any(isnothing, stats) && return nothing
     groups = (; labels=eachindex(y), stats)
     return :($group_score($D, $η, $(QuoteNode(groups))))
 end
@@ -126,44 +131,61 @@ function replace_columns(x, columns)
 end
 
 function predictor_score(scope, D, assigned, rhs, idx, y)
-    y isa Vector || return nothing
-    if D === WD.BernoulliLogit && length(rhs.args) == 2
-        return signed_logits(scope, assigned, y)
+    y isa Vector && isexpr(assigned, :call) || return nothing
+    trials = nothing
+    if D === WD.BinomialLogit && length(rhs.args) == 3
+        trials = trial_counts(scope, rhs.args[2], idx, length(y))
+        trials === nothing && return nothing
+    elseif D === WD.Normal
+        length(rhs.args) in (2, 3) || return nothing
+    elseif !(D in (WD.BernoulliLogit, WD.PoissonLog) && length(rhs.args) == 2)
+        return nothing
     end
-    D === WD.Normal && length(rhs.args) in (2, 3) || return nothing
-    shared = rhs.args[3:end]
+    shared = D === WD.Normal ? rhs.args[3:end] : ()
     any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return nothing
-    columns = Symbol[]
-    row_inputs!(columns, scope, assigned, length(y)) && !isempty(columns) || return nothing
-    data = map(name -> fixed(scope, name), columns)
-    groups = group_statistics(D, y, zip(data...))
-    groups === nothing && return nothing
-    inputs =
-        Dict(name => QuoteNode(getindex.(groups.labels, i)) for (i, name) in pairs(columns))
-    predictor = replace_columns(assigned, inputs)
-    ordered = (; labels=eachindex(groups.stats), groups.stats)
+    expr, intercept = split_intercept(scope, assigned, nothing)
+    product = matrix_product(scope, expr)
+    if product !== nothing
+        X, β = product
+        size(X, 1) == length(y) || return nothing
+        intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
+        groups = group_statistics(D, y, eachrow(X), trials)
+        if groups === nothing
+            D === WD.BernoulliLogit || return nothing
+            return signed_logits(X, β, intercept, y)
+        end
+        predictor = Expr(:call, *, QuoteNode(stack(groups.labels; dims=1)), β)
+        intercept === nothing || (predictor = :($predictor .+ $intercept))
+    else
+        columns = Symbol[]
+        row_inputs!(columns, scope, assigned, length(y)) && !isempty(columns) ||
+            return nothing
+        data = map(name -> fixed(scope, name), columns)
+        # A rounded Float32 mean count can change the Poisson gradient.
+        # Binomial coefficients must also use the predictor's precision.
+        D in (WD.PoissonLog, WD.BinomialLogit) &&
+            !any(x -> x isa Vector{Float64}, data) &&
+            return nothing
+        groups = group_statistics(D, y, zip(data...), trials)
+        groups === nothing && return nothing
+        inputs = Dict(
+            name => QuoteNode(getindex.(groups.labels, i)) for (i, name) in pairs(columns)
+        )
+        predictor = replace_columns(assigned, inputs)
+    end
+    trials === nothing || (D = WD.BernoulliLogit)
+    ordered = (; labels=eachindex(groups.labels), groups.stats)
     return :($group_score($D, $predictor, $(QuoteNode(ordered)), $(shared...)))
 end
 
 # The Bernoulli logit likelihood is -softplus(η) for zero and -softplus(-η)
 # for one. Apply these signs to the fixed rows before the matrix product.
-function signed_logits(scope, expr, y)
-    intercept = nothing
-    if isexpr(expr, :call, 3) && first(expr.args) === :.+
-        _, a, b = expr.args
-        expr, intercept = isexpr(a, :call) ? (a, b) : (b, a)
-        parameter_shape(scope, intercept) == () || return nothing
-    end
-    isexpr(expr, :call, 3) || return nothing
-    f, matrix, β = expr.args
-    binding(scope, f) === (*) && β isa Symbol || return nothing
-    X = fixed(scope, matrix)
-    X isa Matrix{Float64} && size(X, 1) == length(y) || return nothing
-    parameter_shape(scope, β) == (size(X, 2),) || return nothing
+function signed_logits(X, β, intercept, y)
     all(x -> iszero(x) || isone(x), y) || return nothing
     signs = ifelse.(isone.(y), -1.0, 1.0)
-    design = signs .* X
-    intercept === nothing || (design = hcat(design, signs))
+    design = similar(X, size(X, 1), size(X, 2) + (intercept !== nothing))
+    design[:, axes(X, 2)] .= signs .* X
+    intercept === nothing || (design[:, end] .= signs)
     return :($logistic_score($(QuoteNode(design)), $β, $intercept))
 end
 
@@ -204,8 +226,7 @@ function categorical_product(scope, name, product, parameter, idx, y)
     isexpr(parameter, :ref, 3) && first(parameter.args) === name || return nothing
     parameter.args[2] === :(:) || return nothing
     key = last(parameter.args)
-    isexpr(key, :ref, 2) && last(key.args) === idx || return nothing
-    cols = fixed(scope, first(key.args))
+    cols = fixed(scope, indexed(key, idx))
     y isa Vector{Int} && cols isa Vector{Int} && length(cols) == length(y) || return nothing
     isexpr(product, :call, 3) || return nothing
     op, a, b = product.args

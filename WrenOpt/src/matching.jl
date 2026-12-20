@@ -22,7 +22,7 @@ function site_call(scope, stmt)
     end
     shape isa Int && (shape = (shape,))
     repeated && !(shape isa Dims && !isempty(shape)) && return nothing
-    return (; site, D, rhs=syntax(rhs), shape)
+    return (; site, D, rhs=syntax(rhs), shape, dims)
 end
 
 function observation(scope, stmt)
@@ -233,7 +233,8 @@ function vector_update(scope, prior, obs, assigned)
     (; y, idx, D, args) = obs
     x = prior.site.lhs
     D === WD.Normal && idx !== nothing && length(args) in (1, 2) || return nothing
-    isexpr(args[1], :ref, 2) && last(args[1].args) === idx || return nothing
+    source = indexed(args[1], idx)
+    source === nothing && return nothing
     σ = length(args) == 1 ? 1.0 : data_argument(scope, args[2], obs)
     if σ === nothing
         σ = args[2]
@@ -273,7 +274,7 @@ function vector_update(scope, prior, obs, assigned)
     d === nothing && return nothing
     a, b = 1.0, 0.0
     if assigned === nothing
-        first(args[1].args) === x || return nothing
+        source === x || return nothing
     else
         # A noncentered effect uses the same Gaussian convolution.
         isexpr(assigned, :call, 3) && first(assigned.args) === :.+ || return nothing

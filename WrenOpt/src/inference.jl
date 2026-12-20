@@ -103,17 +103,6 @@ function match_block(graph, name)
     return (; result..., uses, predictor)
 end
 
-function inference_model(model, scope, stmts)
-    return Model(
-        model.name,
-        model.args,
-        WrenStmts(stmts),
-        model.mod;
-        conditioned=scope.conditioned,
-        enzyme_copy_argnames=model.enzyme_copy_argnames,
-    )
-end
-
 function observed_value(obs)
     site = obs.site
     obs.idx === nothing || return OtherStatement(nothing)
@@ -195,7 +184,7 @@ function posterior(model::Model)
         prior.D <: Union{WD.Flat,WD.PositiveFlat,WD.TruncatedFlat} &&
             throw(ArgumentError("unresolved flat prior"))
     end
-    return inference_model(model, graph.scope, result)
+    return rebuild(model, graph.scope, result)
 end
 
 """
@@ -252,9 +241,8 @@ function marginalize(model::Model, names::Symbol...)
         s -> !(s isa ReturnStatement || (s isa TrackedQuantity && !s.always_evaluated)),
         retained,
     )
-    reduced = inference_model(model, graph.scope, [retained; ReturnStatement(nothing)])
-    conditional =
-        inference_model(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+    reduced = rebuild(model, graph.scope, [retained; ReturnStatement(nothing)])
+    conditional = rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
     function reconstruct(rng, params)
         values = WrenCore.parameters(reduced, params)
         source = WrenCore.FromValues(values, WrenCore.FromPrior(rng))
