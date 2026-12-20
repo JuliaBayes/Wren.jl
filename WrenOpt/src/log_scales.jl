@@ -55,7 +55,7 @@ function log_scale_plan(scope, D, prior, rhs, idx, y, batch)
         batch &&
         consumes_scale &&
         D in (WD.Normal, WD.LogNormal, WD.TDist, WD.Exponential, SHAPE_SCALE_LAWS...)
-    guard = :($safe_logscales($shape, $x, $step, $(length(y)), $batched))
+    guard = :($safe_logscales($shape, $x, $step, $(QuoteNode(length(y))), $batched))
     if D in SHAPE_SCALE_LAWS
         all(t -> isfinite(t) && t > 0, y) || return nothing
         value = :($gamma_scale_score($D, $shape, $x, $step, $(QuoteNode(log.(y)))))

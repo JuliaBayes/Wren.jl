@@ -25,7 +25,7 @@ function indexed_score(scope, D, rhs, idx, y)
         μ = indexed(args[2], idx)
         μ isa Symbol && μ !== idx || return nothing
         all(s -> isfinite(s) && s > 0, σ) || return nothing
-        logs = scope.drop_constants ? zero(float(eltype(σ))) : sum(log, σ)
+        logs = scope.drop_constants ? zero(float(eltype(σ))) : QuoteNode(sum(log, σ))
         return :($scaled_score($μ, $(QuoteNode(copy(y))), $(QuoteNode(copy(σ))), $logs))
     end
     y isa Vector{Int} || return nothing

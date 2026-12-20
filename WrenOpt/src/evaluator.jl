@@ -26,7 +26,8 @@ template!(data, x::WrenExpr) = WrenExpr(x.head, map(a -> template!(data, a), x.a
 template!(data, x::AddLogLikelihood) = AddLogLikelihood(x.name, template!(data, x.expr))
 template!(data, x::ReturnStatement) = ReturnStatement(template!(data, x.expr))
 template!(data, x::OtherStatement) = OtherStatement(template!(data, x.expr))
-template!(data, x::Sample) = WrenCore._with_rhs(x, template!(data, x.rhs))
+template!(data, x::Union{Sample,Observe}) = WrenCore._with_rhs(x, template!(data, x.rhs))
+template!(data, x::IID) = IID(template!(data, x.tilde), template!(data, x.size))
 function template!(data, x::TrackedQuantity)
     return TrackedQuantity(
         x.name,
@@ -40,7 +41,7 @@ function template!(data, r::Rewrite)
         r.original,
         template!(data, r.reduced),
         :($(getfield)($SUMMARY_ARG, 1)),
-        r.guard,
+        template!(data, r.guard),
         r.captures,
         r.aggressive,
     )
@@ -61,6 +62,7 @@ function same_code(a, b)
         ReturnStatement,
         TrackedQuantity,
         IID,
+        Observe,
         Sample,
     }
         return all(i -> same_code(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))
@@ -72,34 +74,46 @@ function same_statements(a, b)
     return length(a) == length(b) && all(i -> same_code(a[i], b[i]), eachindex(a))
 end
 
-# Each @wren definition owns its original statement vector. Keep at most
-# one template per live definition so alternating models do not evict each
-# other. Neither the key nor the generated code needs the model's data.
+# Each @wren definition owns its original statement vector. Keep its last
+# template in each mode so switching modes does not evict the other one.
+# Neither the key nor the generated code needs the model's data.
 struct EvaluatorTemplate
     mod::Module
     names::Tuple
     code::Vector
     evaluate::WrenCore.EvaluationFn
 end
-const TEMPLATES = WeakKeyDict{Vector,EvaluatorTemplate}()
 
-function prepare_evaluator(model, stmts, conditioned)
-    data = Any[conditioned]
+struct EvaluatorCache
+    lock::ReentrantLock
+    modes::Dict{Bool,EvaluatorTemplate}
+end
+const TEMPLATES = WeakKeyDict{Vector,EvaluatorCache}()
+
+function prepare_evaluator(model, original, stmts, scope)
+    data = Any[scope.conditioned]
     code = copy(stmts)
     for (i, stmt) in pairs(code)
         stmt isa Rewrite && (code[i] = template!(data, stmt))
     end
     names = (keys(model.args)..., SUMMARY_ARG)
-    original = WrenCore._model_stmts(model)
-    last = get(TEMPLATES, original, nothing)
-    if last === nothing ||
-       last.mod !== model.mod ||
-       last.names !== names ||
-       !same_statements(last.code, code)
-        evaluate = WrenCore.make_evaluation_fn(names, code, model.mod)
-        TEMPLATES[original] = EvaluatorTemplate(model.mod, names, code, evaluate)
-    else
-        evaluate = last.evaluate
+    # A mode switch reconstructs an equal but short-lived statement vector.
+    # Keep the weak key from the first fit. Only callers preparing the same
+    # definition need to wait for each other during code generation.
+    cache = get!(TEMPLATES, original) do
+        EvaluatorCache(ReentrantLock(), Dict{Bool,EvaluatorTemplate}())
+    end
+    evaluate = Base.@lock cache.lock begin
+        last = get(cache.modes, scope.aggressive, nothing)
+        if last === nothing ||
+           last.mod !== model.mod ||
+           last.names !== names ||
+           !same_statements(last.code, code)
+            fn = WrenCore.make_evaluation_fn(names, code, model.mod)
+            last = EvaluatorTemplate(model.mod, names, code, fn)
+            cache.modes[scope.aggressive] = last
+        end
+        last.evaluate
     end
     return WrenCore.EvaluationFn(PreparedEvaluator(evaluate, Tuple(data)))
 end

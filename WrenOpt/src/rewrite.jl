@@ -162,12 +162,12 @@ function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
             else
                 fixed(scope, input)
             end
-            data isa DataArray && !isempty(data) && return f(data)
+            data isa DataArray && !isempty(data) && return QuoteNode(f(data))
         elseif f === sum && length(x.args) == 3 && binding(scope, x.args[2]) in (abs, abs2)
             data = fixed(scope, last(x.args))
             data isa DataArray &&
                 !isempty(data) &&
-                return sum(binding(scope, x.args[2]), data)
+                return QuoteNode(sum(binding(scope, x.args[2]), data))
         end
     end
     x.head in (:call, :(=), :tuple) || return x
@@ -177,7 +177,11 @@ function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
     end
     if x.head === :call && length(args) == 2 && f in ROW_MAPS
         value = fixed(scope, last(args))
-        value isa Union{Float32,Float64} && valid_input(f, value) && return f(value)
+        if value isa Union{Float32,Float64} && valid_input(f, value)
+            # Keep source literals static. A fold over model inputs must
+            # supply fresh data to the same evaluator on the next fit.
+            return last(args) isa Number ? f(value) : QuoteNode(f(value))
+        end
     end
     all(i -> args[i] === x.args[i], eachindex(args)) && return x
     return x isa Expr ? Expr(x.head, args...) : WrenExpr(x.head, args)
@@ -538,7 +542,7 @@ function penalty_loop(scope, stmt)
     WrenCore.occurs_in_expr(expr, idx) && WrenCore.occurs_in_expr(expr, name) || return stmt
     rows = row_argument(scope, expr, idx, length(data))
     rows === nothing && return stmt
-    return AddLogLikelihood(term.name, :($row_sum($rows, $(length(data)))))
+    return AddLogLikelihood(term.name, :($row_sum($rows, $(QuoteNode(length(data))))))
 end
 
 function row_sum(rows, n)

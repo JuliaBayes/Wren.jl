@@ -195,7 +195,7 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
     if !changed
         return existing === nothing ? model : rebuild(model, scope, original)
     end
-    evaluator = prepare_evaluator(model, stmts, scope.conditioned)
+    evaluator = prepare_evaluator(model, original, stmts, scope)
     return rebuild(model, scope, stmts; evaluator)
 end
 

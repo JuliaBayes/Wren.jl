@@ -321,9 +321,11 @@ of each reduction and of the model statements stays the same. Use
 adds threads to model evaluation.
 
 The [native evaluator](src/evaluator.jl) takes the summaries as a private input.
-Each live model definition keeps its last evaluator. If the generated statements match,
-another data set can use the same code. WrenOpt always builds fresh summaries
-from the original model. A different rewrite can require new code.
+Each live model definition keeps its last evaluator for each mode. New data can
+reuse that code when the generated statements match. For example, changing
+`variance` in `Normal(μ, sqrt(variance))` supplies a new scale to the same code.
+WrenOpt computes fresh summaries from the original model. A different rewrite
+can require new code.
 
 **Treat input data as read-only.** Rebuild from the original model after changing data, conditioning or a conversion function.
 The optimized model retains its inputs. Setup can allocate temporary arrays and new data can trigger compilation.
@@ -458,6 +460,11 @@ With integer covariates, WrenOpt checks the slope precision at evaluation time.
 It preserves the original arithmetic for Float32 slopes.
 With an intercept, WrenOpt centers the design and response before QR and adjusts the
 intercept inside the likelihood. The caller still supplies the original coefficients.
+
+A conditional Gaussian AR(p) model fits this rule. Use the first `p` observations
+as initial values. Build the lag matrix `X = [y[t-k] for t in (p+1):length(y), k in 1:p]`
+once, then regress `y[(p+1):end]` on `X`. An estimated moving-average coefficient
+changes the past innovations at every proposal. Those columns cannot use a fixed QR.
 
 Known measurement errors can vary by row. For standard deviations `σ * e[i]`,
 WrenOpt divides each centered design row, intercept column and response by `e[i]`

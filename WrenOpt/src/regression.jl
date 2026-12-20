@@ -42,14 +42,15 @@ function regression(scope, D, assigned, rhs, idx, y)
        parameter_shape(scope, expr) == ()
         s = weighted_normal(y, widths; aggressive=scope.drop_constants)
         s === nothing && return nothing
-        value = :($(-)($normal_kernel($expr, $(QuoteNode(s)), $σ), $jac))
+        value = :($normal_kernel($expr, $(QuoteNode(s)), $σ))
+        iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
         return (; value, guard=precision_guard(y, expr))
     end
     plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing, widths)
     if plan !== nothing
         value = :($regression_score($(plan.args...), $σ))
         widths === nothing || scope.drop_constants || (jac += sum(log, widths))
-        iszero(jac) || (value = :($(-)($value, $jac)))
+        iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
         return (; value, plan.guard)
     end
     widths === nothing && D === WD.Normal || return nothing

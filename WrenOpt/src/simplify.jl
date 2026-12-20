@@ -220,8 +220,8 @@ function factored_sum(scope, f, input)
         return nothing
     if f === log
         all(positive_scale, data) || return nothing
-        base = sum(log, data)
-        term = :($(*)($(length(data)), $(log)($(*)($t, 1.0))))
+        base = QuoteNode(sum(log, data))
+        term = :($(*)($(QuoteNode(length(data))), $(log)($(*)($t, 1.0))))
         op === :.* && return :($(+)($base, $term))
         return left ? :($(-)($term, $base)) : :($(-)($base, $term))
     end
@@ -232,7 +232,7 @@ function factored_sum(scope, f, input)
     total = f === abs2 ? norm(data) : sum(abs, data)
     isfinite(total) || return nothing
     scale = op === :.* ? (*) : (/)
-    return :($f($scale($total, $t)))
+    return :($f($scale($(QuoteNode(total)), $t)))
 end
 
 # Both spellings occur under a reduction, including square powers.
@@ -282,7 +282,8 @@ function reduce_residuals(scope, expr)
             all(>(0), data) || return expr
             total = sum(data)
             isfinite(total) || return expr
-            return op === :./ ? :($(/)($total, $b)) : :($(*)($total, $b))
+            scale = op === :./ ? (/) : (*)
+            return :($scale($(QuoteNode(total)), $b))
         else
             return expr
         end

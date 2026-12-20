@@ -368,7 +368,7 @@ end
 
 function fixed(scope, name)
     # A previous pass can have replaced a pure transform with its fixed data.
-    name isa QuoteNode && name.value isa DataArray && return name.value
+    name isa QuoteNode && plain_data(name.value) && return name.value
     name isa DataNumber && return name
     name isa Symbol && haskey(scope.args, name) || return nothing
     if haskey(scope.writes, name)

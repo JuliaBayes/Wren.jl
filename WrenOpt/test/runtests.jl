@@ -1932,10 +1932,17 @@ end
         first_model = readings([1.0, 3.0])
         second_model = readings([7.0, 2.0, 1.0])
         p = VarNamedTuple(m=0.25)
-        a = optimize_model(first_model)
-        b = optimize_model(second_model)
+        fits = map((first_model, second_model)) do m
+            Threads.@spawn optimize_model(m)
+        end
+        a, b = fetch.(fits)
+        @test typeof(a) === typeof(b)
         @test logjoint(a, p) ≈ logjoint(first_model, p)
         @test logjoint(b, p) ≈ logjoint(second_model, p)
+        posterior_only = optimize_model(b; aggressive=true)
+        @test typeof(optimize_model(first_model)) === typeof(a)
+        @test typeof(optimize_model(posterior_only)) === typeof(b)
+        @test typeof(optimize_model(a; aggressive=true)) === typeof(posterior_only)
         second_model.args.y[2] = 9.0
         c = optimize_model(second_model)
         @test logjoint(c, p) ≈ logjoint(second_model, p)
@@ -1945,17 +1952,44 @@ end
 
         # Folding a prior scale creates a new @iid expression. The same
         # expression can share compiled code across different group sizes.
-        @wren function effects(n, variance)
-            @iid x ~ Normal(0.0, sqrt(variance)) size=n
+        @wren function effects(counts, variance)
+            @iid x ~ Normal(0.0, sqrt(variance)) size=sum(counts)
         end
-        small = optimize_model(effects(2, 4.0))
-        large = optimize_model(effects(3, 4.0))
+        small = optimize_model(effects([2], 4.0))
+        large = optimize_model(effects([2, 1], 4.0))
         @test typeof(small) === typeof(large)
-        @test parameters(large, Xoshiro(42)) == parameters(effects(3, 4.0), Xoshiro(42))
-        changed = optimize_model(effects(2, 9.0))
+        @test simulate(large, Xoshiro(42)) == simulate(effects([2, 1], 4.0), Xoshiro(42))
+        changed = optimize_model(effects([2], 9.0))
+        @test typeof(changed) === typeof(small)
         point = VarNamedTuple(x=[0.1, 0.3])
-        @test logjoint(changed, point) ≈ logjoint(effects(2, 9.0), point)
-        @test logjoint(small, point) ≈ logjoint(effects(2, 4.0), point)
+        @test logjoint(changed, point) ≈ logjoint(effects([2], 9.0), point)
+        @test logjoint(small, point) ≈ logjoint(effects([2], 4.0), point)
+
+        # A scalar and a singleton batch retain their observation sites.
+        # Changing a folded scale should only change the evaluator inputs.
+        @wren function measurements(y, z, offsets)
+            m ~ Normal()
+            @observe y ~ Normal(m, sqrt(sum(abs2, offsets)))
+            @observe @iid z ~ Normal(m, sqrt(2.0))
+        end
+        x = measurements(1.0, [0.25], [0.3, 0.4])
+        y = measurements(2.0, [0.5], [1.0, 2.0, 3.0])
+        first_fit = optimize_model(x)
+        next_fit = check_model(y)
+        @test typeof(first_fit) === typeof(next_fit)
+        @test logjoint(first_fit, p) ≈ logjoint(x, p)
+        @test logjoint(next_fit, p) ≈ logjoint(y, p)
+
+        # Both the scale guard and the likelihood need the current inputs.
+        @wren function positive(y, k)
+            @iid h ~ Normal() size=length(y)
+            for i in eachindex(y)
+                @observe y[i] ~ Gamma(sqrt(k), exp(h[i]))
+            end
+        end
+        short = optimize_model(positive([1.0, 0.5], 4.0))
+        long = check_model(positive([1.0, 2.0, 3.0], 9.0))
+        @test typeof(short) === typeof(long)
     end
 
     @testset "Independent summaries" begin

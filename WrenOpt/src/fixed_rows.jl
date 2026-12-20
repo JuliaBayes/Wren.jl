@@ -232,7 +232,11 @@ function scaled_rows(scope, D, args, idx, y)
     data, jac = transformed
     s = summarize(D, data, fixed(scope, args[2]); aggressive=scope.drop_constants)
     s isa NamedTuple || return nothing
-    value = :($(-)($score($D($(shape...), $(common_scale(scales))), $(QuoteNode(s))), $jac))
+    correction = scope.drop_constants ? 0.0 : QuoteNode(jac)
+    value = :($(-)(
+        $score($D($(shape...), $(common_scale(scales))), $(QuoteNode(s))),
+        $correction,
+    ))
     return (; value, guard=true)
 end
 
