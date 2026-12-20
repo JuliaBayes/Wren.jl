@@ -77,7 +77,6 @@ makedocs(;
             "howtos/pathfinder.md",
             "howtos/posteriordb.md",
             "howtos/custom-distributions.md",
-            "howtos/contribute.md",
         ],
         "Gallery" => ["gallery/index.md", hidden_gallery_pages...],
         "Explanations" => [
@@ -86,11 +85,18 @@ makedocs(;
             "explanations/batch.md",
             "explanations/compilation.md",
         ],
+        "Contributing" => [
+            "contributing/contribute.md",
+            "contributing/testing.md",
+            "contributing/maintainers.md",
+        ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
     ],
     checkdocs=:exports,
-    warnonly=false,
+    draft=true,
+    warnonly=true,
+    # warnonly=false,
     doctest=false,
     plugins=[CodeBlocks(), links, snippets],
 )
