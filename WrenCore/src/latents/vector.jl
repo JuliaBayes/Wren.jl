@@ -244,7 +244,7 @@ still be stored in the VNT!)
 function get_latent(source::FromVector, vn::VarName, right, sitename::Val)
     rt = _get_range_and_transform(source.vecinfo, vn, sitename)
     range, tfm = rt.range, rt.transform
-    return TransformedValue(view(source.params, range), tfm)
+    return TransformedValue(_maybe_view(source.params, range), tfm)
 end
 
 function scope(source::FromVector, vn::VarName)

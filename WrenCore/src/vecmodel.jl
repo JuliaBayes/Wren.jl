@@ -1,9 +1,10 @@
-using ADTypes: NoAutoDiff # DI doesn't export
+using ADTypes: NoAutoDiff, AutoReactant # DI doesn't export
 using EnzymeCore: Reverse
 
 const AUTO_RUNTIME_ACTIVITY = Ref{Union{Nothing,Bool}}(true)
 
 const DEFAULT_AD = DI.AutoEnzyme(; mode=Reverse)
+const REACTANT_AD = AutoReactant(DEFAULT_AD)
 
 """
     WrenCore.set_auto_runtime_activity!(val::Union{Bool,Nothing})
