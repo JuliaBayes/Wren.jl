@@ -125,6 +125,7 @@ can still dominate the time for a gradient.
 | Bernoulli, Binomial, their logit forms, Geometric         | Successes, failures and any binomial coefficients            |
 | Poisson, PoissonLog                                       | Total count and log likelihood at the empirical rate         |
 | NegativeBinomial with fixed dispersion                    | Total count and log beta terms                               |
+| NegativeBinomial with unknown dispersion                  | Counts at or above each threshold or a histogram             |
 | Gamma, InverseGamma, NegativeBinomial with row shapes     | Total shape, data or reciprocal sum and row constants        |
 | Exponential, Gamma, InverseGamma, fixed-shape Weibull     | For scales `θ * e[i]`, summarize `y ./ e` and its Jacobian   |
 | Weibull with fixed shape                                  | Sum of logs and scaled powers                                |
@@ -139,14 +140,14 @@ can still dominate the time for a gradient.
 | Repeated means, logits and log rates                      | One summary per distinct combination of fixed inputs         |
 | Normal means with known observation scales                | Sum of log scales                                            |
 | Shared Normal mean with unequal known errors              | Precision-weighted mean and residual                         |
-| Shared Poisson rate with known exposures                  | Total exposure, count and log likelihood at the fitted rate  |
+| Poisson rates with exposures or log offsets               | Total exposure, count and score at the fitted rate per group |
 | Shared binomial probability or logit                      | Success and failure totals with each original coefficient    |
 | Binomial counts and varying log rates                     | Binomial coefficients and Poisson corrections                |
 | Binary logistic regression                                | Sign each design row using its observed outcome              |
 | Categorical probabilities from a matrix product           | Count distinct pairs of outcome and column                   |
 | Absolute and squared residual sums in `@addloglikelihood` | Sorted distances or centered moments                         |
 | Gaussian regression with a fixed tall matrix              | Centered QR factorization when there is an intercept         |
-| Grouped Gaussian lines                                    | Center and project the data within each group                |
+| Grouped Gaussian lines or shared slopes                   | Group means and a projection of the centered data            |
 | Balanced crossed Gaussian effects                         | Row and column means and the remaining residual norm         |
 
 ### Custom exponential families
@@ -204,6 +205,15 @@ WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
 It also precomputes simple reductions such as `maximum(group)` over fixed inputs.
 It leaves calls with unknown effects and possible mutations alone.
 
+Wren evaluates an `@batch` one site at a time. When the body contains only simple
+indexed observations, each site can use its own rule. For example, a Poisson site
+can share a rate while a Binomial site has a different trial count on every row.
+The original batch stays available to accumulators that need the individual observations.
+
+The fallback can affect Julia's type inference. A comprehension for a scale such
+as `e[i] * s` can capture the sampled `s` in a box shared with the optimized branch.
+WrenOpt binds the sample locally in the fallback so Julia can infer the score type.
+
 Even when every row needs a separate score, a loop can share work.
 In `Normal(μ[i], exp(t) * sqrt(sum(abs2, offsets)))`, WrenOpt sums the squared offsets
 at setup and computes the scale once per evaluation. For simple loops with one observation
@@ -234,12 +244,43 @@ For LogNormal regression, WrenOpt fits the log observations and subtracts
 For `μ = a[group] .+ b[group] .* x`, WrenOpt centers both variables within each group
 and projects the centered response onto the centered covariate. Each group contributes
 three squared residuals for the mean, slope and remaining variation. Either coefficient
-can be shared. Constant covariates contribute no slope residual.
+can be shared. Constant covariates contribute no slope residual. The same rule applies
+to `Normal(a[g[i]] + b[g[i]] * x[i], σ)` inside a loop.
+
+With several shared slopes, write `μ = a[g] .+ X * β` or
+`μ = a[g] .+ β[1] .* x .+ β[2] .* z`. Subtracting each group's means removes
+its intercept from the deviations. One QR factor of the centered columns and
+response then serves every group. Only the group means still need the intercepts.
+
+```math
+\sum_i (y_i - a_{g_i} - x_i^\top\beta)^2
+= \left\|R[\beta;-1]\right\|^2
++ \sum_g n_g (\bar y_g - a_g - \bar x_g^\top\beta)^2.
+```
+
+This rule uses a tall design with consecutive group labels starting at 1.
+It requires at least twice as many rows as groups.
+It preserves the original parameters in both centered and noncentered models.
 
 For `μ = a[g] .+ b[h]`, WrenOpt checks the number of observations in every pair of groups.
 If all pairs occur equally often, the centered effects are orthogonal.
 The score then needs one sum over each set of effects and the fixed residual norm.
 The public parameters and their priors stay in the original coordinates.
+
+### Count models
+
+For `Poisson(λ[g[i]] * e[i])`, each group needs just the total count and total exposure
+to compute the terms that depend on its rate. WrenOpt also keeps the log likelihood at
+the fitted rate. This preserves the probability of the individual counts given their sum.
+With `PoissonLog(η[g[i]] + offset[i])`, the total exposure is a sum of exponentials.
+Subtracting the largest offset before exponentiation avoids overflow.
+
+For `NegativeBinomial(r, p)` with unknown `r`, the coefficient for a count `k` is
+the product of `1 + (r - 1) / j` for `j = 1:k`. Each factor occurs once per count
+at least as large as `j`. For counts 0, 2 and 3, the first two factors each occur twice
+and the third occurs once. WrenOpt stores those frequencies. It computes the first
+log factor as `log(r)` to retain small values of `r`. Sparse counts can use a histogram
+so one large observation does not determine the size of the summary.
 
 ### Vector observations and repeated predictors
 
@@ -413,8 +454,8 @@ A fully integrated model with proper priors scores the log probability or densit
 | Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
 | Normal conditional on an InverseGamma variance | A shared unknown mean and variance with prior variance `v / k` on the mean                 |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
-| Independent Beta or Uniform(0, 1) draws        | Bernoulli or Binomial observations per group, including varying trial counts               |
-| Independent Gamma or Exponential rates         | Poisson observations per group                                                             |
+| Independent Beta or Uniform(0, 1) draws        | Bernoulli, Binomial, Geometric or NegativeBinomial with known dispersion per group         |
+| Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                              |
 | Flat regression coefficients                   | A full-rank, tall design with a common noise scale                                         |
 
 WrenDists uses **scale** for the second Gamma argument.
@@ -427,6 +468,11 @@ Groups with equal totals share a beta function ratio even when `a` and `b` chang
 Each row keeps its own binomial coefficient. Reconstruction draws a separate probability
 for every group and uses the prior for groups with no data.
 
+Several observation sites can update the same group. WrenOpt collects all their
+contributions before it integrates the group's parameter. A group with zero events
+and zero exposure contributes exactly zero to the log marginal likelihood.
+Zero events over **positive** exposure still give information about the rate.
+
 A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
 With a flat prior on the positive standard deviation, the posterior variance is inverse gamma.
 The shape is `(n - p - 1) / 2` for `n` rows and `p` coefficients. The scale is half the residual sum of squares.
@@ -436,6 +482,11 @@ An improper prior leaves the marginal score defined only up to the prior's arbit
 For a grouped line, the mean and the projection on the centered covariate give two scalar observations per group.
 The projection informs the slope. The mean informs the intercept and slope together.
 For repeated designs WrenOpt summarizes these pairs across groups. Reconstruction keeps each group's own data.
+
+With shared slopes and independent `Normal(μ, τ)` intercepts, only the group means
+depend on the intercepts. Calling `marginalize(model, :a)` changes each mean's variance
+from `σ² / n_g` to `σ² / n_g + τ²`. The score includes the new normalization.
+The same QR factor still describes the deviations within groups.
 
 These are structural rules. WrenOpt checks the whole use of each site, including other likelihood terms.
 `posterior` throws `ArgumentError` when it cannot account for every factor.

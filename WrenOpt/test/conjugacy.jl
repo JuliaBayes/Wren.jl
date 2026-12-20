@@ -382,6 +382,146 @@ end
     @test logjoint(marginalize(m).model, Xoshiro(4)) ≈ 3log(0.5)
 end
 
+@testset "Hierarchical counts across sites" begin
+    @wren function risks(y, n, k, r, g)
+        a ~ Exponential()
+        @iid p ~ Beta(a, 2.0) size=3
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Binomial(n[i], p[g[i]])
+            @observe k[i] ~ NegativeBinomial(r[i], p[g[i]])
+        end
+    end
+    m = risks([1, 0, 1], [2, 1, 3], [0, 2, 1], [1.5, 2.0, 0.5], [1, 3, 1])
+    small, draw = marginalize(m, :p)
+    v = VarNamedTuple(a=1.5)
+    params = draw(Xoshiro(2), v)
+    law = independent([Beta(5.5, 6.0), Beta(1.5, 2.0), Beta(3.5, 5.0)])
+    @test logjoint(m, params) ≈ logjoint(small, v) + logdensityof(law, params[@vn(p)])
+    ref = VecModel(small, AutoForwardDiff())
+    for ad in (DEFAULT_AD, REACTANT_AD)
+        value, gradient = lp_and_grad(VecModel(small, ad), [0.2])
+        expected, g = lp_and_grad(ref, [0.2])
+        @test value ≈ expected
+        @test gradient ≈ g
+    end
+    @wren function arrivals(y, g, e)
+        @iid λ ~ Gamma(2.0, 2.0) size=3
+        for i in eachindex(y)
+            @observe y[i] ~ Poisson(λ[g[i]] * e[i])
+        end
+    end
+    m = arrivals([1, 0, 2], [1, 2, 1], [0.5, 0.0, 2.0])
+    post = posterior(m)
+    v = VarNamedTuple(λ=[2.0, 0.5, 1.0])
+    law = independent([Gamma(5.0, 1/3), Gamma(2.0, 2.0), Gamma(2.0, 2.0)])
+    @test logjoint(post, v) ≈ logdensityof(law, v[@vn(λ)])
+    @test logjoint(m, v) ≈ logjoint(post, v) + logjoint(marginalize(m).model, Xoshiro(2))
+    @test_throws ArgumentError posterior(arrivals([1, 2], [1, 2], [1.0, 0.0]))
+
+    @wren function sparse(y, g, e)
+        @iid λ ~ Gamma(1000.0f0, 1.0f0) size=10
+        for i in eachindex(y)
+            @observe y[i] ~ Poisson(λ[g[i]] * e[i])
+        end
+    end
+    # Empty groups integrate to one. A zero count over positive exposure
+    # still changes the posterior rate.
+    for exposure in (0.0, 0.001)
+        result = marginalize(sparse([0], [1], [exposure]))
+        @test logjoint(result.model, Xoshiro(2)) ≈ -1000log1p(exposure)
+    end
+end
+
+@testset "Inline group effects" begin
+    @wren function effects(y, g, x)
+        t ~ Exponential()
+        @iid a ~ Normal(0.0, t) size=2
+        @iid b ~ Normal() size=2
+        for i in eachindex(y)
+            @observe y[i] ~ Normal(a[g[i]] + b[g[i]] * x[i], 1.0)
+        end
+    end
+    model = effects([1.0, 3.0, 2.0, 4.0], [1, 1, 2, 2], [-1.0, 1.0, -1.0, 1.0])
+    check_model(model)
+    small, draw = marginalize(model, :a, :b)
+    v = VarNamedTuple(t=1.0)
+    params = draw(Xoshiro(3), v)
+    a = independent(Normal.([4/3, 2.0], sqrt(1/3)))
+    b = iid(Normal(2/3, sqrt(1/3)), 2)
+    @test logjoint(model, params) ≈
+          logjoint(small, v) +
+          logdensityof(a, params[@vn(a)]) +
+          logdensityof(b, params[@vn(b)])
+end
+
+@testset "Group intercepts with shared slopes" begin
+    @wren function effects(y, g, X)
+        t ~ Exponential()
+        @iid a ~ Normal(0.0, t) size=2
+        @iid b ~ Normal() size=2
+        μ = a[g] .+ X * b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    x = repeat([-1.0, 1.0], 4)
+    g = repeat([1, 2]; inner=4)
+    X = hcat(x, Float64.(g))
+    y = [2.0, 4.0, 2.0, 4.0, 5.0, 7.0, 5.0, 7.0]
+    model = effects(y, g, X)
+    check_model(model)
+    small, draw = marginalize(model, :a)
+    v = VarNamedTuple(t=1.0, b=[1.0, 2.0])
+    params = draw(Xoshiro(3), v)
+    law = independent(Normal.([0.8, 1.6], sqrt(1/5)))
+    @test logjoint(model, params) ≈ logjoint(small, v) + logdensityof(law, params[@vn(a)])
+
+    @wren function standardized(y, g, x, county)
+        t ~ Exponential()
+        @iid z ~ Normal() size=2
+        @iid b ~ Normal() size=2
+        @track a = 0.0 .+ t .* z
+        μ = a[g] .+ b[1] .* x .+ b[2] .* county
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    other = standardized(y, g, x, g)
+    check_model(other)
+    reduced = marginalize(other, :z).model
+    @test logjoint(reduced, v) ≈ logjoint(small, v)
+    ref = VecModel(small, AutoForwardDiff())
+    for ad in (DEFAULT_AD, REACTANT_AD)
+        value, gradient = lp_and_grad(VecModel(reduced, ad), ref.sample)
+        expected, grad = lp_and_grad(ref, ref.sample)
+        @test value ≈ expected
+        @test gradient ≈ grad
+    end
+    @wren function precise(y, g, X, σ)
+        @iid a ~ Normal() size=1
+        @iid b ~ Normal() size=2
+        μ = a[g] .+ X * b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    m = precise(repeat([1.0, nextfloat(1.0)], 4), ones(Int, 8), zeros(8, 2), eps())
+    point = VarNamedTuple(a=[nextfloat(1.0)], b=zeros(2))
+    @test loglikelihood(optimize_model(m), point) ≈ loglikelihood(m, point)
+
+    @wren function narrow(y, g, x, b)
+        @iid a ~ Normal() size=1
+        μ = a[g] .+ b[1] .* x
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    m = narrow(fill(16_777_216.0, 8), ones(Int, 8), fill(16_777_217, 8), [1.0f0])
+    v = VarNamedTuple(a=[0.0])
+    @test loglikelihood(optimize_model(m), v) ≈ loglikelihood(m, v)
+    @test_throws ArgumentError marginalize(m, :a)
+end
+
 @testset "Incomplete factors" begin
     @wren function dependent(y)
         p ~ Beta()

@@ -36,6 +36,16 @@ struct Sites <: AbstractAccumulator
     entries::Vector{Any}
 end
 WrenCore.accumulator_name(::Type{Sites}) = :Sites
+WrenCore.accumulate_assume!!(
+    acc::Sites,
+    value,
+    tval,
+    vn,
+    dist,
+    logjac,
+    template,
+    name::Val,
+) = acc
 function WrenCore.accumulate_observe!!(acc::Sites, value, vn, dist, template, name)
     push!(acc.entries, (name, vn, value, typeof(dist)))
     return acc
@@ -746,6 +756,107 @@ end
               tracked_quantities(simulate(m, Xoshiro(3)))
     end
 
+    @testset "Independent observations in one batch" begin
+        @wren function totals(y, k, n, e)
+            a ~ Normal()
+            p ~ Beta(2.0, 3.0)
+            η = a .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+                @observe k[i] ~ Binomial(n[i], p)
+            end
+        end
+        m = totals([0, 2, 1], [1, 0, 2], [1, 0, 3], log.([1.0, 2.0, 3.0]))
+        fast = check_model(m)
+        point = VarNamedTuple(a=0.0, p=0.5)
+        @test loglikelihood(fast, point) ≈ log(6.0) - 6 + log(3/16)
+        @test return_value(simulate(fast, Xoshiro(2))) === nothing
+        @wren function mixed(y, z)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(16_777_216, 1.0f0)
+                @observe z[i] ~ Exponential(1.0)
+            end
+        end
+        m = mixed(fill(16_777_217, 2), ones(2))
+        @test loglikelihood(optimize_model(m), Xoshiro(2)) ≈ loglikelihood(m, Xoshiro(2))
+    end
+
+    @testset "Failure counts" begin
+        @wren function dispersed(y)
+            r ~ Exponential()
+            p ~ Beta(2.0, 3.0)
+            @observe @iid y ~ NegativeBinomial(r, p)
+        end
+        m = dispersed([0, 1, 2, 0, 1, 2])
+        fast = check_model(m)
+        for r in (1e-20, 1.0, 17.5)
+            point = VarNamedTuple(; r, p=0.25)
+            @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+        end
+        sparse = dispersed([0, 10^6, 0, 10^6])
+        point = VarNamedTuple(r=2.3, p=0.25)
+        @test loglikelihood(optimize_model(sparse), point) ≈ loglikelihood(sparse, point)
+
+        @wren function varying(y, r, n)
+            @iid p ~ Beta() size=length(y)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Binomial(n[i], p[i])
+                @observe y[i] ~ NegativeBinomial(r[i], p[i])
+            end
+        end
+        check_model(varying([0, 1, 3], [0.5, 1.3, 5.0], [1, 1, 4]))
+        @wren function rare(y, n, p)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Binomial(n[i], p[i])
+            end
+        end
+        model = rare([0, 0], fill(100_000_000, 2), fill(1.0f-8, 2))
+        @test loglikelihood(optimize_model(model), Xoshiro(2)) ==
+              loglikelihood(model, Xoshiro(2))
+
+        @wren function failures(y, r, g)
+            @iid p ~ Beta() size=3
+            for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r[i], p[g[i]])
+            end
+        end
+        check_model(failures([0, 1, 0, 2], [0.2, 1.3, 2.0, 3.5], [3, 1, 3, 1]))
+        @wren function grouped(y, g)
+            @iid p ~ Beta() size=2
+            for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(2.0, p[g[i]])
+            end
+        end
+        check_model(grouped([0, 1, 2, 1], [1, 2, 1, 2]))
+    end
+
+    @testset "Poisson offsets and exposure groups" begin
+        @wren function offset_counts(y, x)
+            a ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(a + x[i])
+            end
+        end
+        m = offset_counts([0, 1, 2], [1000.0, 1000.5, 999.0])
+        fast = optimize_model(m)
+        @test fast !== m
+        point = VarNamedTuple(a=-1000.0)
+        @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
+        check_model(offset_counts([0, 0, 0], [-1.0, 0.3, 0.4]))
+        @wren function by_group(y, e, g)
+            @iid λ ~ Gamma(2.0, 1.0) size=3
+            @iid η ~ Normal() size=3
+            rate = λ[g] .* e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Poisson(rate[i])
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(e[i] + η[g[i]])
+            end
+        end
+        check_model(by_group([0, 2, 0, 4], [1.0, 0.5, 1.5, 2.0], [3, 1, 3, 1]))
+    end
+
     @testset "Unequal Gaussian errors" begin
         @wren function calibrated(y, x, e)
             a ~ Normal()
@@ -769,12 +880,28 @@ end
             fit = X*b
             μ = a .+ fit
             s ~ Exponential()
-            for i in eachindex(y)
+            @batch for i in eachindex(y)
                 @observe y[i] ~ LogNormal(μ[i], e[i]*s)
             end
         end
-        fast = check_model(transformed(exp.(y), reshape(x, :, 1), e))
+        model = transformed(exp.(y), reshape(x, :, 1), e)
+        fast = check_model(model)
         @test loglikelihood(fast, VarNamedTuple(a=0.0, b=[1.0], s=1.0)) ≈ expected-sum(y)
+        vm = VecModel(fast, DEFAULT_AD; latent_source=FromPrior(Xoshiro(42)))
+        @test (@inferred lp(vm, vm.sample)) ≈ first(@inferred lp_and_grad(vm, vm.sample))
+        function sites(m)
+            accs = AccumulatorTuple(Sites(Any[]))
+            return last(
+                evaluate(
+                    m,
+                    FromPrior(Xoshiro(42)),
+                    OriginalSpace(),
+                    accs,
+                    EvalContext{false}(),
+                ),
+            )[:Sites].entries
+        end
+        @test sites(fast) == sites(model)
         bad = calibrated(y, x, zeros(8))
         @test optimize_model(bad) === bad
     end

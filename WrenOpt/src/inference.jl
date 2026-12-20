@@ -12,7 +12,14 @@ function record_uses!(uses, i, expr)
 end
 
 function inference_sites(model)
-    stmts = original_statements(model)
+    original = original_statements(model)
+    stmts = original
+    if any(independent_batch, original)
+        stmts = empty(original)
+        for stmt in original
+            independent_batch(stmt) ? append!(stmts, batch_parts(stmt)) : push!(stmts, stmt)
+        end
+    end
     scope = analyze(model.mod, model.args, model.conditioned, stmts)
     scope === nothing && throw(ArgumentError("cannot prove the model's dependencies"))
     priors = Dict{Symbol,NamedTuple}()
@@ -84,10 +91,14 @@ function match_block(graph, name)
         length(uses) == 1 && predictor < only(uses) && haskey(data, only(uses)) ||
             return nothing
         obs = data[only(uses)]
+        pos = obs.D in (WD.Binomial, WD.NegativeBinomial) ? length(obs.args) : 1
         obs.idx !== nothing &&
         !isempty(obs.args) &&
-        first(obs.args) == :($alias[$(obs.idx)]) || return nothing
-        any(x -> WrenCore.occurs_in_expr(x, alias), obs.args[2:end]) && return nothing
+        obs.args[pos] == :($alias[$(obs.idx)]) || return nothing
+        any(
+            j -> j != pos && WrenCore.occurs_in_expr(obs.args[j], alias),
+            eachindex(obs.args),
+        ) && return nothing
     end
     all(i -> haskey(data, i) && i > prior.i, uses) || return nothing
     result = if prior.shape == ()
@@ -96,6 +107,8 @@ function match_block(graph, name)
             pair === nothing || return (; pair..., uses, predictor)
         end
         scalar_update(scope, prior, ((data[i], assigned) for i in uses))
+    elseif prior.D in (WD.Beta, WD.Uniform, WD.Gamma, WD.Exponential)
+        count_block(scope, prior, ((data[i], assigned) for i in uses))
     elseif length(uses) == 1
         vector_update(scope, prior, data[only(uses)], assigned)
     end

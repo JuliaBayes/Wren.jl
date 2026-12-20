@@ -31,14 +31,14 @@ function indexed_score(scope, D, rhs, idx, y)
     y isa Vector{Int} || return nothing
     η = indexed(last(args), idx)
     η isa Symbol && η !== idx || return nothing
-    if D === WD.BinomialLogit && length(args) == 3
+    if D in (WD.Binomial, WD.BinomialLogit) && length(args) == 3
         trials = trial_counts(scope, args[2], idx, n)
         trials === nothing && return nothing
         all(i -> 0 <= y[i] <= group_value(trials, i), eachindex(y)) || return nothing
         coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
         stats = (; k=copy(y), trials=copy(trials), coefficient)
         # The trial counts are already in the per-row summaries.
-        D = WD.BernoulliLogit
+        D = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
         lo, hi = extrema(y)
         lo >= 0 || return nothing

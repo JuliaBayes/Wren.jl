@@ -20,15 +20,29 @@ end
     return s.norm - s.n * log(scale) - (abs2(z / scale) + abs2(s.residual / scale)) / 2
 end
 
-function exposures(scope, expr, idx, n)
+function row_factor(scope, expr, idx, n, op)
     isexpr(expr, :call, 3) || return nothing
     f, a, b = expr.args
-    (idx === nothing ? f === :.* : binding(scope, f) === (*)) || return nothing
-    parameter_shape(scope, b) == () && ((a, b) = (b, a))
-    a isa Symbol && a !== idx && parameter_shape(scope, a) == () || return nothing
-    e = idx === nothing ? fixed(scope, b) : indexed_vector(scope, b, idx, n)
+    if idx === nothing
+        f === (op === (+) ? :.+ : :.*) || return nothing
+    else
+        binding(scope, f) === op || return nothing
+    end
+    data(x) = idx === nothing ? fixed(scope, x) : indexed_vector(scope, x, idx, n)
+    e = data(b)
+    if !(e isa Vector{Float64})
+        a, e = b, data(a)
+    end
     e isa Vector{Float64} && length(e) == n || return nothing
     return a, e
+end
+
+function exposures(scope, expr, idx, n)
+    pair = row_factor(scope, expr, idx, n, *)
+    pair === nothing && return nothing
+    a = first(pair)
+    a isa Symbol && a !== idx && parameter_shape(scope, a) == () || return nothing
+    return pair
 end
 
 function poisson_exposure(y, e)
@@ -43,10 +57,68 @@ function poisson_exposure(y, e)
     return (; total, exposure, center, peak)
 end
 
-@inline function poisson_kernel(λ, s)
-    iszero(s.total) && return -s.exposure * λ
-    rate = λ * one(s.exposure)
-    return s.peak + s.total * (log(rate) - log(s.center)) - s.exposure * (rate - s.center)
+@inline function score(d::WD.Poisson, s::NamedTuple{(:total, :exposure, :center, :peak)})
+    rate = d.λ * one(s.exposure)
+    # Array backends evaluate both arms. Never take log(0) for an empty count.
+    empty = iszero(s.total)
+    x = ifelse(empty, one(rate), rate)
+    value = s.peak + s.total * (log(x) - log(s.center)) - s.exposure * (x - s.center)
+    return ifelse(empty, -s.exposure * rate, value)
+end
+
+# Independent Poisson counts add. Their allocation given the total is
+# multinomial with probabilities proportional to exp(offset), independent
+# of the shared log rate. Keep its contribution in the score at the mode.
+function poisson_offsets(y, offset)
+    all(k -> isinteger(k) && k >= 0, y) && all(isfinite, offset) || return nothing
+    total = sum(Float64, y)
+    anchor = maximum(offset)
+    mass = log(sum(x -> exp(x - anchor), offset))
+    iszero(total) && return (; total, anchor, mass, correction=0.0)
+    center = log(total) - mass
+    peak = sum(eachindex(y)) do i
+        logdensityof(WD.PoissonLog(center + (offset[i] - anchor)), y[i])
+    end
+    isfinite(peak) || return nothing
+    correction = -peak - (WD.log2π + log(total)) / 2
+    return (; total, anchor, mass, correction)
+end
+
+@inline function score(
+    d::WD.PoissonLog,
+    s::NamedTuple{(:total, :anchor, :mass, :correction)},
+)
+    η = (d.logλ + s.anchor) + s.mass
+    return score(WD.PoissonLog(η), (; z=0.0, n=1, rate=s.total, s.correction))
+end
+
+function grouped_parameter(scope, expr, idx, n)
+    isexpr(expr, :ref, 2) || return nothing
+    p, key = expr.args
+    p isa Symbol && p !== idx && parameter_shape(scope, p) isa Tuple{Int} || return nothing
+    g = idx === nothing ? fixed(scope, key) : indexed_vector(scope, key, idx, n)
+    g isa Vector{<:Base.BitInteger} && length(g) == n || return nothing
+    return p, g
+end
+
+function poisson_rows(scope, D, expr, idx, y)
+    pair = row_factor(scope, expr, idx, length(y), D === WD.Poisson ? (*) : (+))
+    pair === nothing && return nothing
+    x, e = pair
+    summarize_rows = D === WD.Poisson ? poisson_exposure : poisson_offsets
+    if x isa Symbol && x !== idx && parameter_shape(scope, x) == ()
+        s = summarize_rows(y, e)
+        s === nothing && return nothing
+        return (; value=:($score($D($x), $(QuoteNode(s)))), guard=true)
+    end
+    grouped = grouped_parameter(scope, x, idx, length(y))
+    grouped === nothing && return nothing
+    p, selector = grouped
+    groups = group_statistics(selector) do rows
+        summarize_rows(view(y, rows), view(e, rows))
+    end
+    groups === nothing && return nothing
+    return (; value=:($group_score($D, $p, $(QuoteNode(groups)))), guard=true)
 end
 
 function varying_trials(y, trials, reversed=nothing)
@@ -66,6 +138,10 @@ function varying_trials(y, trials, reversed=nothing)
     return (; z=zero(eltype(y)), yes, no, coefficient)
 end
 
+function failure_coefficient(k, r)
+    return iszero(k) ? 0.0 : -log(k+r) - WD._logbeta(r, k+1)
+end
+
 # The shapes can vary even when the natural parameter of interest is shared.
 # Keep the row normalizers: the sum of log Γ(aᵢ) is not log Γ(sum(aᵢ)).
 function varying_shapes(D, y, a)
@@ -74,10 +150,8 @@ function varying_shapes(D, y, a)
     isfinite(shape) || return nothing
     if D === WD.NegativeBinomial
         all(x -> isinteger(x) && x >= 0, y) || return nothing
-        coefficient = sum(eachindex(y)) do i
-            k, r = Float64(y[i]), Float64(a[i])
-            iszero(k) ? 0.0 : -log(k+r) - WD._logbeta(r, k+1)
-        end
+        coefficient =
+            sum(i -> failure_coefficient(Float64(y[i]), Float64(a[i])), eachindex(y))
         no = sum(Float64, y)
         isfinite(no) && isfinite(coefficient) || return nothing
         return (; z=zero(eltype(y)), yes=shape, no, coefficient)
@@ -150,21 +224,51 @@ function scaled_rows(scope, D, args, idx, y)
     return (; value, guard=true)
 end
 
+function failure_rows(scope, args, idx, y, assigned)
+    r = fixed(scope, args[2])
+    r isa Real || (r = indexed_vector(scope, args[2], idx, length(y)))
+    r === nothing && return nothing
+    expr = assigned === nothing ? args[3] : assigned
+    if assigned === nothing && indexed(expr, idx) isa Symbol
+        p = indexed(expr, idx)
+        parameter_shape(scope, p) == size(y) || return nothing
+        all(k -> isinteger(k) && k >= 0, y) || return nothing
+        all(x -> isfinite(x) && x > 0, r) || return nothing
+        yes, no = Float64.(r), Float64.(y)
+        coefficient = failure_coefficient.(no, yes)
+        all(isfinite, coefficient) || return nothing
+        stats = (; z=zero(eltype(y)), yes, no, coefficient)
+        groups = (; labels=eachindex(y), stats)
+    else
+        grouped =
+            grouped_parameter(scope, expr, assigned === nothing ? idx : nothing, length(y))
+        grouped === nothing && return nothing
+        p, selector = grouped
+        groups = group_statistics(selector) do rows
+            shape = r isa Vector ? view(r, rows) : r
+            trial_observations(WD.NegativeBinomial, view(y, rows), shape)
+        end
+        groups === nothing && return nothing
+    end
+    return (;
+        value=:($group_score($(WD.Bernoulli), $p, $(QuoteNode(groups)))),
+        guard=:($wide_slope($p)),
+    )
+end
+
 function fixed_rows(scope, D, rhs, idx, y, assigned)
     args = rhs.args
-    if D === WD.Poisson && length(args) == 2
-        pair =
-            assigned === nothing ? exposures(scope, args[2], idx, length(y)) :
-            exposures(scope, assigned, nothing, length(y))
-        pair === nothing && return nothing
-        λ, e = pair
-        s = poisson_exposure(y, e)
-        s === nothing ||
-            return (; value=:($poisson_kernel($λ, $(QuoteNode(s)))), guard=true)
+    if D in (WD.Poisson, WD.PoissonLog) && length(args) == 2
+        return assigned === nothing ? poisson_rows(scope, D, args[2], idx, y) :
+               poisson_rows(scope, D, assigned, nothing, y)
     elseif D in (WD.Gamma, WD.InverseGamma, WD.Exponential, WD.Weibull) &&
            assigned === nothing &&
            WrenCore.occurs_in_expr(last(args), idx)
         return scaled_rows(scope, D, args, idx, y)
+    elseif D === WD.NegativeBinomial &&
+           length(args) == 3 &&
+           WrenCore.occurs_in_expr(args[3], idx)
+        return failure_rows(scope, args, idx, y, assigned)
     elseif D in (WD.Gamma, WD.InverseGamma, WD.NegativeBinomial) &&
            length(args) == 3 &&
            assigned === nothing
@@ -188,12 +292,10 @@ function fixed_rows(scope, D, rhs, idx, y, assigned)
             s === nothing && return nothing
             value = :($score($coin($p), $(QuoteNode(s))))
         else
-            isexpr(p, :ref, 2) || return nothing
-            p, key = p.args
-            p isa Symbol && parameter_shape(scope, p) isa Tuple{Int} || return nothing
-            selector = fixed(scope, assigned === nothing ? indexed(key, idx) : key)
-            selector isa Vector{<:Base.BitInteger} && length(selector) == length(y) ||
-                return nothing
+            grouped =
+                grouped_parameter(scope, p, assigned === nothing ? idx : nothing, length(y))
+            grouped === nothing && return nothing
+            p, selector = grouped
             trials = trial_counts(scope, args[2], idx, length(y))
             trials === nothing && return nothing
             groups = group_statistics(D, y, selector, trials)
@@ -243,7 +345,7 @@ function merge_trials!(scope, output)
                 i == first(indices) ?
                 WrenExpr(:block, Any[AddLogLikelihood(site.name, value), site.lhs]) :
                 OtherStatement(site.lhs)
-            output[i] = Rewrite(site, reduced, scope.conditioned, :($wide_slope($p)))
+            output[i] = Rewrite(site, reduced, scope, :($wide_slope($p)))
         end
     end
 end

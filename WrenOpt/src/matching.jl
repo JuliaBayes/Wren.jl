@@ -239,9 +239,6 @@ end
 variance_evidence(v, s) = s.constant - s.shape * log(v) - s.rate / v
 
 function vector_update(scope, prior, obs, assigned)
-    if prior.D in (WD.Beta, WD.Uniform, WD.Gamma, WD.Exponential)
-        return count_block(scope, prior, obs, assigned)
-    end
     (; y, idx, D, args) = obs
     x = prior.site.lhs
     D === WD.Normal && idx !== nothing && length(args) in (1, 2) || return nothing

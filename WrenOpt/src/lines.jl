@@ -134,6 +134,16 @@ function line_effect(graph, name, predictor, groups, names)
     return (; name, prior, index, mult, shift, law=take ? prior.rhs : name, take)
 end
 
+function intercept_conditional(s, β, d, σ, mult, shift)
+    δ = mean_errors(s, β, mult * d.μ + shift)
+    centered = WD.Normal(0.0, d.σ)
+    laws = map(δ, s.counts) do error, n
+        step = normal_step(centered, -error, σ / sqrt(n), mult, 0.0)
+        WD.Normal(d.μ + step.μ, step.σ)
+    end
+    return WrenCore.independent(laws)
+end
+
 function line_block!(graph, i, obs, names, retained, draws, eliminated)
     (; scope, stmts) = graph
     (; D, args, idx, y) = obs
@@ -141,15 +151,20 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     rhs, σ = args[1], args[2]
     σ !== idx && parameter_shape(scope, σ) == () || return false
     alias = indexed(rhs, idx)
-    alias isa Symbol && get(scope.writes, alias, 0) == 1 && !haskey(scope.args, alias) ||
-        return false
-    j = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
-    j === nothing && return false
-    pred = stmts[j]
-    isexpr(pred, :(=), 2) &&
-    first(pred.args) === alias &&
-    uses_of(graph, alias, j) == [i] || return false
-    expr = syntax(last(pred.args))
+    if alias isa Symbol
+        get(scope.writes, alias, 0) == 1 && !haskey(scope.args, alias) || return false
+        j = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
+        j === nothing && return false
+        pred = stmts[j]
+        isexpr(pred, :(=), 2) &&
+        first(pred.args) === alias &&
+        uses_of(graph, alias, j) == [i] || return false
+        expr = syntax(last(pred.args))
+    else
+        # Inline and explicitly materialized predictors have the same design.
+        j = i
+        expr = row_predictor(scope, rhs, idx, length(y))
+    end
     if isexpr(expr, :ref, 2)
         left = coefficient(scope, expr)
         left === nothing && return false
@@ -157,10 +172,38 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
         b, gb, x = nothing, nothing, zeros(length(y))
     else
         design = line_design(scope, expr, length(y))
-        design === nothing && return false
+        if design === nothing
+            plan = intercept_design(scope, expr, y)
+            plan === nothing && return false
+            # The joint score can guard the slope at runtime. Before removing
+            # a site, check the precision of integer products from the model.
+            if plan.integer_columns
+                slopes = fixed(scope, plan.β)
+                if slopes === nothing
+                    prior = get(graph.priors, plan.β, nothing)
+                    prior === nothing && return false
+                    d = prior_law(scope, prior)
+                    d isa WD.Normal && WD.masstype(d, 0) === Float64 || return false
+                else
+                    wide_slope(slopes) || return false
+                end
+            end
+            α = line_effect(graph, plan.a, j, size(plan.stats.y), names)
+            α !== nothing && α.take || return false
+            terms = (QuoteNode(plan.stats), plan.β, α.law, σ, α.mult, α.shift)
+            retained[i] = AddLogLikelihood(obs.site.name, :($intercept_score($(terms...))))
+            retained[α.prior.i] = OtherStatement(nothing)
+            j == i || (retained[j] = OtherStatement(nothing))
+            α.index == i || (retained[α.index] = OtherStatement(nothing))
+            push!(eliminated, α.name)
+            law = :($intercept_conditional($(terms...)))
+            push!(draws, WrenCore._with_rhs(α.prior.site, law))
+            return true
+        end
         (; a, b, x, ga, gb) = design
     end
-    a === b && return false
+    # An inline predictor and its scale appear as one use in the graph.
+    (a === b || a === σ || b === σ) && return false
     selector = ga === nothing ? gb : ga
     selector === nothing || length(selector) == length(y) || return false
     # A shared coefficient couples groups, so keep it in the outer model.
@@ -179,12 +222,12 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     data = shared ? QuoteNode(repeated_lines(rows)) : stats
     score = :($line_evidence($data, $σ, $da, $db, $am, $ac, $bm, $bc))
     retained[i] = AddLogLikelihood(obs.site.name, score)
-    retained[j] = OtherStatement(nothing)
+    j == i || (retained[j] = OtherStatement(nothing))
     for effect in (β, α)
         (effect === nothing || !effect.take) && continue
         push!(eliminated, effect.name)
         retained[effect.prior.i] = OtherStatement(nothing)
-        retained[effect.index] = OtherStatement(nothing)
+        effect.index == i || (retained[effect.index] = OtherStatement(nothing))
         law = :($line_conditional(
             $stats,
             $σ,

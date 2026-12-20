@@ -33,7 +33,33 @@ struct Rewrite <: AbstractWrenExpr
     reduced::AbstractWrenExpr
     conditioned::NamedTuple
     guard::Union{Bool,Expr}
+    captures::Tuple
 end
+
+function Rewrite(original, reduced, scope::Scope, guard=true)
+    captures = ()
+    if original isa Batch
+        # A non-vectorizable batch builds distributions in a comprehension.
+        # Capturing a sample assigned on multiple paths can box it even in
+        # the reduced branch. Bind those values locally in the fallback.
+        names = Set{Symbol}()
+        for site in original.body.args
+            site isa LineNumberNode && continue
+            isexpr(site.rhs, :call) || continue
+            # Directly indexed arguments do not need a comprehension.
+            all(Iterators.drop(site.rhs.args, 1)) do arg
+                !(arg isa Union{Expr,WrenExpr}) ||
+                    indexed(arg, original.loop_idx) isa Symbol
+            end && continue
+            union!(names, WrenCore.get_used_symbols(site.rhs))
+        end
+        delete!(names, original.loop_idx)
+        captures =
+            Tuple(x for x in names if haskey(scope.samples, x) && scope.writes[x] == 1)
+    end
+    return Rewrite(original, reduced, scope.conditioned, guard, captures)
+end
+
 WrenCore.Expressions._wren_expr_to_display_expr(r::Rewrite) = syntax(r.original)
 
 const StandardAccumulator = Union{
@@ -52,6 +78,10 @@ end
 function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, rest...)
     reduced = WrenCore.emit_model_expr(r.reduced, accs, conditioned, rest...)
     original = WrenCore.emit_model_expr(r.original, accs, conditioned, rest...)
+    if !isempty(r.captures)
+        bindings = Expr(:block, (:($x = $x) for x in r.captures)...)
+        original = Expr(:let, bindings, original)
+    end
     return quote
         if $(use_reduction)($accs) &&
            $conditioned === $(QuoteNode(r.conditioned)) &&
@@ -102,8 +132,7 @@ function optimize_model(model::Model)
     changed = false
     for i in eachindex(stmts)
         stmts[i] === original[i] && continue
-        stmts[i] isa Rewrite ||
-            (stmts[i] = Rewrite(original[i], stmts[i], scope.conditioned, true))
+        stmts[i] isa Rewrite || (stmts[i] = Rewrite(original[i], stmts[i], scope))
         changed = true
     end
     return changed ? rebuild(model, scope, stmts) : model

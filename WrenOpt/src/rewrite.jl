@@ -8,6 +8,8 @@ function rewrite(scope, stmts)
         stmt isa LineNumberNode && continue
         if stmt isa Union{IID,Observe,Sample}
             output[i] = rewrite_iid(scope, stmt, i == final)
+        elseif independent_batch(stmt)
+            output[i] = rewrite_batch(scope, stmt, output, definitions, i)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
             output[i] = rewrite_loop(scope, stmt, output, previous, definitions, i)
         elseif stmt isa AddLogLikelihood
@@ -125,7 +127,7 @@ function rewrite_iid(scope, stmt, final)
         # Rounding per-column factorials in Float32 can change the mass substantially.
         p = last(rhs.args)
         p isa Symbol || return stmt
-        return Rewrite(stmt, block, scope.conditioned, :($wide_slope($p)))
+        return Rewrite(stmt, block, scope, :($wide_slope($p)))
     end
     return block
 end
@@ -159,7 +161,47 @@ function observation_loop(scope, stmt)
     return (; site, idx, iters, y)
 end
 
-function rewrite_loop(scope, stmt, output, previous, definitions, i)
+# Wren evaluates a batch one site at a time. Observations bind no names,
+# so each can use a different reduction. Keep samples and forced batches intact.
+function independent_batch(stmt)
+    stmt isa Batch && !stmt.force || return false
+    n = 0
+    for site in stmt.body.args
+        site isa LineNumberNode && continue
+        site isa Observe &&
+        indexed(site.lhs, stmt.loop_idx) isa Symbol &&
+        simple_argument(site.rhs) || return false
+        n += 1
+    end
+    return n > 1
+end
+
+function batch_parts(stmt)
+    return (
+        Batch(
+            stmt.name,
+            stmt.loop_idx,
+            stmt.loop_iters,
+            stmt.size,
+            WrenExpr(:block, Any[site]),
+            false,
+            stmt.has_explicit_name,
+        ) for site in stmt.body.args if site isa Observe
+    )
+end
+
+function rewrite_batch(scope, stmt, output, definitions, i)
+    parts = Any[]
+    changed = false
+    for part in batch_parts(stmt)
+        reduced = rewrite_loop(scope, part, output, nothing, definitions, i; split=true)
+        changed |= reduced !== part
+        push!(parts, reduced)
+    end
+    return changed ? WrenExpr(:block, parts) : stmt
+end
+
+function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false)
     loop = observation_loop(scope, stmt)
     loop === nothing && return stmt
     (; site, idx, y) = loop
@@ -168,16 +210,21 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i)
     D === nothing && return stmt
     rhs = syntax(fold_data(scope, site.rhs))
     if !WrenCore.occurs_in_expr(rhs, idx)
+        # Wren's batched Normal subtracts before promotion by the scale.
+        # An integer difference can change if the summary promotes it first.
+        stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
         stats = summarize(D, y, fixed_parameter(scope, D, rhs))
         stats === nothing && return stmt
-        if get(scope.observed, first(site.lhs.args), nothing) !== nothing
+        if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
             drop_reads!(scope, site.lhs)
             drop_reads!(scope, loop.iters)
         end
         return AddLogLikelihood(site.name, summary_expr(rhs, stats))
     end
     stmt isa Batch && stmt.force && return stmt
-    parameter = D in (WD.Binomial, WD.BinomialLogit) ? last(rhs.args) : rhs.args[2]
+    parameter =
+        D in (WD.Binomial, WD.BinomialLogit, WD.NegativeBinomial) ? last(rhs.args) :
+        rhs.args[2]
     # Look past intervening statements only for a proven safe, single-use
     # expression. Gathers can throw and must stay next to their consumer.
     producer = get(definitions, indexed(parameter, idx), i)
@@ -241,14 +288,9 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i)
     if term !== nothing
         # The assignment and its only consumer must take the same path.
         if assigned !== nothing
-            output[previous] = Rewrite(prior, replacement, scope.conditioned, term.guard)
+            output[previous] = Rewrite(prior, replacement, scope, term.guard)
         end
-        return Rewrite(
-            stmt,
-            AddLogLikelihood(site.name, term.value),
-            scope.conditioned,
-            term.guard,
-        )
+        return Rewrite(stmt, AddLogLikelihood(site.name, term.value), scope, term.guard)
     end
     if predictor !== nothing && (D !== WD.Normal || assigned !== nothing)
         value = predictor_score(scope, D, predictor, rhs, idx, y)
@@ -312,6 +354,7 @@ end
 # likelihoods. Use one gather of the distinct labels on array backends.
 function group_observations(scope, D, idx, rhs, y, assigned)
     D in (WD.Binomial, WD.BinomialLogit) && return nothing
+    D === WD.NegativeBinomial && assigned !== nothing && return nothing
     parameter = assigned === nothing ? rhs.args[2] : assigned
     isexpr(parameter, :ref, 2) || return nothing
     source, key = parameter.args
@@ -353,16 +396,7 @@ function group_statistics(
        allunique(Iterators.take(selector, 128))
         return nothing
     end
-    groups = partition_rows(selector)
-    groups === nothing && return nothing
-    # Store dense groups in parameter order. This removes a gather and its
-    # reverse-mode scatter when every parameter has observations.
-    dense = Base.OneTo(length(groups))
-    labels =
-        eltype(selector) <: Integer && all(i -> haskey(groups, i), dense) ? dense :
-        collect(keys(groups))
-    stats = map(labels) do label
-        indices = groups[label]
+    return group_statistics(selector) do indices
         data = view(y, indices)
         if trials isa Vector || reversed !== nothing
             counts = trials isa Vector ? view(trials, indices) : trials
@@ -371,6 +405,18 @@ function group_statistics(
         end
         return summarize(D, data, trials)
     end
+end
+
+function group_statistics(summary, selector)
+    groups = partition_rows(selector)
+    groups === nothing && return nothing
+    # Store dense groups in parameter order. This removes a gather and its
+    # reverse-mode scatter when every parameter has observations.
+    dense = Base.OneTo(length(groups))
+    labels =
+        eltype(selector) <: Integer && all(i -> haskey(groups, i), dense) ? dense :
+        collect(keys(groups))
+    stats = map(label -> summary(groups[label]), labels)
     all(s -> s isa NamedTuple, stats) || return nothing
     return (; labels, stats)
 end

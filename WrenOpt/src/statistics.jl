@@ -60,12 +60,36 @@ const Counted = Union{
     WD.Logistic,
 }
 
+# For unknown r, the coefficient of a negative binomial count k is
+# ∏(1 + (r-1)/j) for j=1:k. Each factor occurs once per count ≥ j.
+struct CountTail{T}
+    z::T
+    n::Int
+    total::Float64
+    weights::Vector{Int}
+end
+
+function count_tail(counts, n, z)
+    all(k -> isinteger(k) && k >= 0, keys(counts)) || return nothing
+    hi = maximum(keys(counts))
+    # Keep the ordinary histogram for sparse counts and isolated outliers.
+    0 < hi <= 2 * length(counts) || return nothing
+    weights = zeros(Int, Int(hi))
+    for (k, frequency) in values(counts)
+        iszero(k) || (weights[Int(k)] = frequency)
+    end
+    for i in (length(weights)-1):-1:1
+        weights[i] += weights[i+1]
+    end
+    return CountTail(z, n, sum(Float64, weights), weights)
+end
+
 # A short range of counts lets us evaluate log beta once per occupied bin.
 # For sparse, large counts, avoid allocating storage up to the maximum.
 function negative_binomial_correction(y, r)
     function term(x)
         k = Float64(x)
-        return iszero(k) ? 0.0 : log(k + r) + WD._logbeta(r, k + 1)
+        return -failure_coefficient(k, r)
     end
     hi = maximum(y)
     hi < length(y) || return sum(term, y)
@@ -143,6 +167,10 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
             value, multiplicity = get(counts, key, (x, 0))
             counts[key] = (value, multiplicity + 1)
             2 * length(counts) > n && return nothing
+        end
+        if D === WD.NegativeBinomial
+            tail = count_tail(counts, n, z)
+            tail === nothing || return tail
         end
         return collect(values(counts))
     end
@@ -258,6 +286,13 @@ const Trials =
     # from evaluating the three log gamma terms in the original precision.
     T = WD.masstype(d, s.k)
     k, n = convert(T, s.k), convert(T, s.trials)
+    if d isa WD.Bernoulli
+        # Indexed Binomial rows use the batch convention. In particular,
+        # 1 - p can round to one before the log at low precision.
+        p = convert(T, d.p)
+        c = WD.basefloat(T) === Float64 ? s.coefficient : WD.logbinom(n, k)
+        return c + WD.xlogy(k, p) + WD.xlogy(n - k, one(T) - p)
+    end
     if WD.basefloat(T) !== Float64
         d isa WD.BernoulliLogit &&
             return WD.binomiallogit_logmass(n, k, convert(T, d.logitp))
@@ -315,6 +350,23 @@ function score(d::Counted, counts)
         result += n * logdensityof(d, x)
     end
     return result
+end
+
+function score(d::WD.NegativeBinomial, s::CountTail)
+    T = WD.masstype(d, s.z)
+    r, p = convert(T, d.r), convert(T, d.p)
+    value = s.n * r * log(p) + convert(T, s.total) * log1p(-p)
+    # The first factor is r. Subtracting one first can lose small r entirely.
+    value += first(s.weights) * log(r)
+    length(s.weights) == 1 && return value
+    js = 2:length(s.weights)
+    if WD.within_compile()
+        return value + sum(s.weights[js] .* log1p.((r - one(T)) ./ js))
+    end
+    for j in js
+        value += s.weights[j] * log1p((r - one(T)) / j)
+    end
+    return value
 end
 
 @inline function score(d::WD.NegativeBinomial, s::NamedTuple)

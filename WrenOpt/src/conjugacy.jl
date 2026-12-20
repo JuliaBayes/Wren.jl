@@ -1,9 +1,11 @@
 # Each update returns a normalized conditional law and the log integral of
 # this likelihood against the prior. The integral can depend on other sites.
 function update(d::WD.Beta, s)
-    post = WD.Beta(d.α + s.yes, d.β + s.no)
-    value =
-        s.coefficient + WD._logbeta(post.α, post.β) - WD._logbeta(float(d.α), float(d.β))
+    # Evaluate both normalizers in the same precision, even for Float32
+    # hyperparameters and Float64 totals.
+    α, β, yes, no = promote(float(d.α), float(d.β), s.yes, s.no)
+    post = WD.Beta(α + yes, β + no)
+    value = s.coefficient + WD._logbeta(post.α, post.β) - WD._logbeta(α, β)
     return post, value
 end
 
@@ -16,9 +18,9 @@ end
 # WrenDists parameterizes Gamma by scale. Accumulate in rate coordinates
 # for Gamma, or equivalently on the reciprocal for InverseGamma.
 function update(d::Union{WD.Gamma,WD.InverseGamma}, s)
-    a = float(d.α)
-    b = d isa WD.Gamma ? inv(d.θ) : d.θ
-    shape, rate = a + s.shape, b + s.rate
+    a, θ, da, db = promote(float(d.α), float(d.θ), s.shape, s.rate)
+    b = d isa WD.Gamma ? inv(θ) : θ
+    shape, rate = a + da, b + db
     post = d isa WD.Gamma ? WD.Gamma(shape, inv(rate)) : WD.InverseGamma(shape, rate)
     value =
         s.constant + WD.loggamma(shape) - WD.loggamma(a) + a * log(b) - shape * log(rate)
@@ -83,11 +85,11 @@ end
 
 function trial_observations(D, y, n)
     if D === WD.NegativeBinomial
-        n isa Vector && return varying_shapes(D, y, n)
+        n isa AbstractVector && return varying_shapes(D, y, n)
         n isa Real || return nothing
         s = summarize(D, y, n)
         s === nothing && return nothing
-        return (; yes=s.n * Float64(n), no=s.total, coefficient=-s.correction)
+        return (; s.z, yes=s.n * Float64(n), no=s.total, coefficient=-s.correction)
     end
     n isa Vector && return varying_trials(y, n)
     return summarize(D, y, n)
@@ -141,21 +143,25 @@ function variance_observations(D, y, μ)
     return (; shape=s.n / 2, rate=ss / 2, constant=-s.n * WD.log2π / 2 - s.jac)
 end
 
-# Independent prior draws can share hyperparameters. Once the observations
-# have been assigned to draws, each integral depends on just two totals.
-function count_block(scope, prior, obs, assigned)
+function add_counts!(a, b, scope, prior, obs, assigned)
     (; y, idx, D, args) = obs
-    idx !== nothing && length(prior.shape) == 1 || return nothing
-    k = only(prior.shape)
-    k > 0 || return nothing
+    idx === nothing && return nothing
     if prior.D in (WD.Beta, WD.Uniform)
-        D in (WD.Bernoulli, WD.Binomial) || return nothing
+        D in (WD.Bernoulli, WD.Binomial, WD.NegativeBinomial, WD.Geometric) ||
+            return nothing
     else
         D === WD.Poisson || return nothing
     end
-    length(args) == (D === WD.Binomial ? 2 : 1) || return nothing
+    length(args) == (D in (WD.Binomial, WD.NegativeBinomial) ? 2 : 1) || return nothing
     x = prior.site.lhs
     parameter = assigned === nothing ? last(args) : assigned
+    exposure = 1.0
+    if D === WD.Poisson && isexpr(parameter, :call)
+        pair =
+            row_factor(scope, parameter, assigned === nothing ? idx : nothing, length(y), *)
+        pair === nothing && return nothing
+        parameter, exposure = pair
+    end
     isexpr(parameter, :ref, 2) && first(parameter.args) === x || return nothing
     key = last(parameter.args)
     groups = if assigned !== nothing
@@ -167,43 +173,73 @@ function count_block(scope, prior, obs, assigned)
     end
     groups isa AbstractVector{<:Base.BitInteger} && length(groups) == length(y) ||
         return nothing
-    trials = D === WD.Binomial ? trial_counts(scope, first(args), idx, length(y)) : 1
+    trials = if D === WD.Binomial
+        trial_counts(scope, first(args), idx, length(y))
+    elseif D === WD.NegativeBinomial
+        data_argument(scope, first(args), obs)
+    else
+        1
+    end
     trials === nothing && return nothing
-    d = prior_law(scope, prior)
-    d === nothing && return nothing
-    a, b = zeros(k), zeros(k)
     constant = 0.0
     for i in eachindex(y)
         j, t = groups[i], group_value(trials, i)
-        1 <= j <= k && isinteger(y[i]) && y[i] >= 0 || return nothing
+        1 <= j <= length(a) && isinteger(y[i]) && y[i] >= 0 || return nothing
         v = Float64(y[i])
-        a[j] += v
         if D === WD.Poisson
-            b[j] += 1
+            e = group_value(exposure, i)
+            isfinite(e) && (e > 0 || (iszero(e) && iszero(v))) || return nothing
+            a[j] += v
+            b[j] += e
+            iszero(v) || (constant += v * log(e))
             constant -= WD.loggamma(v + 1)
+        elseif D in (WD.NegativeBinomial, WD.Geometric)
+            isfinite(t) && t > 0 || return nothing
+            a[j] += t
+            b[j] += v
+            D === WD.NegativeBinomial && (constant += failure_coefficient(v, Float64(t)))
         else
             y[i] <= t || return nothing
+            a[j] += v
             b[j] += t - v
             D === WD.Binomial && (constant += WD.logbinom(Float64(t), v))
         end
     end
+    return constant
+end
+
+# Independent prior draws can share hyperparameters. Accumulate every
+# likelihood that reads the block before integrating any of its draws.
+function count_block(scope, prior, observations)
+    length(prior.shape) == 1 || return nothing
+    k = only(prior.shape)
+    k > 0 || return nothing
+    d = prior_law(scope, prior)
+    d === nothing && return nothing
+    a, b = zeros(k), zeros(k)
+    constant = 0.0
+    for (obs, assigned) in observations
+        term = add_counts!(a, b, scope, prior, obs, assigned)
+        term === nothing && return nothing
+        constant += term
+    end
+    isfinite(constant) && all(isfinite, a) && all(isfinite, b) || return nothing
     # Keep one conditional per draw, including unused groups. For the
     # marginal likelihood equal totals share one normalizer ratio. The
     # factorials or binomial coefficients still belong to individual rows.
-    if !(d isa Expr)
-        law = block_conditional(d, a, b)
-        evidence = constant + sum(i -> last(count_step(d, a[i], b[i])), eachindex(a))
-        isfinite(evidence) || return nothing
-        return (; law=QuoteNode(law), evidence)
-    end
     counts = Dict{Tuple{Float64,Float64},Int}()
     for pair in zip(a, b)
         pair == (0.0, 0.0) && continue
         counts[pair] = get(counts, pair, 0) + 1
     end
-    law = :($block_conditional($d, $(QuoteNode(a)), $(QuoteNode(b))))
     totals = collect(keys(counts))
     stats = (; a=first.(totals), b=last.(totals), n=collect(values(counts)))
+    if !(d isa Expr)
+        evidence = constant + block_evidence(d, stats)
+        isfinite(evidence) || return nothing
+        return (; law=QuoteNode(block_conditional(d, a, b)), evidence)
+    end
+    law = :($block_conditional($d, $(QuoteNode(a)), $(QuoteNode(b))))
     evidence = :($(+)($constant, $block_evidence($d, $(QuoteNode(stats)))))
     return (; law, evidence)
 end

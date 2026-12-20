@@ -53,10 +53,19 @@ function regression(scope, D, assigned, rhs, idx, y)
         return (; value, plan.guard)
     end
     widths === nothing && D === WD.Normal || return nothing
-    isexpr(assigned, :call, 3) && first(assigned.args) === :.+ || return nothing
-    design = line_design(scope, assigned, length(y))
-    return design === nothing ? crossed_regression(scope, assigned, y, σ) :
-           grouped_regression(design, y, σ)
+    if assigned === nothing
+        isexpr(expr, :call, 3) && first(expr.args) === :+ || return nothing
+        expr = row_predictor(scope, expr, idx, length(y))
+    end
+    isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
+    design = line_design(scope, expr, length(y))
+    design === nothing || return grouped_regression(design, y, σ)
+    plan = intercept_design(scope, expr, y)
+    plan === nothing && return crossed_regression(scope, expr, y, σ)
+    (; a, β, stats) = plan
+    value = :($intercept_score($(QuoteNode(stats)), $β, $a, $σ))
+    guard = :($wide_slope($β) && $a isa $AbstractVector && $wide_slope($a))
+    return (; value, guard)
 end
 
 function split_intercept(scope, expr, idx)
@@ -162,6 +171,123 @@ function center_column!(x)
     center = origin + sum(value -> value - origin, x) / length(x)
     x .-= center
     return center
+end
+
+# Read a[g] .+ X*β or a[g] .+ β[1].*x .+ β[2].*z. Keep the coefficients
+# in parameter order so both forms can use the same matrix product.
+function intercept_design(scope, expr, y)
+    y isa Vector{Float64} && isexpr(expr, :call, 3) && first(expr.args) === :.+ ||
+        return nothing
+    product = matrix_product(scope, last(expr.args))
+    if product !== nothing
+        expr = expr.args[2]
+        X, β = product
+        size(X, 1) == length(y) || return nothing
+        columns = eachcol(X)
+    else
+        cols = Vector[]
+        β = nothing
+        while isexpr(expr, :call, 3) && first(expr.args) === :.+
+            _, expr, term = expr.args
+            isexpr(term, :call, 3) && first(term.args) === :.* || return nothing
+            _, b, x = term.args
+            isexpr(b, :ref, 2) || return nothing
+            name, j = b.args
+            name isa Symbol && (β === nothing || name === β) || return nothing
+            β = name
+            dims = parameter_shape(scope, β)
+            dims isa Tuple{Int} && j === only(dims) - length(cols) || return nothing
+            col = fixed(scope, x)
+            col isa Vector{<:Union{Int,Float64}} || return nothing
+            length(col) == length(y) || return nothing
+            push!(cols, col)
+        end
+        parameter_shape(scope, β) == (length(cols),) || return nothing
+        columns = reverse!(cols)
+    end
+    group = coefficient(scope, expr)
+    group === nothing && return nothing
+    a, g = group
+    g isa Vector{Int} && length(g) == length(y) && a !== β || return nothing
+    n, p = length(y), length(columns)
+    0 < p && 2 * (p + 1) < n || return nothing
+    rows = partition_rows(g)
+    rows === nothing && return nothing
+    k = length(rows)
+    all(i -> haskey(rows, i), 1:k) || return nothing
+
+    # Within each group, centered residuals are orthogonal to its intercept.
+    # One small QR factor handles all deviations. Only the group means
+    # still need the random effects at evaluation time.
+    A = Matrix{Float64}(undef, n, p + 1)
+    for (j, col) in enumerate(columns)
+        A[:, j] = col
+    end
+    A[:, end] = y
+    origins = Matrix{Float64}(undef, k, p+1)
+    offsets = similar(origins)
+    counts = Vector{Int}(undef, k)
+    for i in 1:k
+        indices = rows[i]
+        counts[i] = length(indices)
+        for j in axes(A, 2)
+            # Store a mean as origin + offset. Rounding them together can
+            # add a spurious residual when the noise is small.
+            col = view(A, indices, j)
+            origins[i, j] = first(col)
+            col .-= origins[i, j]
+            offsets[i, j] = sum(col) / counts[i]
+            col .-= offsets[i, j]
+        end
+    end
+    all(isfinite, A) || return nothing
+    R = qr!(A).R
+    all(isfinite, R) || return nothing
+    stats = (;
+        n,
+        R,
+        z=0.0,
+        counts,
+        X=origins[:, 1:p],
+        y=origins[:, end],
+        dx=offsets[:, 1:p],
+        dy=offsets[:, end],
+    )
+    return (; a, β, stats, integer_columns=any(col -> eltype(col) <: Integer, columns))
+end
+
+# The mean of n residuals has variance σ²/n. Integrating out a Gaussian
+# intercept adds its variance and changes the normalizing constant.
+mean_penalty(δ, n, σ, ::Nothing) = n * abs2(δ / σ)
+function mean_penalty(δ, n, σ, variance)
+    w = n * variance
+    return log1p(w) + n * abs2(δ / σ) / (1 + w)
+end
+
+mean_errors(s, β, μ) = ((μ .- s.y) .+ s.X * β) .+ (s.dx * β .- s.dy)
+
+function intercept_score(s, β, a, σ, mult=1.0, shift=0.0)
+    ss = regression_residual(s, β, nothing, σ)
+    variance = nothing
+    if a isa WD.Normal
+        variance = abs2(mult * a.σ / σ)
+        a = mult * a.μ + shift
+    end
+    if WD.within_compile()
+        μ = a isa Number || axes(a) == axes(s.y) ? a : a[eachindex(s.y)]
+        ss += sum(mean_penalty.(mean_errors(s, β, μ), s.counts, σ, variance))
+    else
+        for i in eachindex(s.y)
+            δ = group_value(a, i) - s.y[i]
+            offset = -s.dy[i]
+            for j in eachindex(β)
+                δ += s.X[i, j] * β[j]
+                offset += s.dx[i, j] * β[j]
+            end
+            ss += mean_penalty(δ + offset, s.counts[i], σ, variance)
+        end
+    end
+    return s.n * logdensityof(WD.Normal(zero(ss), σ), zero(ss)) - ss / 2
 end
 
 function regression_score(s, β, intercept, σ)
