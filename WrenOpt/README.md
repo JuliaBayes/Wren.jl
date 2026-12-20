@@ -192,6 +192,13 @@ entry of `P`. WrenOpt computes one dot product per distinct entry and weights it
 by the number of occurrences. This avoids building the full probability matrix.
 The rule needs known matrix sizes and valid indices.
 
+With a different Poisson log rate `η` for every row, the total count no longer suffices.
+Each observation `k` contributes `k * η - exp(η) - log(k!)`. Only the last term depends
+on the count alone. WrenOpt can compute it once and keep the original predictor for tracking.
+Near the mode of a large count, two large terms nearly cancel. WrenOpt uses the direct formula
+only for Float64 when the rounding error from that subtraction stays small.
+Otherwise it keeps WrenDists' calculation around the mode.
+
 For `BernoulliLogit`, a zero contributes `-log1pexp(η)` and a one contributes
 `-log1pexp(-η)`. WrenOpt folds these signs into a fixed Float64 design and applies
 the same signs to an optional scalar intercept.

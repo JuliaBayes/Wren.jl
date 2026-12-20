@@ -34,14 +34,32 @@ function indexed_score(scope, D, rhs, idx, y)
         # The trial counts are already in the per-row summaries.
         D = WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
-        all(>=(0), y) || return nothing
-        stats = map(k -> (; k, correction=WD._stirlerr(Float64(max(k, 1)))), y)
+        lo, hi = extrema(y)
+        lo >= 0 || return nothing
+        # Near the mode, k*η and log(k!) both grow like k*log(k). Keep the
+        # direct subtraction only while rounding costs about √eps or less.
+        stats = if hi * log1p(hi) <= inv(sqrt(eps(Float64)))
+            map(k -> (; k, logfactorial=WD.loggamma(Float64(k) + 1)), y)
+        else
+            map(k -> (; k, correction=WD._stirlerr(Float64(max(k, 1)))), y)
+        end
     else
         return nothing
     end
     any(isnothing, stats) && return nothing
     groups = (; labels=eachindex(y), stats)
     return :($group_score($D, $η, $(QuoteNode(groups))))
+end
+
+@inline function score(d::WD.PoissonLog, s::NamedTuple{(:k, :logfactorial)})
+    T = WD.masstype(d, s.k)
+    WD.basefloat(T) === Float64 || return logdensityof(d, s.k)
+    η = convert(T, d.logλ)
+    rate = exp(η)
+    # Avoid 0*(-Inf) at zero rate and Inf-Inf when both k*η and exp(η)
+    # overflow for a finite log rate.
+    skip_linear = iszero(s.k) | (isfinite(η) & isinf(rate))
+    return ifelse(skip_linear, -rate, s.k * η - rate - s.logfactorial)
 end
 
 # Keep the distribution's derivative k - exp(η) even when η rounds to log(k).

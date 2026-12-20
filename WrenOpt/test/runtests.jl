@@ -243,6 +243,17 @@ end
         @test lp_and_grad(VecModel(high, DEFAULT_AD), point) ==
               lp_and_grad(VecModel(optimize_model(high), DEFAULT_AD), point)
 
+        @wren function poisson_rows(y, η)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+        end
+        for (k, η) in ((265, log(265.0)), (10^12, log(1e12)), (2, 1e308))
+            model = poisson_rows([0, k], [-Inf, η])
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
+                  logdensityof(PoissonLog(η), k)
+        end
+
         @wren function coin(x, p)
             @observe @iid x ~ Bernoulli(p)
         end
