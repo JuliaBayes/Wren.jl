@@ -173,7 +173,7 @@ after the observation. The optimizer can then remove the conversion too.
 ## How the rewrite works
 
  1. [Analysis](src/analysis.jl) records assignments and reads before resolving names. A local variable named `Normal` can hide the distribution constructor.
- 2. [Matching](src/rewrite.jl) checks that the loop visits every observation and shares one distribution. A loop over a subset needs its own calculation.
+ 2. [Matching](src/rewrite.jl) checks which observations a loop visits and which distribution parameters it shares. A loop over a subset needs its own calculation.
  3. [Summarization](src/statistics.jl) separates data preparation from the score at a new parameter value. [Pruning](src/simplify.jl) removes work only when its result is unused and its removal is safe.
  4. [Evaluation](src/WrenOpt.jl) lets WrenCore generate its usual evaluator. A custom accumulator can request individual observations. The evaluator keeps the original statements for that case and for changes in conditioning.
 
@@ -207,11 +207,55 @@ can contain data that would fail a dimension check.
 For small binary regressions, a [fixed-size dot product](src/predictors.jl)
 avoids allocating both the predictor and its reverse-mode derivative.
 For larger designs, matrix multiplication usually makes better use of contiguous data.
-The choice uses the number of columns and the work across all rows.
+When most entries are zero, WrenOpt can store the signed design in sparse
+columns. This also reduces the work in the transpose product during differentiation.
+Building the sparse copy costs time at setup.
 For [Gaussian regression](src/regression.jl), the size **after QR** matters.
 Even a large data set can leave a small triangular product.
 Reactant uses array operations in both cases. These rules use dimensions known
 at setup. They never time user code.
+
+For a categorical likelihood that reads column `j` of `A * B`, only the entry
+for the observed outcome matters. WrenOpt counts how often each entry occurs.
+When the inner dimension is small, it groups these counts by column. The native
+loop can then reuse one column of `B` across several dot products.
+
+### What if every observation has a different scale?
+
+Suppose a regression predicts a different log scale for every measurement.
+The [log-scale rules](src/log_scales.jl) recognize both `exp(h[i])` inside a
+loop and a single-use vector `σ = exp.(h)` immediately before it. For a fixed
+location, WrenOpt can subtract the location once. At each proposal it scores
+the standardized residuals and subtracts the log scales.
+
+A stochastic volatility model can use a Student's t likelihood with a fixed
+location `μ`, shared degrees of freedom `ν` and daily scales `exp.(h)`.
+The states can come from individual draws or from `cumsum(s .* steps)`.
+Each day contributes a term involving
+
+```math
+\log\left(1+\frac{(y_i-\mu)^2}{\nu\exp(2h_i)}\right)
+=\operatorname{softplus}\left(2\log|y_i-\mu|-\log\nu-2h_i\right).
+```
+
+WrenOpt stores the log residuals once. A zero residual contributes zero to this term.
+The score still includes the scale term `-sum(h)` and the normalization that depends on `ν`.
+After a range check, the native evaluator can accumulate the steps and score
+each day in one loop. It keeps the original sample sites. A caller that returns
+the scales still gets the full vector. The native rule uses `Float64` and keeps
+the original calculation for extreme scales. Reactant uses Wren's batched
+density or broadcasts the scalar density for an inline scale.
+
+Binary logistic regression uses the same softplus function. In both cases the
+native loop can share one logarithm across 32 observations. It separates the
+positive part of each argument so every factor in the product lies between 1 and 2.
+
+Gamma and InverseGamma use a related rule. With positive observations and
+a shared shape `α`, let `r = log(y[i]) - h[i]` for Gamma. Reverse the sign
+for InverseGamma. Each row contributes `α * r - exp(r) - loggamma(α) - log(y[i])`.
+The data logarithms are fixed and the normalizer is common to all rows.
+Keeping the subtraction inside each row helps preserve small score differences
+when the shape is large.
 
 ### What runs once?
 
@@ -273,11 +317,20 @@ can still dominate the time for a gradient.
 | Shared binomial probability or logit                      | Success and failure totals with each original coefficient    |
 | Binomial counts and varying log rates                     | Binomial coefficients and Poisson corrections                |
 | Binary logistic regression                                | Sign each design row using its observed outcome              |
-| Categorical probabilities from a matrix product           | Count distinct pairs of outcome and column                   |
+| Categorical probabilities from a matrix product           | Count observed pairs and group them by column                |
 | Absolute and squared residual sums in `@addloglikelihood` | Sorted distances or centered moments                         |
 | Gaussian regression with a fixed tall matrix              | Centered QR factorization when there is an intercept         |
 | Grouped Gaussian lines or shared slopes                   | Group means and a projection of the centered data            |
 | Balanced crossed Gaussian effects                         | Row and column means and the remaining residual norm         |
+
+For varying log scales, WrenOpt uses the following rules.
+
+| Likelihood                                                          | Work done once                               |
+|:------------------------------------------------------------------- |:-------------------------------------------- |
+| TDist, Cauchy and zero-centered HalfCauchy                          | Log absolute residuals at a fixed location   |
+| Normal, Laplace, Logistic, Exponential and zero-centered HalfNormal | Residuals at a fixed location                |
+| LogNormal                                                           | Log observations, residuals and log Jacobian |
+| Gamma and InverseGamma with a shared shape                          | Log observations                             |
 
 ### Custom exponential families
 

@@ -345,6 +345,17 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
         return shared_loop(scope, stmt, loop, D, rhs, split)
     end
     stmt isa Batch && stmt.force && return stmt
+    if D in LOG_SCALE_LAWS
+        prior = previous === nothing ? nothing : output[previous]
+        plan = log_scale_plan(scope, D, prior, rhs, idx, y, stmt isa Batch)
+        if plan !== nothing
+            if plan.consumes_scale
+                output[previous] =
+                    Rewrite(prior, OtherStatement(nothing), scope, plan.guard)
+            end
+            return Rewrite(stmt, AddLogLikelihood(site.name, plan.value), scope, plan.guard)
+        end
+    end
     parameter =
         D in (WD.Binomial, WD.BinomialLogit, WD.NegativeBinomial) ? last(rhs.args) :
         rhs.args[2]

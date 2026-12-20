@@ -976,6 +976,124 @@ end
         end
     end
 
+    @testset "Student-t log scales" begin
+        @wren function centered(y)
+            s ~ Exponential(0.02)
+            ν ~ Exponential(10.0)
+            h = zeros(length(y))
+            h[1] ~ Normal(0.0, s)
+            for i in 2:length(y)
+                h[i] ~ Normal(h[i-1], s)
+            end
+            σ = exp.(h)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ TDist(ν, 0.0, σ[i])
+            end
+            return nothing
+        end
+        @wren function innovations(y)
+            s ~ Exponential(0.02)
+            ν ~ Exponential(10.0)
+            @iid z ~ Normal() size=length(y)
+            σ = exp.(cumsum(s .* z))
+            @batch for i in eachindex(y)
+                @observe y[i] ~ TDist(ν, 0.5, σ[i])
+            end
+            return nothing
+        end
+        y = collect(-16:16) ./ 8
+        check_model(centered(y))
+        check_model(innovations(y))
+
+        @wren function scales(y, h, ν)
+            σ = exp.(h)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ TDist(ν, 0.0, σ[i])
+            end
+        end
+        for (h, ν) in ((-708.0, 4.0), (0.0, Int8(127)))
+            model = scales(fill(10.0, 2), fill(h, 2), ν)
+            @test loglikelihood(optimize_model(model), Xoshiro(1)) ==
+                  loglikelihood(model, Xoshiro(1))
+        end
+    end
+
+    @testset "Varying log scales" begin
+        @wren function regression(y, X)
+            @iid β ~ Normal() size=size(X, 2)
+            h = X * β
+            σ = exp.(h)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(0.25, σ[i])
+            end
+        end
+        y = collect(1:33) ./ 8
+        check_model(regression(y, [ones(33) log.(y)]))
+
+        @wren function positive(y)
+            α ~ Exponential(2.0)
+            @iid h ~ Normal() size=length(y)
+            for i in eachindex(y)
+                @observe y[i] ~ Gamma(α, exp(h[i]))
+            end
+            @batch for i in eachindex(y)
+                @observe y[i] ~ InverseGamma(α, exp(h[i]))
+                @observe y[i] ~ LogNormal(0.25, exp(h[i]))
+                @observe y[i] ~ Exponential(exp(h[i]))
+                @observe y[i] ~ HalfNormal(0.0, exp(h[i]))
+                @observe y[i] ~ HalfCauchy(0.0, exp(h[i]))
+            end
+        end
+        check_model(positive(y))
+
+        # Near the mode, summing log scales separately can reverse a small
+        # likelihood difference once the shape multiplies the rounding error.
+        @wren function concentrated(y, h, α)
+            for i in eachindex(y)
+                @observe y[i] ~ Gamma(α, exp(h[i]))
+            end
+        end
+        n, α, δ = 1024, 1e5, 3e-6
+        function at_offset(t)
+            m = concentrated(ones(n), fill(-log(α) + t, n), α)
+            return loglikelihood(optimize_model(m), Xoshiro(1))
+        end
+        @test at_offset(δ) - at_offset(0.0) ≈ n * α * (δ - expm1(δ)) atol=1e-6
+
+        @wren function symmetric(y)
+            @iid z ~ Normal() size=length(y)
+            σ = exp.(cumsum(z))
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Cauchy(0.25, σ[i])
+            end
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Laplace(0.25, exp(z[i]))
+                @observe y[i] ~ Logistic(0.25, exp(z[i]))
+            end
+        end
+        check_model(symmetric(y))
+
+        @wren function reused(y)
+            @iid h ~ Normal() size=length(y)
+            σ = exp.(h)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(0.25, σ[i])
+            end
+            return σ
+        end
+        model = reused(y)
+        p = VarNamedTuple(h=log.(y))
+        @test return_value(optimize_model(model), p) == return_value(model, p)
+        @wren function shifted_half(y)
+            @iid h ~ Normal() size=length(y)
+            for i in eachindex(y)
+                @observe y[i] ~ HalfCauchy(0.25, exp(h[i]))
+            end
+        end
+        half = shifted_half(y)
+        @test optimize_model(half) === half
+    end
+
     @testset "Binary regression" begin
         @wren function logistic_model(y, X)
             a ~ Normal()

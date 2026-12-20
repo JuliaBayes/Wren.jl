@@ -11,10 +11,27 @@ struct Scope
     uses::Dict{Symbol,Int}
     samples::Dict{Symbol,Any}
     calls::Vector{Any}
+    buffers::Set{Symbol}
     # Only observations can benefit from evaluating a conversion at setup.
     observed::Dict{Symbol,Union{Nothing,DataArray}}
     aggressive::Bool
     drop_constants::Bool
+end
+
+function Scope(mod, args, conditioned, aggressive, drop_constants)
+    return Scope(
+        mod,
+        args,
+        conditioned,
+        Dict{Symbol,Int}(),
+        Dict{Symbol,Int}(),
+        Dict{Symbol,Any}(),
+        Any[],
+        Set{Symbol}(),
+        Dict{Symbol,Union{Nothing,DataArray}}(),
+        aggressive,
+        drop_constants,
+    )
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
@@ -47,18 +64,7 @@ function analyze(
     # potentially aliased observations remain on the original path.
     snapshot = plain ? deepcopy(conditioned) : conditioned
     drop_constants = aggressive && isbits(conditioned) && !early_return
-    scope = Scope(
-        mod,
-        args,
-        snapshot,
-        Dict(),
-        Dict(),
-        Dict(),
-        Any[],
-        Dict(),
-        aggressive,
-        drop_constants,
-    )
+    scope = Scope(mod, args, snapshot, aggressive, drop_constants)
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
     all(call -> known_call!(scope, call), scope.calls) || return nothing
     return scope
@@ -69,8 +75,7 @@ end
 # statement connected to those inputs, including the definitions it reads.
 function independent_statements(model, stmts)
     (; mod, args, conditioned) = model
-    scope =
-        Scope(mod, args, conditioned, Dict(), Dict(), Dict(), Any[], Dict(), false, false)
+    scope = Scope(mod, args, conditioned, false, false)
     unparsed = falses(length(stmts))
     early_return = false
     calls = Int[]
@@ -208,7 +213,20 @@ function scan_statement!(scope, stmt)
                    all(a -> scan!(scope, a), expr.args)
         end
     end
-    return scan!(scope, stmt)
+    scan!(scope, stmt) || return false
+    # A fresh local array can receive indexed draws without modifying
+    # observations through an alias. Rebinding the name ends that guarantee.
+    if isexpr(stmt, :(=), 2)
+        name, rhs = stmt.args
+        if isexpr(rhs, :call) &&
+           !haskey(scope.args, name) &&
+           !haskey(scope.conditioned, name) &&
+           scope.writes[name] == 1
+            f = binding(scope, first(rhs.args))
+            (f === zeros || f === ones || f === fill) && push!(scope.buffers, name)
+        end
+    end
+    return true
 end
 
 function binding(scope, x)
@@ -233,7 +251,7 @@ const KNOWN_CALLS = let calls = Base.IdSet{Any}()
         calls,
         (+, -, *, /, ^, (:), eachindex, length, size, axes, firstindex, lastindex),
     )
-    union!(calls, (sum, mean, prod, minimum, maximum, abs, abs2, sqrt, min, max))
+    union!(calls, (sum, cumsum, mean, prod, minimum, maximum, abs, abs2, sqrt, min, max))
     union!(calls, (exp, expm1, log, log1p, inv, sin, cos, tanh, WD.logistic))
     union!(calls, (zero, one, ones, zeros, fill, Float32, Float64, Int))
 end
@@ -256,6 +274,7 @@ syntax(x) = WrenCore.Expressions._wren_expr_to_display_expr(x)
 
 function write!(scope, name)
     name isa Symbol || return false
+    delete!(scope.buffers, name)
     scope.writes[name] = get(scope.writes, name, 0) + 1
     return true
 end
@@ -267,6 +286,10 @@ end
 function scan!(scope, x::Sample)
     name = x.lhs_top_level_symbol
     if x.lhs isa Expr
+        if isexpr(x.lhs, :ref, 2) && name in scope.buffers
+            scope.writes[name] += 1
+            return scan!(scope, x.lhs) && scan!(scope, x.rhs)
+        end
         # Latent element assignments can mutate an alias of any input array.
         haskey(scope.conditioned, name) && haskey(scope.args, name) || return false
     end
