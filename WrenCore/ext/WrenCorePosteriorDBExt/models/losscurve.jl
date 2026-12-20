@@ -4,7 +4,7 @@ module LossCurve
 using LogExpFunctions: logistic
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -44,17 +44,17 @@ end
     cohort_maxtime,
     growth_factor,
 )
-    mu_LR ~ WD.Normal(0.0, 0.5)
-    sd_LR ~ WD.LogNormal(0.0, 0.5)
-    @iid LR ~ WD.LogNormal(mu_LR, sd_LR) size=length(premium)
-    loss_sd ~ WD.LogNormal(0.0, 0.7)
-    omega ~ WD.LogNormal(0.0, 0.5)
-    theta ~ WD.LogNormal(0.0, 0.5)
+    mu_LR ~ Normal(0.0, 0.5)
+    sd_LR ~ LogNormal(0.0, 0.5)
+    @iid LR ~ LogNormal(mu_LR, sd_LR) size=length(premium)
+    loss_sd ~ LogNormal(0.0, 0.7)
+    omega ~ LogNormal(0.0, 0.5)
+    theta ~ LogNormal(0.0, 0.5)
     @track gf = growth_factor.(t_value, omega, theta)
     @track lm = LR[cohort_id] .* premium[cohort_id] .* gf[t_idx]
     sigma = loss_sd .* premium[cohort_id]
     @batch for i in eachindex(loss)
-        @observe loss[i] ~ WD.Normal(lm[i], sigma[i])
+        @observe loss[i] ~ Normal(lm[i], sigma[i])
     end
 
     @track loss_sample = (LR .* premium) .* gf'

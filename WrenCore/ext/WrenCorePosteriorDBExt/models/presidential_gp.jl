@@ -4,7 +4,7 @@ module PresidentialGP
 using PosteriorDB
 using LinearAlgebra: Symmetric, I, cholesky, issuccess
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -31,18 +31,18 @@ sq_exp_cov(dist_sq, sigma, ell) = sigma^2 .* exp.(-0.5 .* dist_sq ./ ell^2)
     N_years_obs,
 )
     N_years = size(years_dist_sq, 1)
-    @iid GP_region_std ~ WD.Normal(0.0, 1.0) size=(N_years, N_regions)
-    @iid GP_state_std ~ WD.Normal(0.0, 1.0) size=(N_years, N_states)
-    @iid year_std ~ WD.Normal(0.0, 1.0) size=N_years_obs
-    @iid state_std ~ WD.Normal(0.0, 1.0) size=N_states
-    @iid region_std ~ WD.Normal(0.0, 1.0) size=N_regions
-    tot_var ~ WD.Gamma(3.0, 1 / 3)
-    prop_var ~ WD.Dirichlet(fill(2.0, 17))
-    mu ~ WD.Normal(0.5, 0.5)
-    length_GP_region_long ~ WD.Weibull(30.0, 8.0)
-    length_GP_state_long ~ WD.Weibull(30.0, 8.0)
-    length_GP_region_short ~ WD.Weibull(30.0, 3.0)
-    length_GP_state_short ~ WD.Weibull(30.0, 3.0)
+    @iid GP_region_std ~ Normal(0.0, 1.0) size=(N_years, N_regions)
+    @iid GP_state_std ~ Normal(0.0, 1.0) size=(N_years, N_states)
+    @iid year_std ~ Normal(0.0, 1.0) size=N_years_obs
+    @iid state_std ~ Normal(0.0, 1.0) size=N_states
+    @iid region_std ~ Normal(0.0, 1.0) size=N_regions
+    tot_var ~ Gamma(3.0, 1 / 3)
+    prop_var ~ Dirichlet(fill(2.0, 17))
+    mu ~ Normal(0.5, 0.5)
+    length_GP_region_long ~ Weibull(30.0, 8.0)
+    length_GP_state_long ~ Weibull(30.0, 8.0)
+    length_GP_region_short ~ Weibull(30.0, 3.0)
+    length_GP_state_short ~ Weibull(30.0, 3.0)
 
     # The 17 standard deviations are, in order: year, region, one for the states in each of
     # the 10 regions, the four GP scales, and the observation error.
@@ -77,7 +77,7 @@ sq_exp_cov(dist_sq, sigma, ell) = sigma^2 .* exp.(-0.5 .* dist_sq ./ ell^2)
             GP_region[CartesianIndex.(year_ind, region_ind)] .+
             GP_state[CartesianIndex.(year_ind, state_ind)]
         @batch for n in eachindex(y)
-            @observe y[n] ~ WD.Normal(obs_mu[n], sigma_error_state_2)
+            @observe y[n] ~ Normal(obs_mu[n], sigma_error_state_2)
         end
     else
         @addloglikelihood -Inf

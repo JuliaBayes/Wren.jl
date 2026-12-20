@@ -3,8 +3,8 @@
 module LogisticRHS
 
 using PosteriorDB
-using WrenCore: @wren, logdensityof
-using WrenDists: WrenDists as WD
+using WrenCore: @wren
+using WrenDists
 
 load_data(name) = PosteriorDB.load(
     PosteriorDB.dataset(PosteriorDB.posterior(PosteriorDB.database(), name)),
@@ -21,11 +21,11 @@ load_data(name) = PosteriorDB.load(
     slab_df,
 )
     d = size(x, 2)
-    beta0 ~ WD.Normal(0.0, scale_icept)
-    @iid z ~ WD.Normal(0.0, 1.0) size=d
-    tau ~ WD.HalfTDist(nu_global, 0.0, 2 * scale_global)
-    @iid lambda ~ WD.HalfTDist(nu_local, 0.0, 1.0) size=d
-    caux ~ WD.InverseGamma(0.5 * slab_df, 0.5 * slab_df)
+    beta0 ~ Normal(0.0, scale_icept)
+    @iid z ~ Normal(0.0, 1.0) size=d
+    tau ~ HalfTDist(nu_global, 0.0, 2 * scale_global)
+    @iid lambda ~ HalfTDist(nu_local, 0.0, 1.0) size=d
+    caux ~ InverseGamma(0.5 * slab_df, 0.5 * slab_df)
     # c is the slab scale and lambda_tilde the 'truncated' local shrinkage parameter.
     @track beta = let c = slab_scale * sqrt(caux)
         lambda_tilde = sqrt.(c^2 .* lambda .^ 2 ./ (c^2 .+ tau^2 .* lambda .^ 2))
@@ -33,9 +33,9 @@ load_data(name) = PosteriorDB.load(
     end
     @track f = beta0 .+ x * beta
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.BernoulliLogit(f[i])
+        @observe y[i] ~ BernoulliLogit(f[i])
     end
-    @track log_lik = logdensityof.(WD.BernoulliLogit.(f), y)
+    @track log_lik = logdensityof.(BernoulliLogit.(f), y)
     return nothing
 end
 

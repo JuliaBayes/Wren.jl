@@ -3,7 +3,7 @@ module Sesame
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -13,11 +13,11 @@ const data = let
 end
 
 @wren function sesame_one_pred_a(encouraged, watched)
-    @iid beta ~ WD.Flat() size=2
-    sigma ~ WD.PositiveFlat()
+    @iid beta ~ Flat() size=2
+    sigma ~ PositiveFlat()
     mu = beta[1] .+ beta[2] .* encouraged
     @batch for i in eachindex(watched)
-        @observe watched[i] ~ WD.Normal(mu[i], sigma)
+        @observe watched[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end

@@ -3,7 +3,7 @@ module ARMA
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -11,10 +11,10 @@ const data = let
 end
 
 @wren function arma11(y)
-    mu ~ WD.Normal(0.0, 10.0)
-    phi ~ WD.Normal(0.0, 2.0)
-    theta ~ WD.Normal(0.0, 2.0)
-    sigma ~ WD.HalfCauchy(0.0, 2.5)
+    mu ~ Normal(0.0, 10.0)
+    phi ~ Normal(0.0, 2.0)
+    theta ~ Normal(0.0, 2.0)
+    sigma ~ HalfCauchy(0.0, 2.5)
     # nu[t] is the prediction for time t, assuming that the error before the first
     # observation is zero.
     nu = zeros(typeof(mu), length(y))
@@ -23,7 +23,7 @@ end
         nu[t] = mu + (phi * y[t-1]) + (theta * (y[t-1] - nu[t-1]))
     end
     @batch for t in eachindex(y)
-        @observe y[t] ~ WD.Normal(nu[t], sigma)
+        @observe y[t] ~ Normal(nu[t], sigma)
     end
     return nothing
 end

@@ -5,7 +5,7 @@ module Prophet
 using LinearAlgebra: Diagonal
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -16,15 +16,15 @@ end
 
 # A[i, j] is 1 if time t[i] is after the j-th changepoint, else 0.
 @wren function prophet(y, t, t_change, A, X, sigmas, tau, s_a, s_m)
-    k ~ WD.Normal(0.0, 5.0)
-    m ~ WD.Normal(0.0, 5.0)
-    @iid delta ~ WD.Laplace(0.0, tau) size=length(t_change)
-    sigma_obs ~ WD.HalfNormal(0.0, 0.5)
-    beta ~ WD.MvNormalScale(zeros(length(sigmas)), Diagonal(sigmas))
+    k ~ Normal(0.0, 5.0)
+    m ~ Normal(0.0, 5.0)
+    @iid delta ~ Laplace(0.0, tau) size=length(t_change)
+    sigma_obs ~ HalfNormal(0.0, 0.5)
+    beta ~ MvNormalScale(zeros(length(sigmas)), Diagonal(sigmas))
     trend = (k .+ A * delta) .* t .+ (m .+ A * (-t_change .* delta))
     mu = trend .* (1 .+ X * (beta .* s_m)) .+ X * (beta .* s_a)
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(mu[i], sigma_obs)
+        @observe y[i] ~ Normal(mu[i], sigma_obs)
     end
     return nothing
 end
