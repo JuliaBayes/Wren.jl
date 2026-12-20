@@ -54,6 +54,27 @@ function matrix_product(scope, expr)
     return X, β
 end
 
+# A transform of a fixed column belongs in the design, before QR. Leave
+# domain errors to the original evaluator, including at the first bad row.
+function design_column(scope, expr, idx)
+    if idx === nothing && unary_broadcast(expr)
+        input = only(expr.args[2].args)
+    elseif idx !== nothing && isexpr(expr, :call, 2)
+        input = indexed(expr.args[2], idx)
+    else
+        return fixed(scope, idx === nothing ? expr : indexed(expr, idx))
+    end
+    x = fixed(scope, input)
+    x isa Vector{Float64} && all(isfinite, x) || return nothing
+    f = binding(scope, first(expr.args))
+    f in (log, log1p, sqrt, abs, abs2, exp, expm1, sin, cos, tanh) || return nothing
+    idx === nothing && !ordinary_broadcast(f, x, Float64) && return nothing
+    f === log && !all(>(0), x) && return nothing
+    f === log1p && !all(>(-1), x) && return nothing
+    f === sqrt && !all(>=(0), x) && return nothing
+    return map(f, x)
+end
+
 function regression_terms(scope, expr, y, idx)
     expr, intercept = split_intercept(scope, expr, idx)
     intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
@@ -68,10 +89,7 @@ function regression_terms(scope, expr, y, idx)
             expr, slope = parameter_shape(scope, a) == () ? (b, a) : (a, b)
             parameter_shape(scope, slope) == () || return nothing
         end
-        if idx !== nothing
-            expr = indexed(expr, idx)
-        end
-        x = fixed(scope, expr)
+        x = design_column(scope, expr, idx)
         # Rounding the triangular factor to Float32 can swamp a small residual.
         x isa Vector{Float64} ||
             (x isa Vector{<:Base.BitInteger} && y isa Vector{Float64}) ||

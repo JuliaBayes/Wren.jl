@@ -275,6 +275,91 @@ end
     @test logjoint(marginalize(m).model, Xoshiro(1)) ≈ logjoint(m, v)-logjoint(p, v)
 end
 
+@testset "Known shapes and a shared parameter" begin
+    @wren function shapes(y, r, k)
+        t ~ InverseGamma(2.0, 1.0)
+        q ~ Gamma(2.0, 1.0)
+        p ~ Beta(2.0, 1.0)
+        for i in eachindex(y)
+            @observe y[i] ~ Gamma(r[i], t)
+        end
+        for i in eachindex(y)
+            @observe y[i] ~ InverseGamma(r[i], q)
+        end
+        for i in eachindex(k)
+            @observe k[i] ~ NegativeBinomial(r[i], p)
+        end
+    end
+    m = shapes([0.5, 1.0, 2.0], [1.0, 2.0, 3.0], [0, 2, 1])
+    check_model(m)
+    v = VarNamedTuple(t=1.0, q=0.6, p=0.2)
+    expected =
+        logdensityof(InverseGamma(8.0, 4.5), 1.0) +
+        logdensityof(Gamma(8.0, inv(4.5)), 0.6) +
+        logdensityof(Beta(8.0, 4.0), 0.2)
+    @test logjoint(posterior(m), v) ≈ expected
+    @test logjoint(marginalize(m).model, Xoshiro(2)) ≈ logjoint(m, v)-expected
+    @test_throws ArgumentError marginalize(shapes([0.5, 1.0], [1.0, 0.0], [0, 2]))
+
+    @wren function durations_by_shape(y, r)
+        t ~ InverseGamma(2.0, 1.0)
+        for i in eachindex(y)
+            @observe y[i] ~ Gamma(r[i], t)
+        end
+    end
+    # At zero the shape-one density is 1/t even though log(y) is infinite.
+    m = durations_by_shape([0.0, 3.0], [1.0, 2.0])
+    @test logjoint(marginalize(m).model, Xoshiro(4)) ≈ log(72/1024)
+end
+
+@testset "Independent count blocks" begin
+    @wren function players(y, n, g)
+        a ~ Exponential()
+        @iid p ~ Beta(a, 1.0) size=4
+        for i in eachindex(y)
+            @observe y[i] ~ Binomial(n[i], p[g[i]])
+        end
+    end
+    check_model(players([1, 0, 1, 1], Int32[1, 1, 2, 2], [3, 1, 3, 1]))
+    # Groups 1 and 3 each have one win and one loss, but the binomial
+    # coefficients differ. The other two groups must retain their priors.
+    m = players([1, 1, 0], Int32[1, 2, 1], [3, 1, 3])
+    small, draw = marginalize(m, :p)
+    v = VarNamedTuple(a=1.0)
+    @test loglikelihood(small, v) ≈ -log(18.0)
+    params = draw(Xoshiro(2), v)
+    law = independent([Beta(2.0, 2.0), Beta(), Beta(2.0, 2.0), Beta()])
+    @test logjoint(m, params) ≈ logjoint(small, v) + logdensityof(law, params[@vn(p)])
+    for ad in (DEFAULT_AD, REACTANT_AD)
+        _, g = lp_and_grad(VecModel(small, ad), [0.0])
+        @test only(g) ≈ 1/3
+    end
+    @test_throws ArgumentError marginalize(players([1, 1], [1, 1], [0, 2]))
+    @test_throws ArgumentError marginalize(players([1, 2], [1, 1], [1, 2]))
+
+    @wren function arrivals(y, g)
+        @iid r ~ Gamma(2.0, 2.0) size=4
+        for i in eachindex(y)
+            @observe y[i] ~ Poisson(r[g[i]])
+        end
+    end
+    m = arrivals([1, 2, 1, 0], [3, 1, 3, 1])
+    post = posterior(m)
+    v = VarNamedTuple(r=[1.0, 2.0, 3.0, 4.0])
+    law = independent(Gamma.([4.0, 2.0, 4.0, 2.0], [0.4, 2.0, 0.4, 2.0]))
+    @test logjoint(post, v) ≈ logdensityof(law, v[@vn(r)])
+    @test logjoint(m, v)-logjoint(post, v) ≈ 2log(24/625)-log(2.0)
+
+    @wren function flips(y)
+        @iid p ~ Beta() size=4
+        for i in eachindex(y)
+            @observe y[i] ~ Bernoulli(p[i])
+        end
+    end
+    m = flips(BitVector([1, 0, 1]))
+    @test logjoint(marginalize(m).model, Xoshiro(4)) ≈ 3log(0.5)
+end
+
 @testset "Incomplete factors" begin
     @wren function dependent(y)
         p ~ Beta()

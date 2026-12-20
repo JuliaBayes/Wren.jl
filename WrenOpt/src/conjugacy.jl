@@ -83,6 +83,7 @@ end
 
 function trial_observations(D, y, n)
     if D === WD.NegativeBinomial
+        n isa Vector && return varying_shapes(D, y, n)
         n isa Real || return nothing
         s = summarize(D, y, n)
         s === nothing && return nothing
@@ -118,6 +119,7 @@ function count_observations(y, e)
 end
 
 function scale_observations(D, y, shape)
+    shape isa Vector && return varying_shapes(D, y, shape)
     if D === WD.Exponential || (D === WD.Gamma && shape == 1)
         s = summarize(WD.Exponential, y)
         s === nothing && return nothing
@@ -137,4 +139,91 @@ function variance_observations(D, y, μ)
     s === nothing && return nothing
     ss = abs2(s.residual) + s.n * abs2((μ - s.origin) - s.offset)
     return (; shape=s.n / 2, rate=ss / 2, constant=-s.n * WD.log2π / 2 - s.jac)
+end
+
+# Independent prior draws can share hyperparameters. Once the observations
+# have been assigned to draws, each integral depends on just two totals.
+function count_block(scope, prior, obs, assigned)
+    (; y, idx, D, args) = obs
+    idx !== nothing && length(prior.shape) == 1 || return nothing
+    k = only(prior.shape)
+    k > 0 || return nothing
+    if prior.D in (WD.Beta, WD.Uniform)
+        D in (WD.Bernoulli, WD.Binomial) || return nothing
+    else
+        D === WD.Poisson || return nothing
+    end
+    length(args) == (D === WD.Binomial ? 2 : 1) || return nothing
+    x = prior.site.lhs
+    parameter = assigned === nothing ? last(args) : assigned
+    isexpr(parameter, :ref, 2) && first(parameter.args) === x || return nothing
+    key = last(parameter.args)
+    groups = if assigned !== nothing
+        fixed(scope, key)
+    elseif key === idx
+        eachindex(y)
+    else
+        indexed_vector(scope, key, idx, length(y))
+    end
+    groups isa AbstractVector{<:Base.BitInteger} && length(groups) == length(y) ||
+        return nothing
+    trials = D === WD.Binomial ? trial_counts(scope, first(args), idx, length(y)) : 1
+    trials === nothing && return nothing
+    d = prior_law(scope, prior)
+    d === nothing && return nothing
+    a, b = zeros(k), zeros(k)
+    constant = 0.0
+    for i in eachindex(y)
+        j, t = groups[i], group_value(trials, i)
+        1 <= j <= k && isinteger(y[i]) && y[i] >= 0 || return nothing
+        v = Float64(y[i])
+        a[j] += v
+        if D === WD.Poisson
+            b[j] += 1
+            constant -= WD.loggamma(v + 1)
+        else
+            y[i] <= t || return nothing
+            b[j] += t - v
+            D === WD.Binomial && (constant += WD.logbinom(Float64(t), v))
+        end
+    end
+    # Keep one conditional per draw, including unused groups. For the
+    # marginal likelihood equal totals share one normalizer ratio. The
+    # factorials or binomial coefficients still belong to individual rows.
+    if !(d isa Expr)
+        law = block_conditional(d, a, b)
+        evidence = constant + sum(i -> last(count_step(d, a[i], b[i])), eachindex(a))
+        isfinite(evidence) || return nothing
+        return (; law=QuoteNode(law), evidence)
+    end
+    counts = Dict{Tuple{Float64,Float64},Int}()
+    for pair in zip(a, b)
+        pair == (0.0, 0.0) && continue
+        counts[pair] = get(counts, pair, 0) + 1
+    end
+    law = :($block_conditional($d, $(QuoteNode(a)), $(QuoteNode(b))))
+    totals = collect(keys(counts))
+    stats = (; a=first.(totals), b=last.(totals), n=collect(values(counts)))
+    evidence = :($(+)($constant, $block_evidence($d, $(QuoteNode(stats)))))
+    return (; law, evidence)
+end
+
+count_step(d::WD.Beta, yes, no) = update(d, (; yes, no, coefficient=0.0))
+count_step(d::WD.Gamma, shape, rate) = update(d, (; shape, rate, constant=0.0))
+
+function block_conditional(d, a, b)
+    return WrenCore.independent(map((x, y) -> first(count_step(d, x, y)), a, b))
+end
+
+function block_evidence(d, s)
+    return WD.select(
+        WD.checkparams(d),
+        () -> begin
+            isempty(s.n) && return 0.0
+            term(a, b, n) = n * last(count_step(d, a, b))
+            WD.within_compile() && return sum(term.(s.a, s.b, s.n))
+            sum(i -> term(s.a[i], s.b[i], s.n[i]), eachindex(s.n))
+        end,
+        () -> -Inf,
+    )
 end

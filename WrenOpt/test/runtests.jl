@@ -9,6 +9,20 @@ import Enzyme, ForwardDiff, Reactant
 
 const IntegerPoisson = Poisson{Int}
 
+struct Rayleigh{T} <: WrenDists.PositiveUnivariateDist
+    scale::T
+end
+function WrenCore.logdensityof(d::Rayleigh, x::Number)
+    x > 0 || return -Inf
+    return log(x) - 2*log(d.scale) - abs2(x / d.scale)/2
+end
+function WrenOpt.exponential_family(::Type{<:Rayleigh})
+    return (;
+        statistics=x -> x > 0 ? (log(x), abs2(x)) : nothing,
+        canonical=d -> (2*log(d.scale), -inv(2*abs2(d.scale))),
+    )
+end
+
 to_celsius(x) = (x - 32) * (5 / 9)
 const conversions = Ref(0)
 function counted_conversion(x)
@@ -62,6 +76,84 @@ end
 
 @testset "WrenOpt" begin
     include("conjugacy.jl")
+
+    @testset "Custom exponential family" begin
+        @wren function lengths(y)
+            s ~ Exponential()
+            @observe @iid y ~ Rayleigh(s)
+        end
+        check_model(lengths([0.3, 0.4, 1.1, 2.1]))
+        invalid = lengths([1.0, 0.0])
+        @test optimize_model(invalid) === invalid
+    end
+
+    @testset "Loop invariants and scalar promotion" begin
+        @wren function residuals(y, offsets)
+            @iid μ ~ Normal() size=length(y)
+            t ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], exp(t) * sqrt(sum(abs2, offsets)))
+            end
+        end
+        check_model(residuals([0.1, 0.5, 1.2], [0.2, 0.3]))
+        @wren function narrow_rows(y, μ)
+            σ ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+        end
+        # A sum of integer squared residuals would overflow before division.
+        check_model(narrow_rows(Int8[100, 100], Int8[0, 0]))
+        @wren function shared_scale(y, μ, σ)
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+        end
+        # A shared vector must not become an extra indexed argument.
+        bad = shared_scale([1.0, 2.0], [0.0, 0.0], [1.0, 2.0])
+        @test_throws MethodError loglikelihood(optimize_model(bad), Xoshiro(4))
+        @wren function calibration(y, x)
+            a ~ Normal()
+            b ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(a+b*log(x[i]))
+            end
+        end
+        check_model(calibration(sin.(1:10), collect(1.0:10.0)))
+        bad = calibration(ones(10), fill(-1.0, 10))
+        @test_throws DomainError loglikelihood(optimize_model(bad), Xoshiro(4))
+
+        @wren function votes_by_row(y, n, g, x)
+            @iid a ~ Normal() size=2
+            b ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(n[i], a[g[i]]+b*x[i])
+            end
+        end
+        check_model(
+            votes_by_row([1, 0, 1, 2], [2, 3, 1, 5], [2, 1, 2, 1], [1.0, 0.0, 1.0, 0.0]),
+        )
+    end
+
+    @testset "Fixed scale multipliers" begin
+        @wren function durations(y, e)
+            t ~ Exponential()
+            a ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Gamma(a, e[i]*t)
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ InverseGamma(a, t*e[i])
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ Exponential(e[i]*t)
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ Weibull(1.5, e[i]*t)
+            end
+        end
+        check_model(durations([1.2, 0.7, 0.8], [0.5, 0.25, 4.0]))
+    end
 
     @testset "Gaussian moments, shape and observables" begin
         @wren function location(y)

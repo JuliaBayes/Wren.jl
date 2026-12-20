@@ -75,7 +75,10 @@ end
 
 function known_function(f)
     f in KNOWN_CALLS && return true
-    f isa Type && f <: WD.WrenDist && parentmodule(f) === WD && return true
+    if f isa Type
+        return (f <: WD.WrenDist && parentmodule(f) === WD) ||
+               exponential_family(f) !== nothing
+    end
     return f isa Function &&
            parentmodule(f) === parentmodule(WD.log1pexp) &&
            nameof(f) in (:logit, :logaddexp, :log1pexp)

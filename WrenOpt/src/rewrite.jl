@@ -70,7 +70,8 @@ end
 function distribution(scope, rhs, family=WD.UnivariateDist)
     isexpr(rhs, :call) && simple_argument(rhs) || return nothing
     D = binding(scope, first(rhs.args))
-    return D isa Type && D <: family ? D : nothing
+    D isa Type || return nothing
+    return D <: family || exponential_family(D) !== nothing ? D : nothing
 end
 
 function fixed_parameter(scope, rhs)
@@ -101,7 +102,7 @@ function rewrite_iid(scope, stmt, final)
     end
     stats = summarize(D, data, fixed_parameter(scope, rhs))
     stats === nothing && return stmt
-    value = :($score($rhs, $(QuoteNode(stats))))
+    value = summary_expr(rhs, stats)
     term = AddLogLikelihood(site.name, value)
     # A final observation returns the array. Earlier observations only need
     # the summary, so the conversion can disappear if nothing else reads it.
@@ -158,7 +159,7 @@ function rewrite_loop(scope, stmt, output, previous)
     length(y) > 1 || return stmt
     D = distribution(scope, site.rhs)
     D === nothing && return stmt
-    rhs = syntax(site.rhs)
+    rhs = syntax(fold_data(scope, site.rhs))
     if !WrenCore.occurs_in_expr(rhs, idx)
         stats = summarize(D, y, fixed_parameter(scope, rhs))
         stats === nothing && return stmt
@@ -166,10 +167,10 @@ function rewrite_loop(scope, stmt, output, previous)
             drop_reads!(scope, site.lhs)
             drop_reads!(scope, loop.iters)
         end
-        return AddLogLikelihood(site.name, :($score($rhs, $(QuoteNode(stats)))))
+        return AddLogLikelihood(site.name, summary_expr(rhs, stats))
     end
     stmt isa Batch && stmt.force && return stmt
-    parameter = D === WD.BinomialLogit ? last(rhs.args) : rhs.args[2]
+    parameter = D in (WD.Binomial, WD.BinomialLogit) ? last(rhs.args) : rhs.args[2]
     # Inline a predictor only when this observation is its sole consumer.
     # Keep a tracked predictor available on request.
     assigned = nothing
@@ -215,10 +216,16 @@ function rewrite_loop(scope, stmt, output, previous)
             term.guard,
         )
     end
-    if assigned !== nothing
-        value = predictor_score(scope, D, assigned, rhs, idx, y)
+    predictor = assigned
+    if predictor === nothing &&
+       isexpr(parameter, :call, 3) &&
+       D in (WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog)
+        predictor = row_predictor(scope, parameter, idx, length(y))
+    end
+    if predictor !== nothing
+        value = predictor_score(scope, D, predictor, rhs, idx, y)
         if value !== nothing
-            output[previous] = replacement
+            assigned === nothing || (output[previous] = replacement)
             return AddLogLikelihood(site.name, value)
         end
     end
@@ -232,13 +239,51 @@ function rewrite_loop(scope, stmt, output, previous)
         assigned === nothing || (output[previous] = replacement)
         return AddLogLikelihood(site.name, value)
     end
-    return stmt
+    return batch_rows(scope, stmt, loop, D, rhs)
+end
+
+# Hoist shared arguments once per evaluation. Broadcast the scalar density
+# on array backends so promotion and support still follow the original loop.
+function batch_rows(scope, stmt, loop, D, rhs)
+    (; site, idx, y) = loop
+    stmt isa Batch && return stmt
+    parentmodule(D) === WD || return stmt
+    site isa Observe && y isa AbstractVector || return stmt
+    args = Any[]
+    for arg in rhs.args[2:end]
+        if WrenCore.occurs_in_expr(arg, idx)
+            x = indexed(arg, idx)
+            x isa Symbol && parameter_shape(scope, x) == size(y) || return stmt
+            push!(args, x)
+        else
+            push!(args, :($(Ref)($arg)))
+        end
+    end
+    data = first(site.lhs.args)
+    return AddLogLikelihood(site.name, :($row_score($D, $data, $(args...))))
+end
+
+@inline function row_density(::Type{D}, y, i, args) where {D}
+    params = map(x -> x isa Ref ? x[] : x[i], args)
+    return logdensityof(D(params...), y[i])
+end
+
+function row_score(::Type{D}, y, args::Vararg{Any,N}) where {D,N}
+    if WD.within_compile()
+        term(x, params...) = logdensityof(D(params...), x)
+        return sum(term.(y, args...))
+    end
+    total = row_density(D, y, 1, args)
+    for i in 2:length(y)
+        total += row_density(D, y, i, args)
+    end
+    return total
 end
 
 # A fixed selector such as μ[group[i]] partitions the rows into independent
 # likelihoods. Use one gather of the distinct labels on array backends.
 function group_observations(scope, D, idx, rhs, y, assigned)
-    D === WD.BinomialLogit && return nothing
+    D in (WD.Binomial, WD.BinomialLogit) && return nothing
     parameter = assigned === nothing ? rhs.args[2] : assigned
     isexpr(parameter, :ref, 2) || return nothing
     source, key = parameter.args

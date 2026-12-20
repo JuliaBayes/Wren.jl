@@ -56,6 +56,63 @@ function varying_trials(y, trials)
     return (; z=zero(eltype(y)), yes, no, coefficient)
 end
 
+# The shapes can vary even when the natural parameter of interest is shared.
+# Keep the row normalizers: the sum of log Γ(aᵢ) is not log Γ(sum(aᵢ)).
+function varying_shapes(D, y, a)
+    all(x -> isfinite(x) && x > 0, a) || return nothing
+    shape = sum(Float64, a)
+    isfinite(shape) || return nothing
+    if D === WD.NegativeBinomial
+        all(x -> isinteger(x) && x >= 0, y) || return nothing
+        coefficient = sum(eachindex(y)) do i
+            k, r = Float64(y[i]), Float64(a[i])
+            iszero(k) ? 0.0 : -log(k+r) - WD._logbeta(r, k+1)
+        end
+        no = sum(Float64, y)
+        isfinite(no) && isfinite(coefficient) || return nothing
+        return (; z=zero(eltype(y)), yes=shape, no, coefficient)
+    end
+    all(eachindex(y)) do i
+        isfinite(y[i]) && (y[i] > 0 || (D === WD.Gamma && iszero(y[i]) && isone(a[i])))
+    end || return nothing
+    rate = D === WD.Gamma ? sum(Float64, y) : sum(x -> inv(Float64(x)), y)
+    constant = sum(eachindex(y)) do i
+        iszero(y[i]) && return 0.0
+        α = Float64(a[i])
+        power = D === WD.Gamma ? α-1 : -α-1
+        power * log(Float64(y[i])) - WD.loggamma(α)
+    end
+    isfinite(rate) && isfinite(constant) || return nothing
+    return (; shape, rate, constant)
+end
+
+shape_score(::Type{WD.Gamma}, θ, s) = s.constant - s.shape * log(θ) - s.rate / θ
+shape_score(::Type{WD.InverseGamma}, θ, s) = s.constant + s.shape * log(θ) - s.rate * θ
+shape_score(::Type{WD.NegativeBinomial}, p, s) = score(WD.Bernoulli(p), s)
+
+# For a positive known multiplier e, change variables to z = y / e.
+# The common scale can then use the ordinary iid summary, with Jacobian 1/e.
+function scaled_rows(scope, D, args, idx, y)
+    length(args) == (D === WD.Exponential ? 2 : 3) || return nothing
+    scale = indexed_vector(scope, last(args), idx, length(y))
+    if scale isa Vector{Float64}
+        θ, e = 1.0, scale
+    else
+        pair = exposures(scope, last(args), idx, length(y))
+        pair === nothing && return nothing
+        θ, e = pair
+    end
+    shape = args[2:(end-1)]
+    any(a -> WrenCore.occurs_in_expr(a, idx), shape) && return nothing
+    all(t -> isfinite(t) && t > 0, e) || return nothing
+    data = y ./ e
+    all(i -> iszero(y[i]) || !iszero(data[i]), eachindex(y)) || return nothing
+    s = summarize(D, data, fixed(scope, args[2]))
+    s isa NamedTuple || return nothing
+    value = :($(-)($score($D($(shape...), $θ), $(QuoteNode(s))), $(sum(log, e))))
+    return (; value, guard=true)
+end
+
 function fixed_rows(scope, D, rhs, idx, y, assigned)
     args = rhs.args
     if D === WD.Normal && length(args) == 3 && assigned === nothing
@@ -75,14 +132,46 @@ function fixed_rows(scope, D, rhs, idx, y, assigned)
         s = poisson_exposure(y, e)
         s === nothing ||
             return (; value=:($poisson_kernel($λ, $(QuoteNode(s)))), guard=true)
-    elseif D in (WD.Binomial, WD.BinomialLogit) && length(args) == 3 && assigned === nothing
-        p = args[3]
-        p isa Symbol && p !== idx && parameter_shape(scope, p) == () || return nothing
-        trials = indexed_vector(scope, args[2], idx, length(y))
-        s = varying_trials(y, trials)
+    elseif D in (WD.Gamma, WD.InverseGamma, WD.Exponential, WD.Weibull) &&
+           assigned === nothing &&
+           WrenCore.occurs_in_expr(last(args), idx)
+        return scaled_rows(scope, D, args, idx, y)
+    elseif D in (WD.Gamma, WD.InverseGamma, WD.NegativeBinomial) &&
+           length(args) == 3 &&
+           assigned === nothing
+        θ = args[3]
+        WrenCore.occurs_in_expr(θ, idx) && return nothing
+        a = indexed_vector(scope, args[2], idx, length(y))
+        a === nothing && return nothing
+        s = varying_shapes(D, y, a)
+        s === nothing || return (;
+            value=:($shape_score($D, $θ, $(QuoteNode(s)))),
+            guard=:($wide_slope($θ)),
+        )
+    elseif D in (WD.Binomial, WD.BinomialLogit) && length(args) == 3
+        p = assigned === nothing ? args[3] : assigned
         coin = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit
-        s === nothing ||
-            return (; value=:($score($coin($p), $(QuoteNode(s)))), guard=:($wide_slope($p)))
+        if assigned === nothing &&
+           p isa Symbol &&
+           p !== idx &&
+           parameter_shape(scope, p) == ()
+            s = varying_trials(y, indexed_vector(scope, args[2], idx, length(y)))
+            s === nothing && return nothing
+            value = :($score($coin($p), $(QuoteNode(s))))
+        else
+            isexpr(p, :ref, 2) || return nothing
+            p, key = p.args
+            p isa Symbol && parameter_shape(scope, p) isa Tuple{Int} || return nothing
+            selector = fixed(scope, assigned === nothing ? indexed(key, idx) : key)
+            selector isa Vector{<:Base.BitInteger} && length(selector) == length(y) ||
+                return nothing
+            trials = trial_counts(scope, args[2], idx, length(y))
+            trials === nothing && return nothing
+            groups = group_statistics(D, y, selector, trials)
+            groups === nothing && return nothing
+            value = :($group_score($coin, $p, $(QuoteNode(groups))))
+        end
+        return (; value, guard=:($wide_slope($p)))
     end
     return nothing
 end

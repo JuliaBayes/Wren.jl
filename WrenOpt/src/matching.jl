@@ -30,7 +30,7 @@ function observation(scope, stmt)
         loop = observation_loop(scope, stmt)
         loop === nothing && return nothing
         (; site, idx, y) = loop
-        y isa Vector && !isempty(y) || return nothing
+        y isa Union{Vector,BitVector} && !isempty(y) || return nothing
         D = distribution(scope, site.rhs)
         D === nothing && return nothing
         rhs = syntax(site.rhs)
@@ -122,7 +122,7 @@ function scalar_statistics(scope, prior, obs, assigned)
             inverted = rate != (D === WD.InverseGamma)
             (inverted ? reciprocal(scope, last(args), x) : last(args) === x) ||
                 return nothing
-            return scale_observations(D, y, fixed(scope, args[1]))
+            return scale_observations(D, y, data_argument(scope, args[1], obs))
         elseif D in (WD.Normal, WD.LogNormal) && n == 2
             σ = args[2]
             if rate
@@ -143,6 +143,7 @@ function prior_law(scope, prior)
         D in (WD.Normal, WD.Gamma, WD.InverseGamma, WD.Beta, WD.Exponential) ||
             return nothing
         all(a -> parameter_shape(scope, a) == (), rhs.args[2:end]) || return nothing
+        D === WD.Exponential && return :($(WD.Gamma)(1.0, $(last(rhs.args))))
         return rhs
     end
     d = D(args...)
@@ -165,9 +166,6 @@ end
 function scalar_update(scope, prior, factors)
     d = prior_law(scope, prior)
     d === nothing && return nothing
-    if prior.D === WD.Exponential && d isa Expr
-        d = :($(WD.Gamma)(1.0, $(last(d.args))))
-    end
     evidence = 0.0
     for (obs, assigned) in factors
         s = scalar_statistics(scope, prior, obs, assigned)
@@ -230,6 +228,9 @@ end
 variance_evidence(v, s) = s.constant - s.shape * log(v) - s.rate / v
 
 function vector_update(scope, prior, obs, assigned)
+    if prior.D in (WD.Beta, WD.Uniform, WD.Gamma, WD.Exponential)
+        return count_block(scope, prior, obs, assigned)
+    end
     (; y, idx, D, args) = obs
     x = prior.site.lhs
     D === WD.Normal && idx !== nothing && length(args) in (1, 2) || return nothing

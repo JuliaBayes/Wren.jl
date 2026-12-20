@@ -1,3 +1,44 @@
+"""
+    WrenOpt.exponential_family(::Type{<:MyDistribution})
+
+Opt a univariate distribution into reduction of independent observations
+with shared parameters. Return a named tuple of two pure functions.
+`statistics(x)` returns `(logh, T₁, …)` and `canonical(d)` returns
+`(A, η₁, …)`, where the log density is `logh + sum(η .* T) - A`.
+Return `nothing` from `statistics` to keep the original likelihood.
+
+The support must be independent of the parameters. The constructor and
+density must be pure. Choose floating-point statistics that preserve the
+density's result type and stay accurate after summation. The default
+method declines the optimization.
+"""
+exponential_family(::Type) = nothing
+
+struct FamilySummary{S,F}
+    n::Int
+    totals::S
+    canonical::F
+end
+
+function add_statistics(x, y)
+    (x === nothing || y === nothing) && return nothing
+    length(x) == length(y) || throw(DimensionMismatch("inconsistent statistic lengths"))
+    return map(+, x, y)
+end
+
+function family_score(d, s::FamilySummary)
+    params = s.canonical(d)
+    length(params) == length(s.totals) ||
+        throw(DimensionMismatch("expected one natural parameter per statistic"))
+    value = first(s.totals) - s.n * first(params)
+    return sum(map(*, Base.tail(s.totals), Base.tail(params)); init=value)
+end
+
+function summary_expr(rhs, stats)
+    f = stats isa FamilySummary ? family_score : score
+    return :($f($rhs, $(QuoteNode(stats))))
+end
+
 # Centre relative to an observation so even a sub-ulp mean offset survives.
 function centered_moments(data)
     n = length(data)
@@ -131,7 +172,11 @@ function summarize(::Type{D}, y, fixed_first=nothing) where {D}
         lo, hi = extrema(y)
         return (; n, lo, hi)
     end
-    return nothing
+    family = exponential_family(D)
+    family === nothing && return nothing
+    totals = mapreduce(family.statistics, add_statistics, y)
+    (totals === nothing || !all(isfinite, totals)) && return nothing
+    return FamilySummary(n, totals, family.canonical)
 end
 
 # Columns are independent vector observations. Validate support on the full

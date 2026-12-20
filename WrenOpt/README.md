@@ -125,6 +125,8 @@ can still dominate the time for a gradient.
 | Bernoulli, Binomial, their logit forms, Geometric         | Successes, failures and any binomial coefficients            |
 | Poisson, PoissonLog                                       | Total count and log likelihood at the empirical rate         |
 | NegativeBinomial with fixed dispersion                    | Total count and log beta terms                               |
+| Gamma, InverseGamma, NegativeBinomial with row shapes     | Total shape, data or reciprocal sum and row constants        |
+| Exponential, Gamma, InverseGamma, fixed-shape Weibull     | For scales `θ * e[i]`, summarize `y ./ e` and its Jacobian   |
 | Weibull with fixed shape                                  | Sum of logs and scaled powers                                |
 | Laplace                                                   | Sorted observations and distances to each side               |
 | Categorical, Cauchy, HalfCauchy, HalfTDist, Logistic      | Frequencies of repeated values                               |
@@ -146,6 +148,43 @@ can still dominate the time for a gradient.
 | Grouped Gaussian lines                                    | Center and project the data within each group                |
 | Balanced crossed Gaussian effects                         | Row and column means and the remaining residual norm         |
 
+### Custom exponential families
+
+For independent observations with a shared parameter, an exponential family has log likelihood
+
+```math
+\sum_i \log h(y_i) + \eta(\theta)^\top \sum_i T(y_i) - n A(\theta).
+```
+
+WrenOpt can compute both sums once. Each evaluation then needs only the natural parameters
+`η` and the log normalizer `A`. Keep the first sum even when it has zero gradient.
+It gives the log density of the original data.
+
+For example, a Rayleigh distribution with positive scale `s` has density
+`x * exp(-x² / (2s²)) / s²` for positive `x`. Given a distribution type
+`Rayleigh` with a `scale` field, define one method.
+
+```julia
+function WrenOpt.exponential_family(::Type{<:Rayleigh})
+    return (;
+        statistics=x -> x > 0 ? (log(x), abs2(x)) : nothing,
+        canonical=d -> (2 * log(d.scale), -inv(2 * abs2(d.scale))),
+    )
+end
+```
+
+`statistics(x)` returns `(logh, T₁, …)`. Return `nothing` for a row that needs the original likelihood.
+`canonical(d)` returns `(A, η₁, …)` in the same order. See the [complete example](test/runtests.jl).
+Use pure functions and a distribution whose support stays fixed as its parameters change.
+Choose floating-point statistics that preserve the result type and stay accurate after summation.
+For example, a raw sum of squares can lose small differences between large readings.
+The built-in Normal rule uses centered moments for that reason.
+
+Some rows can also share just one parameter. For `Gamma(r[i], θ)`, the part that depends on
+`θ` is `-sum(r) * log(θ) - sum(y) / θ`. WrenOpt keeps each row's log gamma term.
+For a known positive scale multiplier `e[i]`, it scores `y[i] / e[i]` at the common scale
+and subtracts `sum(log, e)` for the Jacobian.
+
 ## Supported model forms
 
 WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
@@ -153,9 +192,16 @@ WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
 It also precomputes simple reductions such as `maximum(group)` over fixed inputs.
 It leaves calls with unknown effects and possible mutations alone.
 
+Even when every row needs a separate score, a loop can share work.
+In `Normal(μ[i], exp(t) * sqrt(sum(abs2, offsets)))`, WrenOpt sums the squared offsets
+at setup and computes the scale once per evaluation. For simple loops with one observation
+and directly indexed vectors, Reactant can broadcast the scalar density across rows.
+This keeps the scalar distribution's rules for numeric types and support.
+
 ### Gaussian regression and groups
 
 The regression rule recognizes `Normal(a + b*x[i], σ)` and the corresponding broadcast predictor.
+It can also compute a fixed column such as `log.(x)` or `sqrt.(x)` before factoring the design.
 It also recognizes `μ = X * β` with an optional scalar broadcast intercept.
 The next loop must use `μ[i]` as the Normal mean with a shared scale.
 Returning `μ` keeps the full predictor. A tracked predictor can wait until the caller requests it.
@@ -186,6 +232,7 @@ Multinomial score for Float32 probabilities to preserve rounding of log factoria
 For `η = a[g] .+ b .* x`, two rows share a predictor whenever both `g` and `x` agree.
 WrenOpt can evaluate one Normal mean, Bernoulli or binomial logit, or Poisson log rate
 per distinct pair. For `η = X * β`, it compares whole rows of the fixed Float64 design.
+For logits and log rates, the same grouping works with `a[g[i]] + b*x[i]` inside the loop.
 It keeps the full predictor when another calculation needs it.
 
 For example, suppose two rows with the same logit record 1 success in 2 trials
@@ -313,10 +360,19 @@ A fully integrated model with proper priors scores the log probability or densit
 | Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
 | Normal conditional on an InverseGamma variance | A shared unknown mean and variance with prior variance `v / k` on the mean                 |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
+| Independent Beta or Uniform(0, 1) draws        | Bernoulli or Binomial observations per group, including varying trial counts               |
+| Independent Gamma or Exponential rates         | Poisson observations per group                                                             |
 | Flat regression coefficients                   | A full-rank, tall design with a common noise scale                                         |
 
 WrenDists uses **scale** for the second Gamma argument.
 For `λ ~ Gamma(a, θ)` and `y[i] ~ Poisson(λ * e[i])`, the posterior has shape `a + sum(y)` and scale `inv(inv(θ) + sum(e))`.
+
+Suppose `@iid p ~ Beta(a, b) size=k` and each row uses `Binomial(n[i], p[g[i]])`.
+`optimize_model` keeps all `k` probabilities. Calling `marginalize(model, :p)` instead
+integrates each probability using its group's successes and failures.
+Groups with equal totals share a beta function ratio even when `a` and `b` change.
+Each row keeps its own binomial coefficient. Reconstruction draws a separate probability
+for every group and uses the prior for groups with no data.
 
 A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
 With a flat prior on the positive standard deviation, the posterior variance is inverse gamma.

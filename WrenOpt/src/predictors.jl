@@ -8,9 +8,9 @@ end
 
 function trial_counts(scope, arg, idx, n)
     t = fixed(scope, arg)
-    t isa Int && return t
+    t isa Base.BitInteger && return t
     counts = indexed_vector(scope, arg, idx, n)
-    return counts isa Vector{Int} ? counts : nothing
+    return counts isa Vector{<:Base.BitInteger} ? counts : nothing
 end
 
 # The predictor can be tracked or consumed again. Keep it intact and hoist
@@ -91,6 +91,30 @@ function scaled_score(μ, y, σ, logs)
         ss += abs2((y[i] - μ[i]) / σ[i])
     end
     return norm - ss / 2
+end
+
+# Turn a scalar row like a[g[i]] + b*x[i] into the broadcast expression
+# a[g] .+ b .* x. Only consume this expression if it saves work.
+function row_predictor(scope, expr, idx, n)
+    if isexpr(expr, :call, 3)
+        f, left, right = expr.args
+        op = binding(scope, f)
+        op in (+, -, *) && f === nameof(op) || return nothing
+        a = row_predictor(scope, left, idx, n)
+        b = row_predictor(scope, right, idx, n)
+        (a === nothing || b === nothing) && return nothing
+        return Expr(:call, Symbol(".", nameof(op)), a, b)
+    elseif isexpr(expr, :ref, 2)
+        source, key = expr.args
+        source isa Symbol && parameter_shape(scope, source) isa Tuple{Int} || return nothing
+        key === idx && return source
+        key isa Int && return expr
+        selector = indexed(key, idx)
+        g = fixed(scope, selector)
+        g isa Vector{<:Base.BitInteger} && length(g) == n || return nothing
+        return Expr(:ref, source, selector)
+    end
+    return expr !== idx && parameter_shape(scope, expr) == () ? expr : nothing
 end
 
 # Rows with the same fixed inputs have the same predictor at every parameter
