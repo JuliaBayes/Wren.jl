@@ -455,7 +455,7 @@ A fully integrated model with proper priors scores the log probability or densit
 | Normal conditional on an InverseGamma variance | A shared unknown mean and variance with prior variance `v / k` on the mean                 |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
 | Independent Beta or Uniform(0, 1) draws        | Bernoulli, Binomial, Geometric or NegativeBinomial with known dispersion per group         |
-| Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                              |
+| Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                               |
 | Flat regression coefficients                   | A full-rank, tall design with a common noise scale                                         |
 
 WrenDists uses **scale** for the second Gamma argument.
