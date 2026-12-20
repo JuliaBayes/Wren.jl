@@ -3,6 +3,7 @@ module WrenOpt
 using LinearAlgebra:
     qr!, cholesky, Symmetric, issuccess, UpperTriangular, diag, rank, svd, norm, dot
 using WrenCore: WrenCore, Model, logdensityof
+using SparseArrays: SparseMatrixCSC, findnz, sparse
 using StaticArrays: SMatrix, SVector
 using Statistics: mean
 using WrenCore.Expressions:

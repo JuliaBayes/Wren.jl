@@ -265,6 +265,11 @@ function signed_logits(X, β, intercept, y)
     design[:, axes(X, 2)] .= signs .* X
     intercept === nothing || (design[:, end] .= signs)
     width = static_width(X)
+    # Sparse multiplication also saves work in the transpose product during AD.
+    # Include the intercept column when deciding if the indices pay for themselves.
+    if size(design, 2) >= 16 && count(!iszero, design) <= length(design) ÷ 10
+        design = sparse(design)
+    end
     return :($logistic_score($(QuoteNode(design)), $β, $intercept, $width))
 end
 
@@ -278,7 +283,8 @@ end
 
 function logistic_score(X, β, intercept, width)
     if WD.within_compile()
-        η = intercept === nothing ? X * β : X[:, 1:(end-1)] * β .+ X[:, end] .* intercept
+        A = X isa SparseMatrixCSC ? Matrix(X) : X
+        η = intercept === nothing ? A * β : A[:, 1:(end-1)] * β .+ A[:, end] .* intercept
         return -sum(WD.log1pexp.(η))
     elseif width !== nothing && length(β) == size(X, 2) - (intercept !== nothing)
         slopes = SVector(ntuple(j -> β[j], width))
@@ -293,7 +299,44 @@ function logistic_score(X, β, intercept, width)
         return -total
     end
     coefficients = intercept === nothing ? β : vcat(β, intercept)
-    return -sum(WD.log1pexp, X * coefficients)
+    # A dense product evaluates 0 * Inf even where a sparse product skips it.
+    if X isa SparseMatrixCSC && !all(isfinite, coefficients)
+        return -sum_softplus(Matrix(X) * coefficients)
+    end
+    return -sum_softplus(X * coefficients)
+end
+
+function sum_softplus(η)
+    # A forward tangent can overflow in the product before log1p rescales it.
+    eltype(η) === Float64 || return sum(WD.log1pexp, η)
+    return first(sum_softplus((i, _) -> (η[i], nothing), length(η), nothing))
+end
+
+# softplus(x) = max(x, 0) + log1p(exp(-abs(x))). Share one logarithm
+# across 32 rows. Accumulate the product of (1 + exp(-abs(x))) minus one
+# directly so tiny terms survive. Each factor is at most two.
+function sum_softplus(step, n, state)
+    total = 0.0
+    stop = n - n % 32
+    for i in 1:32:stop
+        head = tail = zero(total)
+        for j in i:(i+31)
+            x, state = step(j, state)
+            positive = x > 0
+            head += ifelse(positive, x, zero(x))
+            # Saturated logits need no correction. In a cumulative sum a
+            # data-dependent branch would also need a reverse-mode tape.
+            if state !== nothing || !(x > -log(eps(Float64)))
+                tail += exp(ifelse(positive, -x, x)) * (one(x) + tail)
+            end
+        end
+        total += head + log1p(tail)
+    end
+    for i in (stop+1):n
+        x, state = step(i, state)
+        total += WD.log1pexp(x)
+    end
+    return total, state
 end
 
 # Independent draws from a Dirichlet form a matrix with one column per draw.
@@ -331,10 +374,17 @@ function categorical_product(scope, name, product, parameter, idx, y)
     binding(scope, op) === (*) && a isa Symbol && b isa Symbol || return nothing
     left, right = matrix_shape(scope, a), matrix_shape(scope, b)
     left !== nothing && right !== nothing && left[2] == right[1] || return nothing
+    all(i -> 1 <= i <= left[1], y) && all(j -> 1 <= j <= right[2], cols) || return nothing
+    # Sparse assembly sums repeated cells and places each column together.
+    # Bound its workspace by the data size even for very large label spaces.
+    if 0 < left[2] <= 8 && max(left[1], right[2]) <= length(y)
+        counts = sparse(y, cols, 1, left[1], right[2])
+        rows, columns, weights = findnz(counts)
+        cells = (; rows, cols=columns, weights, offsets=counts.colptr, width=Val(left[2]))
+        return :($selected_logmass($a, $b, $(QuoteNode(cells))))
+    end
     counts = Dict{Tuple{Int,Int},Int}()
     for pair in zip(y, cols)
-        i, j = pair
-        1 <= i <= left[1] && 1 <= j <= right[2] || return nothing
         counts[pair] = get(counts, pair, 0) + 1
     end
     pairs = collect(keys(counts))
@@ -347,6 +397,8 @@ function selected_logmass(A, B, cells)
     if WD.within_compile()
         terms = A[rows, :] .* permutedims(B[:, cols])
         return sum(weights .* log.(vec(sum(terms; dims=2))))
+    elseif hasproperty(cells, :width)
+        return column_logmass(A, B, cells, cells.width)
     end
     T = float(promote_type(eltype(A), eltype(B)))
     result = zero(T)
@@ -356,6 +408,24 @@ function selected_logmass(A, B, cells)
             p += A[rows[t], k] * B[k, cols[t]]
         end
         result += weights[t] * log(p)
+    end
+    return result
+end
+
+# Reuse the short vector of mixture weights for every observed outcome
+# in a column. Reactant uses the flat list of cells for its parallel gather.
+function column_logmass(A, B, cells, ::Val{K}) where {K}
+    (; rows, weights, offsets) = cells
+    result = zero(float(promote_type(eltype(A), eltype(B))))
+    for j in 1:(length(offsets)-1)
+        b = ntuple(k -> B[k, j], Val(K))
+        for t in offsets[j]:(offsets[j+1]-1)
+            p = zero(result)
+            for k in 1:K
+                p += A[rows[t], k] * b[k]
+            end
+            result += weights[t] * log(p)
+        end
     end
     return result
 end

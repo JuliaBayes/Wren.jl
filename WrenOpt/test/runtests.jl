@@ -663,8 +663,13 @@ end
         device_model = Reactant.to_rarray(fast)
         compiled = Reactant.@compile loglikelihood(device_model, params)
         @test Float64(compiled(device_model, params)) ≈ loglikelihood(model, params)
+        check_model(mixture([3, 1, 3], [2, 2, 2]); backends=(DEFAULT_AD,))
+        # Fewer draws than categories. Count only the observed pairs.
+        check_model(mixture([1, 1], [1, 1]); backends=(DEFAULT_AD,))
         invalid = mixture([1, 4], [1, 1])
         @test optimize_model(invalid) === invalid
+        bad_column = mixture([1, 2, 3], [1, 3, 1])
+        @test optimize_model(bad_column) === bad_column
 
         @wren function repeated(y)
             p ~ Beta(2.0, 3.0)
@@ -984,6 +989,27 @@ end
         check_model(logistic_model([0, 1, 0], X))
         large = reshape(collect(1.0:360.0) ./ 180, 180, 2)
         check_model(logistic_model(repeat([0, 1], 90), large))
+        # A partial last block and zeros in both the design and the logits.
+        thin = zeros(65, 32)
+        for i in axes(thin, 1)
+            thin[i, mod1(i, 32)] = i / 65
+        end
+        binary = logistic_model(zeros(Int, 65), thin)
+        fast = check_model(binary)
+        p = zeros(33)
+        score, gradient = lp_and_grad(VecModel(fast, DEFAULT_AD), p)
+        @test score ≈ lp(VecModel(binary, nothing), p)
+        @test gradient ≈ last(lp_and_grad(VecModel(binary, AutoForwardDiff()), p))
+        for a in (-50.0, 1000.0)
+            point = VarNamedTuple(; a, β=zeros(32))
+            @test loglikelihood(fast, point) ≈ -65 * WrenDists.log1pexp(a)
+        end
+        infinite = VarNamedTuple(a=0.0, β=fill(-Inf, 32))
+        @test isnan(loglikelihood(fast, infinite))
+        # A finite directional derivative can overflow in a product of 32 factors.
+        thin[1, 1] = 1e300
+        huge = optimize_model(logistic_model(zeros(Int, 65), thin))
+        @test last(lp_and_grad(VecModel(huge, AutoForwardDiff()), p))[2] ≈ -5e299
         check_model(logistic_model([0, 1, 0, 1, 1, 0], [X; X]))
         invalid = logistic_model([0, 2, 1], X)
         @test optimize_model(invalid) === invalid
