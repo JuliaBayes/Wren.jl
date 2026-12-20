@@ -87,6 +87,7 @@ makedocs(;
         ],
         "Contributing" => [
             "contributing/contribute.md",
+            "contributing/ai.md",
             "contributing/testing.md",
             "contributing/maintainers.md",
         ],
