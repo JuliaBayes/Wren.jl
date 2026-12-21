@@ -1,7 +1,8 @@
 # 0.3.4
 
 Add `mala`, which samples Wren models with the Metropolis-adjusted Langevin algorithm (MALA) of [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/), including its parallel-in-time `ParallelMALASampler`.
-`mala` needs `using ParallelMCMC`. (#432)
+Unless it is given a step size, `mala` tunes one first; `mala_warmup` does only the tuning, so that its result can be reused.
+Both need `using ParallelMCMC`. (#432)
 
 # 0.3.3
 

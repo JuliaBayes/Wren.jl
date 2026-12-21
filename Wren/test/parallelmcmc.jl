@@ -2,7 +2,7 @@ module WrenParallelMCMCTests
 
 using Wren
 using Wren.Dists
-using ParallelMCMC: ParallelMCMC, DensityModel, AdaptiveMALASampler
+using ParallelMCMC: ParallelMCMC
 using LinearAlgebra: cholesky
 using PosteriorDB: PosteriorDB
 using StableRNGs: StableRNG
@@ -38,29 +38,24 @@ end
 end
 
 # Tunes a step size and a preconditioner. MALA mixes badly without one if the parameters have
-# very different scales. Each pilot run is preconditioned with the covariance of the last.
+# very different scales. Each warmup is preconditioned with the covariance of a pilot run.
 function tune(rng, model; rounds=4)
-    vecmodel = VecModel(model, AutoEnzyme(; mode=Reverse))
-    x = vector_parameters(vecmodel, FromPrior(rng))
-    density = DensityModel(x -> lp(vecmodel, x), x -> last(lp_and_grad(vecmodel, x)), length(x))
-    cholM = nothing
-    for round in 1:rounds
-        pilot = ParallelMCMC.sample(
+    vecmodel = VecModel(model, nothing)
+    tuned = mala_warmup(rng, model; nwarmup=2000, progress=false)
+    for _ in 2:rounds
+        pilot = mala(rng, model, 2000; tuned..., parallel=false, progress=false)
+        draws = vec(FlexiChains.parameters_at(pilot))
+        cholM = cholesky(cov(stack(x -> vector_parameters(vecmodel, x), draws); dims=2))
+        tuned = mala_warmup(
             rng,
-            density,
-            AdaptiveMALASampler(1e-3; cholM),
-            2000;
-            num_warmup=2000,
-            initial_params=x,
-            chain_type=Any,
+            model;
+            nwarmup=2000,
+            cholM,
+            init=last(draws),
             progress=false,
         )
-        x = last(pilot).x
-        if round == rounds
-            return last(pilot).step_size, cholM, parameters(simulate(vecmodel, x))
-        end
-        cholM = cholesky(cov(stack(t -> t.x, pilot); dims=2))
     end
+    return tuned
 end
 
 @testset "ParallelMCMC" begin
@@ -92,6 +87,23 @@ end
         if !parallel
             @test eltype(chain[:accepted]) == Bool
         end
+    end
+
+    @testset "tunes its own step size" begin
+        chain = mala(StableRNG(9), model, 4000; progress=false)
+        test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
+        @test length(unique(chain[:step_size])) == 1
+        @test only(unique(chain[:step_size])) > 0
+    end
+
+    @testset "mala_warmup" begin
+        tuned = mala_warmup(StableRNG(7), model; target_accept=0.8, progress=false)
+        @test tuned.cholM === nothing
+        chain = mala(StableRNG(8), model, 4000; tuned..., parallel=false, progress=false)
+        @test all(==(tuned.step_size), chain[:step_size])
+        # Sampling continues from where the warmup ended.
+        @test first(chain[@vn(λ)]) ≈ tuned.init[@vn(λ)]
+        @test mean(chain[:accepted]) ≈ 0.8 atol = 0.05
     end
 
     @testset "init == first draw" begin
@@ -132,6 +144,7 @@ end
         test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
     end
 
+    # Also tunes the step size with Reactant.
     @testset "Reactant with parallel=$parallel" for (parallel, kwargs) in (
         (true, (; T=32)),
         (false, (;)),
@@ -140,7 +153,6 @@ end
             StableRNG(6),
             model,
             2000;
-            step_size=0.3,
             parallel,
             kwargs...,
             adtype=AutoReactant(),
@@ -158,15 +170,12 @@ end
         rng = StableRNG(1)
         pdb_model = posteriordb_model(name)
         reference = FlexiChains.from_posteriordb(name)
-        step_size, cholM, init = tune(rng, pdb_model)
         chain = mala(
             rng,
             pdb_model,
             10_000;
-            step_size,
-            cholM,
+            tune(rng, pdb_model)...,
             adtype=AutoReactant(),
-            init,
             progress=false,
         )
         for vn in FlexiChains.parameters(reference), i in eachindex(first(reference[vn]))

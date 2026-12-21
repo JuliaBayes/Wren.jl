@@ -10,8 +10,11 @@ using ParallelMCMC:
     DensityModel,
     MALASampler,
     MALATransition,
+    AdaptiveMALASampler,
     ParallelMALASampler,
     ParallelMALATransition
+
+const DEFAULT_INITIAL_STEP_SIZE = 1e-3
 
 function Wren.mala(model::Model, args...; kwargs...)
     return Wren.mala(Random.default_rng(), model, args...; kwargs...)
@@ -22,7 +25,8 @@ function Wren.mala(
     model::Model,
     niters::Integer,
     nchains::Integer=1;
-    step_size::Real,
+    step_size::Union{Nothing,Real}=nothing,
+    nwarmup::Integer=1000,
     parallel::Bool=true,
     cholM=nothing,
     adtype::DI.AbstractADType=DEFAULT_AD,
@@ -37,9 +41,63 @@ function Wren.mala(
             "`mala` does not yet support several chains. Call it once per chain instead.",
         ),
     )
-    sampler = _sampler(step_size, parallel, cholM; parallelmcmc_kwargs...)
+    # Built before warmup to check its options, and rebuilt with the tuned step size.
+    initial_step_size = something(step_size, DEFAULT_INITIAL_STEP_SIZE)
+    sampler = _sampler(initial_step_size, parallel, cholM; parallelmcmc_kwargs...)
     _check_hvp_backend(adtype, sampler)
     tq_spec = WrenCore.to_tq_spec(track)
+    vecmodel, x = _vecmodel_and_start(rng, model, adtype, reduce_copies, init)
+    density = _density_model(vecmodel, adtype, sampler)
+    if step_size === nothing
+        step_size, x = _warmup(rng, density, x; nwarmup, initial_step_size, cholM, progress)
+        sampler = _sampler(step_size, parallel, cholM; parallelmcmc_kwargs...)
+    end
+    transitions = AbstractMCMC.sample(
+        rng,
+        density,
+        sampler,
+        niters;
+        chain_type=Any,
+        initial_params=x,
+        progress,
+    )
+    results = [simulate(vecmodel, t.x; track=tq_spec) for t in transitions]
+    stats = [_stats(t, sampler.epsilon) for t in transitions]
+    return WrenCore.to_flexichain(hcat(results), hcat(stats))
+end
+
+function Wren.mala_warmup(model::Model; kwargs...)
+    return Wren.mala_warmup(Random.default_rng(), model; kwargs...)
+end
+
+function Wren.mala_warmup(
+    rng::AbstractRNG,
+    model::Model;
+    nwarmup::Integer=1000,
+    initial_step_size::Real=DEFAULT_INITIAL_STEP_SIZE,
+    target_accept::Real=0.574,
+    cholM=nothing,
+    adtype::DI.AbstractADType=DEFAULT_AD,
+    progress::Bool=true,
+    reduce_copies::Bool=true,
+    init=nothing,
+)
+    vecmodel, x = _vecmodel_and_start(rng, model, adtype, reduce_copies, init)
+    density = _density_model(vecmodel, adtype, MALASampler(initial_step_size))
+    step_size, x = _warmup(
+        rng,
+        density,
+        x;
+        nwarmup,
+        initial_step_size,
+        target_accept,
+        cholM,
+        progress,
+    )
+    return (; step_size, init=parameters(simulate(vecmodel, x)), cholM)
+end
+
+function _vecmodel_and_start(rng::AbstractRNG, model::Model, adtype, reduce_copies, init)
     init = WrenCore.to_initialization(something(init, FromPrior(rng)))
     vecmodel = VecModel(
         WrenCore._copy_for_thread(model),
@@ -47,20 +105,27 @@ function Wren.mala(
         reduce_copies,
         latent_source=WrenCore._initial_source(init),
     )
-    x0 = WrenCore._initial_position(vecmodel, init)
-    density = _density_model(vecmodel, adtype, sampler)
-    transitions = AbstractMCMC.sample(
-        rng,
-        density,
-        sampler,
-        niters;
-        chain_type=Any,
-        initial_params=x0,
-        progress,
+    return vecmodel, WrenCore._initial_position(vecmodel, init)
+end
+
+# Adapts the step size by dual averaging. After warmup, `AdaptiveMALASampler` holds the
+# averaged step size fixed, so its first transition after warmup carries the tuned step
+# size and the position to sample from.
+function _warmup(rng, density, x; nwarmup, initial_step_size, cholM, progress, kwargs...)
+    sampler = AdaptiveMALASampler(initial_step_size; cholM, kwargs...)
+    t = only(
+        AbstractMCMC.sample(
+            rng,
+            density,
+            sampler,
+            1;
+            num_warmup=nwarmup,
+            initial_params=x,
+            chain_type=Any,
+            progress,
+        ),
     )
-    results = [simulate(vecmodel, t.x; track=tq_spec) for t in transitions]
-    stats = [_stats(t, sampler.epsilon) for t in transitions]
-    return WrenCore.to_flexichain(hcat(results), hcat(stats))
+    return t.step_size, t.x
 end
 
 function _sampler(step_size::Real, parallel::Bool, cholM; parallelmcmc_kwargs...)

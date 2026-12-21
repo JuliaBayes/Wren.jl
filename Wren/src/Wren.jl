@@ -7,7 +7,7 @@ include("samplers/progress.jl")
 include("samplers/prior.jl")
 include("samplers/nuts.jl")
 include("samplers/mala.jl")
-export prior, nuts, mala, AbstractInitialization, FindFiniteDensity
+export prior, nuts, mala, mala_warmup, AbstractInitialization, FindFiniteDensity
 
 # Distributions
 module Dists
