@@ -15,44 +15,49 @@
         parallelmcmc_kwargs...
     ) -> FlexiChains.VNChain
 
-Metropolis-adjusted Langevin algorithm (MALA) for a Wren model. This needs
-[ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/), so load it with
-`using ParallelMCMC` first.
+Sample `model` with the Metropolis-adjusted Langevin algorithm (MALA).
 
-With `parallel=true`, the chain is computed by
-[`ParallelMCMC.ParallelMALASampler`](@extref), which solves blocks of transitions at once.
-With `parallel=false`, it is computed one transition at a time by
-[`ParallelMCMC.MALASampler`](@extref). All `parallelmcmc_kwargs`, such as `T`, `maxiter`
-or `backend`, are passed to `ParallelMALASampler`, so they need `parallel=true`.
+`mala` runs on [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/), so load it
+with `using ParallelMCMC` first.
 
-`step_size` is the MALA step size. Pass `cholM=cholesky(M)` to precondition proposals with
-a positive-definite mass matrix `M` in unconstrained coordinates.
+## Arguments
 
-`adtype` is the AD backend for the gradient of the log density. With
-`adtype=AutoReactant()`, which also needs `using Reactant`, Reactant traces and
-differentiates the log density, and `ParallelMALASampler` compiles each of its iterations
-into one program.
+  - `niters`: the number of draws.
+  - `nchains`: the number of chains. Only `1` is currently supported.
 
-Only `nchains=1` is currently supported.
+## Keyword arguments
 
-The chain starts from a prior draw by default. Use `init` to select an
-[`AbstractInitialization`](@ref) policy. Anything else passed as `init`, such as a
-`VarNamedTuple` or a latent source, is treated as `FindFiniteDensity(init)`.
+  - `step_size`: the MALA step size. Required.
+  - `parallel`: if `true` (the default), use
+    [`ParallelMCMC.ParallelMALASampler`](@extref), which computes blocks of transitions in
+    parallel. If `false`, use [`ParallelMCMC.MALASampler`](@extref), which computes one
+    transition at a time.
+  - `cholM`: `cholesky(M)` for a positive-definite mass matrix `M` in unconstrained
+    coordinates, to precondition proposals. By default, proposals are not preconditioned.
+  - `adtype`: the AD backend for the gradient of the log density. With `AutoReactant()`,
+    which also needs `using Reactant`, Reactant traces and differentiates the log density,
+    and `ParallelMALASampler` compiles each of its iterations into one program.
+  - `progress`: whether to show ParallelMCMC's progress display. Wren's progress backends
+    (see [`set_progress_backend!`](@ref)) do not apply to `mala`.
+  - `reduce_copies`: passed to [`VecModel`](@ref). When sampling with Enzyme, it skips copies
+    of model arguments that turn out not to be needed (see [`reduce_copies`](@ref)).
+  - `track`: the tracked quantities to include in the chain; all of them by default. Pass a
+    Symbol or a tuple of Symbols to include only those, or `false` or `()` to include none.
+    Tracked quantities are computed once per draw, not during the log-density step.
+  - `init`: where the chain starts; a prior draw by default. Pass an
+    [`AbstractInitialization`](@ref) policy. Anything else, such as a `VarNamedTuple` or a
+    latent source, is treated as `FindFiniteDensity(init)`.
+  - `parallelmcmc_kwargs...`: any other keyword, such as `T`, `maxiter` or `backend`, is
+    passed to `ParallelMALASampler`, so it needs `parallel=true`.
 
-`reduce_copies` is passed to [`VecModel`](@ref): when sampling with Enzyme, it skips copies
-of model arguments that turn out not to be needed (see [`reduce_copies`](@ref)).
+## Returns
 
-`progress` turns ParallelMCMC's progress display on or off. Wren's progress backends (see
-[`set_progress_backend!`](@ref)) do not apply to `mala`.
+A [`FlexiChains.VNChain`](@extref) of draws in model space. Besides the parameters and
+tracked quantities, each draw records these statistics:
 
-By default, all tracked quantities will be included in the returned chain. To include only
-one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
-none, pass `track=false` or an empty tuple. Note that tracked quantities are not evaluated
-during the log-density step, but only once per iteration.
-
-The sampler works in unconstrained coordinates. The `log_density` statistic in the chain is
-the log density in those coordinates, including the change-of-variables Jacobian. The chain
-also records the `step_size` and, with `parallel=false`, whether each proposal was
-`accepted`.
+  - `log_density`: the log density in unconstrained coordinates, where the sampler works,
+    including the change-of-variables Jacobian.
+  - `step_size`: the MALA step size.
+  - `accepted`: whether the proposal was accepted. Only recorded with `parallel=false`.
 """
 function mala end
