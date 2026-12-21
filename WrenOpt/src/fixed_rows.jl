@@ -20,6 +20,13 @@ end
     return s.norm - s.n * log(scale) - (abs2(z / scale) + abs2(s.residual / scale)) / 2
 end
 
+@inline function score(
+    d::WD.Normal,
+    s::NamedTuple{(:origin, :offset, :width, :peak, :norm, :residual, :n)},
+)
+    return normal_kernel(d.μ, s, d.σ)
+end
+
 function row_factor(scope, expr, idx, n, op)
     isexpr(expr, :call, 3) || return nothing
     f, a, b = expr.args

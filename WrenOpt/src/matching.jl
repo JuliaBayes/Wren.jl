@@ -282,10 +282,11 @@ function vector_update(scope, prior, obs, assigned)
         isfinite(evidence) || return nothing
         return (; law=QuoteNode(normal_conditional(values...)), evidence)
     end
-    term =
-        (d isa Expr ? d : QuoteNode(d), QuoteNode(y), σ isa Symbol ? σ : QuoteNode(σ), a, b)
-    return (;
-        law=:($normal_conditional($(term...))),
-        evidence=:($normal_evidence($(term...))),
-    )
+    prior_expr = d isa Expr ? d : QuoteNode(d)
+    noise = σ isa Symbol ? σ : QuoteNode(σ)
+    law = :($normal_conditional($prior_expr, $(QuoteNode(y)), $noise, $a, $b))
+    data, widths = marginal_observations(y, σ)
+    scale = widths isa Symbol ? widths : QuoteNode(widths)
+    evidence = :($normal_evidence($prior_expr, $(QuoteNode(data)), $scale, $a, $b))
+    return (; law, evidence)
 end

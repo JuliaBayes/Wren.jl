@@ -273,12 +273,12 @@ function signed_logits(X, β, intercept, y)
     return :($logistic_score($(QuoteNode(design)), $β, $intercept, $width))
 end
 
-# A fused dot product saves a predictor vector and its adjoint, at the
-# cost of reading across columns. Bound both the work per row (code size)
-# and the total strided work. Larger problems favor matrix multiplication.
+# With one or two slopes the reduction can consume each logit directly.
+# For wider designs, strided reads cost more than a matrix product unless
+# the whole design is small.
 function static_width(X)
     n, p = size(X)
-    return 0 < p <= 8 && n * p <= 256 ? Val(p) : nothing
+    return 0 < p <= 8 && (p <= 2 || n * p <= 256) ? Val(p) : nothing
 end
 
 function logistic_score(X, β, intercept, width)
@@ -288,6 +288,18 @@ function logistic_score(X, β, intercept, width)
         return -sum(WD.log1pexp.(η))
     elseif width !== nothing && length(β) == size(X, 2) - (intercept !== nothing)
         slopes = SVector(ntuple(j -> β[j], width))
+        if eltype(slopes) === Float64 &&
+           intercept isa Union{Float64,Nothing} &&
+           size(X, 1) >= 32
+            total, _ = sum_softplus(size(X, 1), nothing) do i, state
+                logit = intercept === nothing ? 0.0 : X[i, end] * intercept
+                for j in eachindex(slopes)
+                    logit += X[i, j] * slopes[j]
+                end
+                return logit, state
+            end
+            return -total
+        end
         T = promote_type(eltype(X), eltype(β))
         total = zero(T)
         for i in axes(X, 1)
@@ -298,7 +310,8 @@ function logistic_score(X, β, intercept, width)
         end
         return -total
     end
-    coefficients = intercept === nothing ? β : vcat(β, intercept)
+    dense = β isa SVector ? collect(β) : β
+    coefficients = intercept === nothing ? dense : vcat(dense, intercept)
     # A dense product evaluates 0 * Inf even where a sparse product skips it.
     if X isa SparseMatrixCSC && !all(isfinite, coefficients)
         return -sum_softplus(Matrix(X) * coefficients)

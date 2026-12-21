@@ -239,7 +239,8 @@ For distinct blocks the native evaluator keeps the `if` and each branch's normal
 Dropping it could change the odds across the threshold. Changes to the set of latent variables keep the original branch.
 
 WrenOpt uses dimensions at setup to choose a [fixed-size dot product](src/predictors.jl), a dense product or sparse columns.
-A small binary regression can avoid allocating a predictor and its derivative. Sparse binary designs trade a copy at setup for fewer multiplies in both directions.
+A binary regression with one or two slopes can compute each logit as it scores the row. This saves the predictor array and its derivative.
+Sparse binary designs trade a copy at setup for fewer multiplies in both directions.
 For [Gaussian regression](#gaussian-regression-and-groups) the size after QR matters. Reactant uses array operations. WrenOpt never times user code.
 
 ### What if every observation has a different scale?
@@ -390,14 +391,19 @@ Prefer `@batch` on Reactant to avoid an array of distributions.
 The [regression rules](src/regression.jl) use QR on tall designs. Centering changes the likelihood calculation.
 The caller still supplies the original coefficients. Returning a predictor keeps its array. Tracking it can defer the work until requested.
 
-| Model expression | What the rule needs |
-| --- | --- |
+Writing `a + b*x[i] + c*z[i]` in a loop can give the same reduction as `a .+ X * β`.
+WrenOpt collects the fixed `Float64` columns at setup and reads the coefficients in expression order.
+It can also sign the columns of a binary logistic regression using the observed outcomes.
+
+| Model expression                            | What the rule needs                                                                                                                                                                    |
+|:------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Normal(a + b*x[i], σ)` or `μ = a .+ X * β` | A fixed design and shared scale. Fixed columns can include `log.(x)` or `sqrt.(x)`. Float32 designs keep the original product. Integer covariates need a precision check on the slope. |
-| `Normal(μ[i], σ * e[i])` | Known positive errors. Divide the response and design by the errors before QR. Subtract `sum(log, e)` from the score. LogNormal also subtracts `sum(log, y)`. |
-| `a[g] .+ b[g] .* x` | Center both variables within groups. Constant covariates contribute no slope residual. Either coefficient can be shared. |
-| `a[g] .+ X * β` | Consecutive labels from 1 and at least twice as many rows as groups. One QR factor handles within-group deviations. Only the means need the intercepts. |
-| `a[g] .+ b[h]` | Equal frequencies for every pair make the two centered effects orthogonal. |
-| `@track a = μ .+ τ .* z` | A native grouped likelihood can read one effect at a time while tracking still returns the full vector. |
+| `Normal(μ[i], σ * e[i])`                    | Known positive errors. Divide the response and design by the errors before QR. Subtract `sum(log, e)` from the score. LogNormal also subtracts `sum(log, y)`.                          |
+| `Normal(μ[g[i]], σ * e[i])`                 | Each group needs only a precision-weighted mean, a residual and normalization terms. The errors can differ within a group.                                                             |
+| `a[g] .+ b[g] .* x`                         | Center both variables within groups. Constant covariates contribute no slope residual. Either coefficient can be shared.                                                               |
+| `a[g] .+ X * β`                             | Consecutive labels from 1 and at least twice as many rows as groups. One QR factor handles within-group deviations. Only the means need the intercepts.                                |
+| `a[g] .+ b[h]`                              | Equal frequencies for every pair make the two centered effects orthogonal.                                                                                                             |
+| `@track a = μ .+ τ .* z`                    | A native grouped likelihood can read one effect at a time while tracking still returns the full vector.                                                                                |
 
 In a [conditional AR(p) model](src/series.jl), a loop over `t = (p+1):length(y)` can use the first `p` observations as history.
 WrenOpt turns `μ += β[k] * y[t-k]` into a fixed lag matrix. Differencing fixed data gives the same opportunity for the AR part of ARIMA.
@@ -408,12 +414,12 @@ It requires a local vector, one initial value, one lag and a single observation 
 
 ### Count models
 
-| Model expression | What stays in the score |
-| --- | --- |
-| `Poisson(λ[g[i]] * e[i])` | Group totals for counts and exposures, plus the score at the fitted rate. |
-| `PoissonLog(η[g[i]] + offset[i])` | Shift offsets by their maximum before summing exponentials. Distinct rates can use cached factorials where Float64 subtraction is accurate. |
-| `NegativeBinomial(r, p)` with sampled `r` | Count how many rows reach each threshold. A histogram handles sparse counts. The first log factor uses `log(r)` for accuracy near zero. |
-| `η = X * β` then `BernoulliLogit(η[i])` | The observed outcomes sign the fixed Float64 design and any scalar intercept. |
+| Model expression                          | What stays in the score                                                                                                                     |
+|:----------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Poisson(λ[g[i]] * e[i])`                 | Group totals for counts and exposures, plus the score at the fitted rate.                                                                   |
+| `PoissonLog(η[g[i]] + offset[i])`         | Shift offsets by their maximum before summing exponentials. Distinct rates can use cached factorials where Float64 subtraction is accurate. |
+| `NegativeBinomial(r, p)` with sampled `r` | Count how many rows reach each threshold. A histogram handles sparse counts. The first log factor uses `log(r)` for accuracy near zero.     |
+| `η = X * β` then `BernoulliLogit(η[i])`   | The observed outcomes sign the fixed Float64 design and any scalar intercept.                                                               |
 
 ### Vector observations and repeated predictors
 
@@ -455,11 +461,11 @@ WrenOpt accumulates the short sequence and repeats levels on empty days. Weighte
 With reporting probabilities `[0.2, 0.3, 0.4]` at lags zero through two, the shares visible for the last three days are
 `[0.9, 0.5, 0.2]`. The missing tail stays outside the window.
 
-| Loaded packages | Automatic native rule |
-| --- | --- |
-| [ComposableRecurrences](ext/WrenOptRecurrencesExt.jl) | Compute `Convolution(p)'(ones(rows, days))` with one cumulative sum in lag order. Solve `growth` for one independent stratum as a scalar and return a one-element vector. |
-| [CensoredDistributions and Distributions](ext/WrenOptDelaysExt.jl) | Share boundaries in `delay_masses(d, n)` for Float64 Gamma, LogNormal, Weibull and Exponential delays. Keep the uniform offset and unit bin width. |
-| [EpiAwareADTools](ext/WrenOptGammaExt.jl) with the delay packages | Also share the Gamma partial first moment at each boundary. |
+| Loaded packages                                                    | Automatic native rule                                                                                                                                                     |
+|:------------------------------------------------------------------ |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ComposableRecurrences](ext/WrenOptRecurrencesExt.jl)              | Compute `Convolution(p)'(ones(rows, days))` with one cumulative sum in lag order. Solve `growth` for one independent stratum as a scalar and return a one-element vector. |
+| [CensoredDistributions and Distributions](ext/WrenOptDelaysExt.jl) | Share boundaries in `delay_masses(d, n)` for Float64 Gamma, LogNormal, Weibull and Exponential delays. Keep the uniform offset and unit bin width.                        |
+| [EpiAwareADTools](ext/WrenOptGammaExt.jl) with the delay packages  | Also share the Gamma partial first moment at each boundary.                                                                                                               |
 
 These packages are optional. Reactant traces the original operators. Each [extension suite](test/extensions) runs in its own CI environment.
 
@@ -475,12 +481,12 @@ When the center moves, only identical observations can share that evaluation.
 
 The [simplifier](src/simplify.jl) applies these identities to likelihood terms. Rounding a bound or integer conversion could change the support.
 
-| Expression | Reduction |
-| --- | --- |
+| Expression                                 | Reduction                                                                                                                                                                               |
+|:------------------------------------------ |:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@addloglikelihood -sum(abs2, y .- μ) / 2` | Use centered moments, or QR for a regression residual. For absolute deviations, use two binary searches. Ties retain the original absolute value. Traced arrays use a direct reduction. |
-| `exp.(-0.5 .* distances ./ ρ^2)` | Evaluate each distinct distance once. Restore shape and order or weight the sum by frequency. |
-| `sum(exp.(x .+ a))` | Store `m = maximum(x)` and `sum(exp.(x .- m))`. Multiply by `exp(m + a)` at evaluation. Reversing the sign in aggressive mode uses the minimum. |
-| `sum(abs2, (y .- μ .- bias) ./ 2.0)` | In aggressive mode, shift the mean and scale both the mean and the residual norm. A reciprocal such as `a ./ (y .+ b)` keeps its original calculation. |
+| `exp.(-0.5 .* distances ./ ρ^2)`           | Evaluate each distinct distance once. Restore shape and order or weight the sum by frequency.                                                                                           |
+| `sum(exp.(x .+ a))`                        | Store `m = maximum(x)` and `sum(exp.(x .- m))`. Multiply by `exp(m + a)` at evaluation. Reversing the sign in aggressive mode uses the minimum.                                         |
+| `sum(abs2, (y .- μ .- bias) ./ 2.0)`       | In aggressive mode, shift the mean and scale both the mean and the residual norm. A reciprocal such as `a ./ (y .+ b)` keeps its original calculation.                                  |
 
 A penalty can span several assignments. WrenOpt checks shapes and removes single-use intermediates in reverse order.
 A return, a second reader or a possible error keeps the work. Separate arrays, sample sites and the implicit return stay distinct.
@@ -537,6 +543,10 @@ The measurement error and the variation between schools are independent. Their v
 Each observation now has mean `μ` and standard deviation `hypot(τ, s[i])`.
 Only `μ` and `τ` remain in the parameter vector.
 The marginal likelihood includes the normalization that depends on `τ`.
+
+When several schools report the same error, their marginal observations share a Normal distribution.
+WrenOpt can summarize their `Float64` readings together. A single shared error needs just one summary, even when the error is a parameter.
+Reconstruction still uses each school's own reading and error in the original order.
 
 Use `small` for inference. For each draw in model coordinates, restore the effects conditionally.
 

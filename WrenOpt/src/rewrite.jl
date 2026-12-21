@@ -522,6 +522,17 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
             return AddLogLikelihood(site.name, value)
         end
     end
+    if D === WD.BernoulliLogit && length(rhs.args) == 2 && y isa Union{Vector,BitVector}
+        expr, row = assigned === nothing ? (parameter, idx) : (assigned, nothing)
+        design = formula_design(scope, expr, row, length(y))
+        if design !== nothing
+            value = signed_logits(design..., y)
+            if value !== nothing
+                assigned === nothing || (output[previous] = replacement)
+                return AddLogLikelihood(site.name, value)
+            end
+        end
+    end
     # Cache individual row terms only if the predictor could not be reduced.
     if stmt isa Batch
         value = indexed_score(scope, D, rhs, idx, y)

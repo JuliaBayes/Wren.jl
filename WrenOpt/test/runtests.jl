@@ -1079,6 +1079,26 @@ end
         check_model(scaled([1, 3, 6], [1.0, 3.0, 2.0]))
         invalid = scaled([1, 2], [0.0, 1.0])
         @test optimize_model(invalid) === invalid
+
+        @wren function measurements(y, g, e)
+            @iid μ ~ Normal() size=3
+            s ~ Exponential()
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[g[i]], s * e[i])
+            end
+        end
+        check_model(measurements([1.0, 3.0, 2.0, 0.1], [3, 1, 3, 1], [0.1, 2.0, 0.5, 1.0]))
+
+        @wren function log_measurements(y, g, e)
+            @iid μ ~ Normal() size=2
+            @track η = μ[g]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ LogNormal(η[i], e[i])
+            end
+        end
+        check_model(
+            log_measurements([1.0, 3.0, 2.0, 0.1], [2, 1, 2, 1], [0.1, 2.0, 0.5, 1.0]),
+        )
     end
 
     @testset "Repeated GLM predictors" begin
@@ -1261,6 +1281,15 @@ end
         check_model(logistic_model([0, 1, 0], X))
         large = reshape(collect(1.0:360.0) ./ 180, 180, 2)
         check_model(logistic_model(repeat([0, 1], 90), large))
+        @wren function logit_line(y, x, z)
+            a ~ Normal()
+            b ~ Normal()
+            c ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ BernoulliLogit(a + b*x[i] + z[i]*c)
+            end
+        end
+        check_model(logit_line(isodd.(1:180), large[:, 1], large[:, 2]))
         # A partial last block and zeros in both the design and the logits.
         thin = zeros(65, 32)
         for i in axes(thin, 1)
@@ -1880,6 +1909,34 @@ end
             end
         end
         check_model(line(x, sin.(x)))
+
+        @wren function plane(y, x, z)
+            a ~ Normal()
+            b ~ Normal()
+            c ~ Normal()
+            σ ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(a + x[i]*b + c*z[i], σ)
+            end
+        end
+        check_model(plane(sin.(x), x, x .^ 2))
+        # A longer column is legal in a loop that only visits the response.
+        longer = plane(sin.(x), x, [x; 0.0])
+        values = parameters(longer, Xoshiro(8))
+        @test logjoint(optimize_model(longer), values) ≈ logjoint(longer, values)
+
+        @wren function tracked_plane(y, x, z)
+            @iid b ~ Normal() size=3
+            @track μ = b[2] .+ x .* b[3] .+ b[1] .* z
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i])
+            end
+        end
+        m = tracked_plane(sin.(x), x, x .^ 2)
+        fit = check_model(m)
+        point = parameters(m, Xoshiro(8))
+        @test tracked_quantities(simulate(fit, point)) ==
+              tracked_quantities(simulate(m, point))
 
         # A large offset should not dominate the residual of an exact fit.
         @wren function exact_line(x, y, a, b)

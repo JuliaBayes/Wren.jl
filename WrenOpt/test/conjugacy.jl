@@ -171,6 +171,21 @@ end
     @test_throws ArgumentError posterior(m)
     check_marginal(small)
 
+    @wren function integrated(y, s)
+        μ ~ Normal()
+        τ ~ Exponential()
+        for i in eachindex(y)
+            @observe y[i] ~ Normal(μ, hypot(τ, s[i]))
+        end
+    end
+    data = collect(1.0:12)
+    errors = repeat([0.3, 0.8, 0.3], 4)
+    grouped, conditional = marginalize(schools(data, errors), :z)
+    check_marginal(grouped, integrated(data, errors))
+    widths = hypot.(errors, v[@vn(τ)])
+    laws = Normal.(0.7 .* (data .- 0.1) ./ widths .^ 2, errors ./ widths)
+    @test conditional(Xoshiro(4), v)[@vn(z)] ≈ rand(Xoshiro(4), independent(laws))
+
     @wren function noisy(y)
         σ ~ Exponential()
         @iid z ~ Normal() size=length(y)
@@ -183,7 +198,11 @@ end
     @test loglikelihood(small, v) ≈ logdensityof(iid(Normal(0.0, sqrt(2.0)), length(y)), y)
     expected = independent(Normal.(y ./ 2, sqrt(0.5)))
     @test draw(Xoshiro(4), v)[@vn(z)] ≈ rand(Xoshiro(4), expected)
-    check_marginal(small)
+    @wren function shared(y)
+        σ ~ Exponential()
+        @observe @iid y ~ Normal(0.0, hypot(1.0, σ))
+    end
+    check_marginal(small, shared(y))
 
     @wren function hierarchical(y)
         a ~ Exponential()

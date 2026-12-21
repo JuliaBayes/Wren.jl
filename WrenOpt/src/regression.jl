@@ -36,17 +36,22 @@ function regression(scope, D, assigned, rhs, idx, y)
         scope.drop_constants || (jac = sum(y))
     end
     expr = assigned === nothing ? rhs.args[2] : assigned
-    if widths !== nothing &&
-       assigned === nothing &&
-       expr !== idx &&
-       parameter_shape(scope, expr) == ()
-        s = weighted_normal(y, widths; aggressive=scope.drop_constants)
-        s === nothing && return nothing
-        value = :($normal_kernel($expr, $(QuoteNode(s)), $σ))
-        iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
-        return (; value, guard=precision_guard(y, expr))
+    row = assigned === nothing ? idx : nothing
+    if widths !== nothing
+        value = weighted_mean_score(scope, expr, row, y, widths, σ)
+        if value !== nothing
+            iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
+            return (; value, guard=precision_guard(y, expr))
+        end
     end
-    plan = regression_terms(scope, expr, y, assigned === nothing ? idx : nothing, widths)
+    plan = regression_terms(scope, expr, y, row, widths)
+    if plan === nothing && y isa Vector{Float64}
+        design = formula_design(scope, expr, row, length(y))
+        if design !== nothing
+            X, β, intercept = design
+            plan = factor_design(X, y, β, intercept, widths)
+        end
+    end
     if plan !== nothing
         value = :($regression_score($(plan.args...), $σ))
         widths === nothing || scope.drop_constants || (jac += sum(log, widths))
@@ -76,6 +81,23 @@ function regression(scope, D, assigned, rhs, idx, y)
     return (; value, guard)
 end
 
+function weighted_mean_score(scope, expr, idx, y, widths, σ)
+    if idx !== nothing && expr !== idx && parameter_shape(scope, expr) == ()
+        s = weighted_normal(y, widths; aggressive=scope.drop_constants)
+        s === nothing && return nothing
+        return :($normal_kernel($expr, $(QuoteNode(s)), $σ))
+    end
+    y isa Vector{Float64} || return nothing
+    grouped = grouped_parameter(scope, expr, idx, length(y))
+    grouped === nothing && return nothing
+    name, selector = grouped
+    groups = group_statistics(selector) do rows
+        weighted_normal(view(y, rows), view(widths, rows); aggressive=scope.drop_constants)
+    end
+    groups === nothing && return nothing
+    return :($group_score($(WD.Normal), $name, $(QuoteNode(groups)), $σ))
+end
+
 function split_intercept(scope, expr, idx)
     intercept = nothing
     if isexpr(expr, :call, 3)
@@ -94,6 +116,63 @@ function matrix_product(scope, expr)
     X = fixed(scope, matrix)
     X isa Matrix{Float64} && parameter_shape(scope, β) == (size(X, 2),) || return nothing
     return X, β
+end
+
+# Julia parses a + b*x + c*z as one call but a .+ b.*x .+ c.*z as a tree.
+# Only flatten addition. Products must each have one fixed data column.
+function formula_design(scope, expr, idx, n)
+    isexpr(expr, :call) || return nothing
+    plus, times = idx === nothing ? (:.+, :.*) : (:+, :*)
+    binding(scope, :+) === (+) && binding(scope, :*) === (*) || return nothing
+    columns = Vector{Float64}[]
+    slopes = Any[]
+    intercept = nothing
+    pending = Any[expr]
+    while !isempty(pending)
+        term = pop!(pending)
+        if isexpr(term, :call) && first(term.args) === plus
+            for j in length(term.args):-1:2
+                push!(pending, term.args[j])
+            end
+        elseif isexpr(term, :call, 3) && first(term.args) === times
+            _, b, x = term.args
+            col = design_column(scope, x, idx)
+            if !(col isa Vector{Float64})
+                b, col = x, design_column(scope, b, idx)
+            end
+            col isa Vector{Float64} && length(col) == n || return nothing
+            b = formula_coefficient(scope, b, idx)
+            b === nothing && return nothing
+            push!(columns, col)
+            push!(slopes, b)
+        elseif intercept === nothing
+            intercept = formula_coefficient(scope, term, idx)
+            intercept === nothing && return nothing
+        else
+            return nothing
+        end
+    end
+    0 < length(columns) && n > 2 * (length(columns) + 2) || return nothing
+    return stack(columns), :($formula_slopes($(slopes...))), intercept
+end
+
+function formula_coefficient(scope, x, idx)
+    x === idx && return nothing
+    parameter_shape(scope, x) == () && return x
+    isexpr(x, :ref, 2) || return nothing
+    name, j = x.args
+    name isa Symbol && name !== idx && j isa Int || return nothing
+    dims = parameter_shape(scope, name)
+    dims isa Tuple{Int} && 1 <= j <= only(dims) || return nothing
+    return :($(sum)($predictor_coefficient($name, $j)))
+end
+
+# Promote each product with its Float64 column before mixing coefficient
+# types. Read indexed coefficients through a length-one slice on the device.
+function formula_slopes(xs...)
+    WD.within_compile() && return vcat(map(x -> x .* 1.0, xs)...)
+    slopes = map(x -> x * 1.0, xs)
+    return length(xs) <= 8 ? SVector(slopes) : collect(slopes)
 end
 
 # A transform of a fixed column belongs in the design, before QR. Leave

@@ -56,11 +56,38 @@ function normal_observations(y, σ, logscale)
     return logscale ? merge(s, (; peak=s.peak-sum(y))) : s
 end
 
+# Integrating independent effects leaves one Normal likelihood per distinct
+# observation scale. Only the conditional draw needs the individual readings.
+function marginal_observations(y, σ)
+    if y isa Vector{Float64}
+        if !(σ isa Vector)
+            return something(summarize(WD.Normal, y), y), σ
+        elseif σ isa Vector{Float64} && !allunique(Iterators.take(σ, 128))
+            groups = group_statistics(σ) do rows
+                summarize(WD.Normal, view(y, rows))
+            end
+            groups === nothing || return columns(groups.stats), groups.labels
+        end
+    end
+    return y, σ
+end
+
 # The observation is a*z+b plus independent Normal noise. This includes
 # centered effects (a=1, b=0) and standardized effects (z ~ Normal()).
 function normal_evidence(d::WD.Normal, y, σ, a, b)
     μ, τ = a * float(d.μ) + b, a * float(d.σ)
-    term(yi, si) = logdensityof(WD.Normal(μ, hypot(τ, si)), yi)
+    law(si) = WD.Normal(μ, hypot(τ, si))
+    if y isa NamedTuple
+        σ isa AbstractVector || return score(law(σ), y)
+        if WD.within_compile()
+            cells = broadcast(σ, values(y)...) do si, fields...
+                score(law(si), NamedTuple{keys(y)}(fields))
+            end
+            return sum(cells)
+        end
+        return sum(i -> score(law(σ[i]), stat_row(y, i)), eachindex(σ))
+    end
+    term(yi, si) = logdensityof(law(si), yi)
     WD.within_compile() && return sum(term.(y, σ))
     return sum(i -> term(y[i], group_value(σ, i)), eachindex(y))
 end
