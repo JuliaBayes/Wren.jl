@@ -1,6 +1,6 @@
 ---
 name: writing-tests
-description: How to write high-quality tests for Wren
+description: Use when writing or changing tests in Wren
 ---
 
 # Writing tests
