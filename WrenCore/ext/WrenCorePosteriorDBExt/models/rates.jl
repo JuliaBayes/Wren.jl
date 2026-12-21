@@ -6,38 +6,38 @@ module Rates
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 load_data(name) = PosteriorDB.load(
     PosteriorDB.dataset(PosteriorDB.posterior(PosteriorDB.database(), name)),
 )
 
 @wren function rate_1_model(k, n)
-    theta ~ WD.Uniform(0.0, 1.0)
-    @observe k ~ WD.Binomial(n, theta)
+    theta ~ Uniform(0.0, 1.0)
+    @observe k ~ Binomial(n, theta)
     return nothing
 end
 
 @wren function rate_2_model(k1, n1, k2, n2)
-    theta1 ~ WD.Uniform(0.0, 1.0)
-    theta2 ~ WD.Uniform(0.0, 1.0)
+    theta1 ~ Uniform(0.0, 1.0)
+    theta2 ~ Uniform(0.0, 1.0)
     @track delta = theta1 - theta2
-    @observe k1 ~ WD.Binomial(n1, theta1)
-    @observe k2 ~ WD.Binomial(n2, theta2)
+    @observe k1 ~ Binomial(n1, theta1)
+    @observe k2 ~ Binomial(n2, theta2)
     return nothing
 end
 
 @wren function rate_3_model(k1, n1, k2, n2)
-    theta ~ WD.Uniform(0.0, 1.0)
-    @observe k1 ~ WD.Binomial(n1, theta)
-    @observe k2 ~ WD.Binomial(n2, theta)
+    theta ~ Uniform(0.0, 1.0)
+    @observe k1 ~ Binomial(n1, theta)
+    @observe k2 ~ Binomial(n2, theta)
     return nothing
 end
 
 @wren function rate_4_model(k, n)
-    theta ~ WD.Uniform(0.0, 1.0)
-    thetaprior ~ WD.Uniform(0.0, 1.0)
-    @observe k ~ WD.Binomial(n, theta)
+    theta ~ Uniform(0.0, 1.0)
+    thetaprior ~ Uniform(0.0, 1.0)
+    @observe k ~ Binomial(n, theta)
     return nothing
 end
 

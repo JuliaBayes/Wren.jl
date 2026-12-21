@@ -81,6 +81,8 @@ There are a few differences which we note here:
     Wren uses a more 'idiomatic' approach where each observation is a `Categorical`, which is also a lot faster.
     The log-density is the same.
 
+ 6. The Prophet model (`prophet`) only implements the linear trend, since that is what the PosteriorDB dataset uses.
+
 ## Docstrings
 
 ```@docs; canonical=false

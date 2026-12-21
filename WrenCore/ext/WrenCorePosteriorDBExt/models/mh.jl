@@ -6,7 +6,7 @@ module Mh
 using PosteriorDB
 using LogExpFunctions: log1pexp, logaddexp, logit
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -14,14 +14,14 @@ const data = let
 end
 
 @wren function mh_model(captures, detected, undetected, trials, M)
-    omega ~ WD.Uniform(0.0, 1.0)
-    mean_p ~ WD.Uniform(0.0, 1.0)
-    sigma ~ WD.Uniform(0.0, 5.0)
-    @iid eps_raw ~ WD.Normal(0.0, 1.0) size=M
+    omega ~ Uniform(0.0, 1.0)
+    mean_p ~ Uniform(0.0, 1.0)
+    sigma ~ Uniform(0.0, 5.0)
+    @iid eps_raw ~ Normal(0.0, 1.0) size=M
     @track eps = logit(mean_p) .+ sigma .* eps_raw
     eps_detected = eps[detected]
     @batch for i in eachindex(captures)
-        @observe captures[i] ~ WD.BinomialLogit(trials, eps_detected[i])
+        @observe captures[i] ~ BinomialLogit(trials, eps_detected[i])
     end
     @addloglikelihood length(detected) * log(omega) + sum(
         logaddexp.(log(omega) .- trials .* log1pexp.(eps[undetected]), log1p(-omega)),

@@ -283,7 +283,10 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
             end
 
             stmt = only(
-                filter(x -> x isa WrenCore.AbstractWrenExpr, tilde_value_position().stmts),
+                filter(
+                    x -> x isa WrenCore.AbstractWrenExpr,
+                    WrenCore._model_stmts(tilde_value_position()),
+                ),
             )
             @test stmt isa WrenCore.WrenExpr
             @test stmt.head == :(=)
@@ -401,7 +404,10 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
                 x ~ Normal()
                 @addloglikelihood name=:penalty -x^2
             end
-            stmts = filter(x -> x isa WrenCore.AbstractWrenExpr, addloglik_ast().stmts)
+            stmts = filter(
+                x -> x isa WrenCore.AbstractWrenExpr,
+                WrenCore._model_stmts(addloglik_ast()),
+            )
             addloglik_stmt = stmts[2]
             @test addloglik_stmt isa WrenCore.AddLogLikelihood
             @test addloglik_stmt.name === :penalty

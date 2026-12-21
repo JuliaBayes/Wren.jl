@@ -5,7 +5,7 @@ module Earnings
 using PosteriorDB
 using Statistics: mean, std
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -15,11 +15,11 @@ const data = let
 end
 
 @wren function earnings_base(y, X)
-    @iid beta ~ WD.Flat() size=size(X, 2)
-    sigma ~ WD.PositiveFlat()
+    @iid beta ~ Flat() size=size(X, 2)
+    sigma ~ PositiveFlat()
     mu = X * beta
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(mu[i], sigma)
+        @observe y[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end
