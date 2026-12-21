@@ -22,7 +22,23 @@ concurrency:
 
 jobs:
   WrenOpt:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: WrenOpt
+            suite: core
+          - name: WrenOptRecurrencesExt
+            suite: recurrences
+            packages: ComposableRecurrences
+          - name: WrenOptDelaysExt
+            suite: delays
+            packages: ComposableRecurrences CensoredDistributions Distributions
+          - name: WrenOptGammaExt
+            suite: gamma
+            packages: ComposableRecurrences CensoredDistributions Distributions EpiAwareADTools
     env:
       JULIA_NUM_THREADS: '2'
     steps:
@@ -33,10 +49,18 @@ jobs:
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # 3.5.0
         with:
           cache-artifacts: false
-      - name: Test WrenOpt
+      - name: Test ${{ matrix.name }}
+        env:
+          SUITE: ${{ matrix.suite }}
+          PACKAGES: ${{ matrix.packages }}
         shell: julia --startup-file=no --color=yes {0}
         run: |
           using Pkg
           Pkg.activate(; temp=true)
           Pkg.develop([Pkg.PackageSpec(path=p) for p in ("WrenCore", "WrenDists", "WrenOpt")])
-          Pkg.test("WrenOpt")
+          if ENV["SUITE"] == "core"
+              Pkg.test("WrenOpt")
+          else
+              Pkg.add(["Enzyme", "ForwardDiff", split(ENV["PACKAGES"])...])
+              include(joinpath(pwd(), "WrenOpt", "test", "extensions", ENV["SUITE"] * ".jl"))
+          end

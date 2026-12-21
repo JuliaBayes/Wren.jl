@@ -244,13 +244,17 @@ An early `return -Inf` can guard the support. The test stays live at each
 proposal. Unknown calls, ambiguous dispatch and branches that rejoin in
 the middle of a calculation keep the original method.
 
-This rule covers a direct observation or a conditioned array, including a
-conditioned site one `@wren` submodel deep. The actual constructor still runs.
-A submodel uses the prepared code only when its evaluator matches the definition
-WrenOpt inspected. The current rule requires dense `Float64` data and distribution
-fields that are scalars or arrays of the same shape. Reactant uses the original
-density, so that method must already support device tracing. After editing a
-method, call `optimize_model` on the original model again.
+This rule covers direct observations and conditioned arrays inside nested
+`@wren` submodels. For example, a model can sample a panel that samples a
+sensor model with a conditioned vector of readings. WrenOpt follows the
+conditioning through both calls. It stops at recursive calls and skips
+observations that may share storage. The constructors still run. A submodel
+uses the prepared code only when its evaluator matches the inspected definition.
+
+The density rule requires dense `Float64` data and distribution fields that
+are scalars or arrays of the same shape. Reactant uses the original density,
+so that method must already support device tracing. After editing a method,
+call `optimize_model` on the original model again.
 
 ### How does WrenOpt choose a calculation?
 
@@ -689,11 +693,40 @@ then copies column `i` of `A`. With a fixed selection matrix, the native
 evaluator can gather columns directly. This also covers a row of normalized
 weights such as `(w ./ sum(w))' * C`. A small dense product can still be faster.
 
+If a submodel uses a fixed matrix only for its dimensions and one such
+product, WrenOpt can pass the column indices directly. This saves copying
+the dense matrix on each call. An empty column gives zero in the product.
+The public model still takes the original matrix.
+
 For `cumsum(steps * C; dims=2)`, an empty column means that the level stays
 the same. If each step occurs once in order, WrenOpt computes the cumulative
 levels on the short sequence and indexes them by time. It keeps the initial
 zero and all repeated levels. A weighted event or a different step order
 keeps the original accumulation.
+
+### Delays and recurrences
+
+Suppose a report arrives zero, one or two days after an event with
+probabilities `[0.2, 0.3, 0.4]`. The remaining probability falls outside
+the modeled window. For events on the last three days, the shares visible
+by the end are `[0.9, 0.5, 0.2]`. The last day includes only same-day reports.
+
+With ComposableRecurrences loaded, the [recurrence rules](ext/WrenOptRecurrencesExt.jl)
+recognize `Convolution(p)'(ones(rows, days))` and compute those shares from
+one cumulative sum. They retain the order of the additions and the missing
+tail mass. For a single independent stratum, `growth` can solve the scalar
+equation and return its rate in the original one-element vector.
+
+With CensoredDistributions and Distributions loaded, the [delay rule](ext/WrenOptDelaysExt.jl)
+uses each shared boundary once in `delay_masses(d, n)`. It keeps the uniform
+offset within a day and the original binning. It applies to `Float64` Gamma,
+LogNormal, Weibull and Exponential delays with the default unit width.
+When EpiAwareADTools loads, the [Gamma rule](ext/WrenOptGammaExt.jl) also
+reuses the partial first moment at each boundary.
+
+These packages are optional. The rules apply automatically to native Julia
+evaluations. Reactant traces the original operators. Each [extension test](test/extensions)
+runs on its own CI runner with a fresh Julia environment.
 
 ### Symmetry
 

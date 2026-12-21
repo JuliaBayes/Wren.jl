@@ -97,6 +97,12 @@ function fixed_selection(scope, expr, cumulative)
     else
         simple_argument(A) && parameter_shape(scope, A) != () || return nothing
     end
+    columns = selection_columns(data, cumulative)
+    columns === nothing && return nothing
+    return :($selected_product($(syntax(A)), $C, $(QuoteNode(columns)), $cumulative))
+end
+
+function selection_columns(data, cumulative; allow_empty=false)
     columns = Vector{Int}(undef, size(data, 2))
     level = 0
     for j in axes(data, 2)
@@ -113,12 +119,12 @@ function fixed_selection(scope, expr, cumulative)
             end
             columns[j] = level
         else
-            iszero(row) && return nothing
+            iszero(row) && !allow_empty && return nothing
             columns[j] = row
         end
     end
     cumulative && level != size(data, 1) && return nothing
-    return :($selected_product($(syntax(A)), $C, $(QuoteNode(columns)), $cumulative))
+    return columns
 end
 
 function selected_product(A, C, columns, cumulative)

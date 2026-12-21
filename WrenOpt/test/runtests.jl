@@ -25,6 +25,23 @@ end
     return y
 end
 
+@wren function panel_sum(μ)
+    rows = (noise ~ residuals(μ))
+    return sum(rows)
+end
+
+@wren function group_weights(C)
+    @iid w ~ Exponential() size=size(C, 1)
+    return (w ./ sum(w))' * C
+end
+
+struct FirstEntry end
+Base.:*(::FirstEntry, C::Matrix{Float64}) = C[1, 1]
+
+@wren function custom_product(C)
+    return FirstEntry() * C
+end
+
 struct Threshold{T}
     mean::T
 end
@@ -1627,6 +1644,35 @@ end
         @test typeof(before) === typeof(after)
         @test return_value(before) ≈ return_value(after)
         @test WrenOpt.selected_product(I, groups, Int[], false) == groups
+
+        @wren function grouped(C)
+            y = (group ~ group_weights(C))
+            @addloglikelihood -sum(abs2, y)
+            return y
+        end
+        @wren function changed(C)
+            change_first!(C)
+            group ~ group_weights(C)
+        end
+        @wren function custom(C)
+            x = (group ~ custom_product(C))
+            return x
+        end
+        # A day with no event contributes zero. Reusing the same evaluator
+        # with different event dates must select the new columns.
+        first_fit = grouped(events)
+        fast = check_model(first_fit)
+        other = grouped(reverse(events; dims=2))
+        next = check_model(other)
+        for (m, f) in ((first_fit, fast), (other, next))
+            p = parameters(m, Xoshiro(21))
+            @test return_value(simulate(f, p)) == return_value(simulate(m, p))
+        end
+        for m in (changed(events), grouped(0.5 .* events))
+            @test optimize_model(m) === m
+        end
+        m = custom(groups)
+        @test return_value(simulate(optimize_model(m))) == return_value(simulate(m)) == 1.0
     end
 
     @testset "Shared negative binomial shape" begin
@@ -1683,6 +1729,11 @@ end
             rows ~ residuals(slope)
             return slope
         end
+        @wren function panels()
+            slope ~ Normal()
+            total = abs2(batch ~ panel_sum(slope))
+            return total
+        end
         @wren function measured_penalty(y)
             μ ~ Normal()
             @observe y ~ ShiftedPenalty(μ, 2.0)
@@ -1706,6 +1757,14 @@ end
         other = (; rows=(; y=y .+ 0.25))
         @test logjoint(fast | other, point) ≈ logjoint(m | other, point)
         @test logjoint(optimize_model(m | other), point) ≈ logjoint(m | other, point)
+        nested = panels() | (; batch=(; noise=(; y)))
+        prepared = check_model(nested)
+        p = parameters(nested, Xoshiro(17))
+        @test return_value(simulate(prepared, p)) == abs2(sum(y))
+        replacement = (; batch=(; noise=(; y=y .+ 0.25)))
+        @test logjoint(prepared | replacement, p) ≈ logjoint(nested | replacement, p)
+        shared = panels() | (; batch=(; noise=(; y)), other=y)
+        @test optimize_model(shared) === shared
         direct = residuals(0.7) | (; y)
         trace = check_model(direct)
         @test return_value(simulate(trace, VarNamedTuple(σ=1.5))) == y

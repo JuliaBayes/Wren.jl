@@ -1,39 +1,44 @@
-# Inspect only the density at an otherwise opaque call. Its observations
-# must be independent of other blocked statements that could change them.
+# An opaque statement can contain a Wren submodel or a known operator.
+# Rewrite the call in place. Never move work across the enclosing statement.
 function trace_blocked!(stmts, scope, original, parts)
+    operators = Base.get_extension(@__MODULE__, :WrenOptRecurrencesExt) !== nothing
+    designs = any(x -> x isa Matrix{Float64}, values(scope.args))
     independent = nothing
     for i in eachindex(original)
         parts.blocked[i] || continue
-        site = stmts[i] = original[i]
-        site isa Union{Observe,Sample} &&
-        site.lhs isa Symbol &&
-        isexpr(site.rhs, :call) &&
-        simple_argument(site.rhs) || continue
-        name = site.lhs
-        if site isa Observe
+        stmt = stmts[i] = original[i]
+        if stmt isa Observe
+            name = stmt.lhs
+            name isa Symbol &&
             length(get(parts.users, name, ())) == 1 &&
             !haskey(scope.conditioned, name) &&
-            !WrenCore.occurs_in_expr(syntax(site.rhs), name) || continue
-            stmts[i] = trace_density(scope, site, get(scope.args, name, nothing))
-            continue
+            !WrenCore.occurs_in_expr(syntax(stmt.rhs), name) || continue
+            reduced = trace_density(scope, stmt, get(scope.args, name, nothing))
+        else
+            operators || designs || !isempty(scope.conditioned) || continue
+            if independent === nothing
+                independent = independent_data(scope.conditioned)
+            end
+            inputs = designs ? (; original, parts, i) : nothing
+            ctx = (; writes=parts.writes, independent, operators, inputs, path=())
+            reduced = trace_expr(scope, stmt, ctx)
         end
-        get(parts.writes, name, 0) == 1 && !haskey(scope.args, name) || continue
-        data = get(scope.conditioned, name, nothing)
-        data isa Union{NamedTuple,Array{Float64}} || continue
-        independent === nothing && (independent = independent_data(scope.conditioned))
-        independent || continue
-        stmts[i] =
-            data isa NamedTuple ? trace_child(scope, site, data) :
-            trace_density(scope, site, data)
+        stmts[i] = native_rewrite(scope, stmt, reduced)
     end
     return stmts
 end
 
+function native_rewrite(scope, stmt, reduced)
+    stmt === reduced && return stmt
+    return Rewrite(stmt, reduced, scope, :($(!)($(WD.within_compile)())))
+end
+
 # Conditioned arrays can alias each other across submodel boundaries.
-function independent_data(conditioned)
-    arrays = AbstractArray[]
-    for value in values(conditioned)
-        for x in (value isa NamedTuple ? values(value) : (value,))
+function independent_data(conditioned, arrays=AbstractArray[])
+    for x in values(conditioned)
+        if x isa NamedTuple
+            independent_data(x, arrays) || return false
+        else
             plain_data(x) || return false
             x isa AbstractArray || continue
             any(a -> Base.mightalias(a, x), arrays) && return false
@@ -42,6 +47,165 @@ function independent_data(conditioned)
     end
     return true
 end
+
+# Extensions match the actual Julia callable. Unknown calls, including
+# their argument order and side effects, stay in the model.
+native_operation(f, scope, expr) = expr
+
+# Delay laws share a fallback. The optional Gamma rule also needs an
+# AD-aware CDF, which older censoring packages do not load.
+unit_masses(f, d, n) = f(d, n)
+
+function positional_call(x, n)
+    return isexpr(x, :call, n+1) && all(Iterators.drop(x.args, 1)) do a
+        !(a isa Union{Expr,WrenExpr} && a.head in (:parameters, :kw, :...))
+    end
+end
+
+function trace_expr(scope, x, ctx)
+    if x isa Sample
+        name = x.lhs
+        name isa Symbol && isexpr(x.rhs, :call) && simple_argument(x.rhs) || return x
+        data = get(scope.conditioned, name, NamedTuple())
+        if haskey(scope.conditioned, name)
+            ctx.independent && get(ctx.writes, name, 0) == 1 && !haskey(scope.args, name) ||
+                return x
+            data isa NamedTuple || return trace_density(scope, x, data)
+        end
+        ctx.operators ||
+            (isempty(ctx.path) && ctx.inputs !== nothing) ||
+            !isempty(data) ||
+            return x
+        return trace_child(scope, x, data, ctx)
+    end
+    return map_calls(x) do call
+        call isa Sample && return trace_expr(scope, call, ctx)
+        if ctx.operators && call.head === :call
+            return native_operation(binding(scope, first(call.args)), scope, call)
+        end
+        return call
+    end
+end
+
+function map_calls(f, x)
+    if x isa ReturnStatement || x isa AddLogLikelihood
+        expr = map_calls(f, x.expr)
+        expr === x.expr && return x
+        return x isa ReturnStatement ? ReturnStatement(expr) :
+               AddLogLikelihood(x.name, expr)
+    elseif x isa Sample
+        return f(x)
+    elseif x isa WrenExpr && x.head in (:(=), :call, :., :tuple, :parameters, :kw)
+        out = f(x)
+        out === x || return out
+        args = nothing
+        for i in eachindex(x.args)
+            x.head === :(=) && i == 1 && continue
+            a = x.args[i]
+            (a isa WrenExpr || a isa Sample) || continue
+            b = map_calls(f, a)
+            a === b && continue
+            args === nothing && (args = Any[x.args...])
+            args[i] = b
+        end
+        args === nothing || return WrenExpr(x.head, args)
+    end
+    return x
+end
+
+# Wren copies a matrix when constructing a submodel and can copy it again
+# during differentiation. Share the read-only column plan instead.
+struct ColumnPlan <: AbstractMatrix{Float64}
+    matrix::Matrix{Float64}
+    columns::Vector{Int}
+    masked::Bool
+end
+Base.copy(c::ColumnPlan) = c
+Base.size(c::ColumnPlan) = size(c.matrix)
+Base.getindex(c::ColumnPlan, i::Int, j::Int) = c.matrix[i, j]
+
+# An unknown left operand may have a method specific to Matrix. Give that
+# method its own dense copy, just as the original constructor would.
+column_product(f, a, c) = f(a, c)
+column_product(f, a, c::ColumnPlan) = f(a, copy(c.matrix))
+function column_product(
+    ::typeof(*),
+    a::Union{Matrix{Float64},Adjoint{Float64,Vector{Float64}}},
+    c::ColumnPlan,
+)
+    c.masked || return selected_product(a, c.matrix, c.columns, false)
+    size(a, 2) == size(c, 1) && all(selectable, a) || return a * c.matrix
+    if a isa Matrix
+        return [iszero(j) ? 0.0 : a[i, j] for i in axes(a, 1), j in c.columns]
+    end
+    return adjoint([iszero(j) ? 0.0 : parent(a)[j] for j in c.columns])
+end
+
+# A matrix passed to a submodel may occur in other expressions, such as
+# size(X,2). Accept shape reads, but no aliases or other consumers.
+function design_reads(scope, x, name)
+    x === name && return false
+    x isa Expr || return true
+    if isexpr(x, :call, 3)
+        f, a, b = x.args
+        a === name && b isa Int && binding(scope, f) === size && return true
+    elseif isexpr(x, :call, 4) && first(x.args) === column_product && last(x.args) === name
+        return design_reads(scope, x.args[3], name)
+    end
+    return all(a -> design_reads(scope, a, name), x.args)
+end
+
+function child_selections!(reduced, scope, site, ctx, child, f)
+    ctx.inputs !== nothing && isempty(ctx.path) || return site
+    (; original, parts, i) = ctx.inputs
+    callee = first(site.rhs.args)
+    callee isa Symbol && !haskey(parts.writes, callee) || return site
+    haskey(parts.writes, :size) && return site
+    args = nothing
+    for (j, name) in enumerate(keys(child.args))
+        arg = site.rhs.args[j+1]
+        arg isa Symbol && !haskey(parts.writes, arg) && !haskey(scope.conditioned, arg) ||
+            continue
+        matrix = fixed(scope, arg)
+        matrix isa Matrix{Float64} && 4 <= size(matrix, 1) <= size(matrix, 2) || continue
+        haskey(child.conditioned, name) && continue
+        symbol_count(syntax(original[i]), arg) == 1 || continue
+        all(
+            j -> j == i || design_reads(scope, syntax(original[j]), arg),
+            get(parts.users, arg, ()),
+        ) || continue
+        # The child may read the matrix once in a product. Check every
+        # other read after marking this use. A second product could see
+        # mutations made by a custom multiplication method.
+        found = Ref(false)
+        candidate = map(reduced) do s
+            map_calls(s) do x
+                if !found[] &&
+                   positional_call(x, 2) &&
+                   last(x.args) === name &&
+                   binding(child, first(x.args)) === (*)
+                    found[] = true
+                    return WrenExpr(:call, Any[column_product, x.args...])
+                end
+                return x
+            end
+        end
+        found[] && all(s -> design_reads(child, syntax(s), name), candidate) || continue
+        columns = selection_columns(matrix, false; allow_empty=true)
+        columns === nothing && continue
+        args === nothing && (args = syntax(site.rhs).args)
+        args[j+1] = QuoteNode(ColumnPlan(copy(matrix), columns, any(iszero, columns)))
+        copyto!(reduced, candidate)
+    end
+    args === nothing && return site
+    return WrenCore._with_rhs(
+        site,
+        Expr(:if, :($callee === $f), Expr(:call, args...), syntax(site.rhs)),
+    )
+end
+
+symbol_count(x, name) = Int(x === name)
+symbol_count(x::Expr, name) = sum(a -> symbol_count(a, name), x.args; init=0)
 
 # Read a single ordinary method without running its body or a generator.
 # A model call and a density method can both depend on dynamic dispatch.
@@ -80,13 +244,24 @@ function with_evaluator(m::Model{A,C,F}, plan::ChildEvaluator{F}) where {A,C,F}
     )
 end
 
-function trace_child(scope, site, data)
+function trace_child(scope, site, data, ctx)
     f = binding(scope, first(site.rhs.args))
-    f isa Function && Base.issingletontype(typeof(f)) || return site
+    f isa Function && Base.issingletontype(typeof(f)) && !known_function(f) || return site
+    any(g -> g === f, ctx.path) && return site
     n = length(site.rhs.args) - 1
     code = single_body(f, NTuple{n,Any})
     code === nothing && return site
     isempty(code) && return site
+    # A default positional argument lowers to a call of the same function
+    # with more arguments. Inspect the target without evaluating the default.
+    if length(code) > 1 && isexpr(code[end-1], :call)
+        call = code[end-1]
+        if first(call.args) === Core.SlotNumber(1) && length(call.args) > n+1
+            n = length(call.args)-1
+            code = single_body(f, NTuple{n,Any})
+            (code === nothing || isempty(code)) && return site
+        end
+    end
     names = first(code)
     names isa NTuple{n,Symbol} && allunique(names) || return site
     constructors = filter(
@@ -100,29 +275,30 @@ function trace_child(scope, site, data)
     args = NamedTuple{names}(ntuple(_ -> nothing, n))
     child = Scope(mod, args, data, scope.aggressive, false)
     original = stmts.stmts
-    all(s -> scan_statement!(child, s), original) || return site
+    scanned = all(s -> scan_statement!(child, s), original)
+    # Building a new evaluator would expand an unknown macro a second time.
+    scanned || !any(s -> hidden_bindings(syntax(s)), original) || return site
     reduced = copy(original)
-    for (i, s) in pairs(original)
-        s isa Sample &&
-        s.lhs isa Symbol &&
-        !haskey(args, s.lhs) &&
-        isexpr(s.rhs, :call) &&
-        simple_argument(s.rhs) || continue
-        y = observations(child, s, s.lhs)
-        y isa Array && length(y) > 1 || continue
-        reduced[i] = trace_density(child, s, y)
+    if length(site.rhs.args) == n+1
+        site = child_selections!(reduced, scope, site, ctx, child, f)
+    end
+    next = (;
+        writes=child.writes,
+        independent=scanned,
+        operators=ctx.operators,
+        inputs=nothing,
+        path=(ctx.path..., f),
+    )
+    for (i, s) in pairs(reduced)
+        expr = trace_expr(child, s, next)
+        reduced[i] = native_rewrite(child, s, expr)
     end
     all(i -> original[i] === reduced[i], eachindex(original)) && return site
     evaluate = prepare_evaluator((; args, mod), original, reduced, child)
     F = typeof(only(evaluators).args[2])
     plan = ChildEvaluator{F,typeof(evaluate)}(evaluate)
     rhs = :($with_evaluator($(syntax(site.rhs)), $(QuoteNode(plan))))
-    return Rewrite(
-        site,
-        WrenCore._with_rhs(site, rhs),
-        scope,
-        :($(!)($(WD.within_compile)())),
-    )
+    return WrenCore._with_rhs(site, rhs)
 end
 
 # A field can hold a scalar or one value per observation. Hoist scalar
@@ -261,6 +437,7 @@ end
 
 function trace_density(scope, site, y)
     y isa Array{Float64} && length(y) > 1 || return site
+    isexpr(site.rhs, :call) && simple_argument(site.rhs) || return site
     D = binding(scope, first(site.rhs.args))
     D isa Type &&
     Base.unwrap_unionall(D) isa DataType &&
@@ -295,10 +472,5 @@ function trace_density(scope, site, y)
             end
         end
     )
-    return Rewrite(
-        site,
-        WrenCore._with_rhs(site, rhs),
-        scope,
-        :($(!)($(WD.within_compile)())),
-    )
+    return WrenCore._with_rhs(site, rhs)
 end

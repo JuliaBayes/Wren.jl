@@ -35,6 +35,8 @@ function Scope(mod, args, conditioned, aggressive, drop_constants)
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
+plain_observations(x) = plain_data(x)
+plain_observations(x::NamedTuple) = all(plain_observations, values(x))
 
 # A return in a branch can make even a literal likelihood term depend on
 # the parameters. Copies of conditioned arrays can also switch paths when
@@ -62,11 +64,7 @@ function analyze(
     partial || (plain && all(plain_data, values(args))) || return nothing
     # Unknown conditioned objects may not support copying. They and any
     # potentially aliased observations remain on the original path.
-    nested =
-        plain || all(
-            v -> plain_data(v) || (v isa NamedTuple && all(plain_data, values(v))),
-            values(conditioned),
-        )
+    nested = plain || plain_observations(conditioned)
     snapshot = nested ? deepcopy(conditioned) : conditioned
     drop_constants = aggressive && isbits(conditioned) && !early_return
     scope = Scope(mod, args, snapshot, aggressive, drop_constants)

@@ -12,11 +12,26 @@ Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 WrenCore = "008b59e7-bbda-4991-901b-b08f5cfc584d"
 WrenDists = "2ad4af40-d7c9-42b2-92b0-e09d37d1e75a"
 
+[weakdeps]
+CensoredDistributions = "b2eeebe4-5992-4301-9193-7ebc9f62c855"
+ComposableRecurrences = "4e7e49c6-d082-4112-9a58-49588f39a74b"
+Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+EpiAwareADTools = "908e2895-a690-4874-a954-ca006cb9734d"
+
 [sources]
 WrenCore = {path = "../WrenCore"}
 WrenDists = {path = "../WrenDists"}
 
+[extensions]
+WrenOptDelaysExt = ["ComposableRecurrences", "CensoredDistributions", "Distributions"]
+WrenOptGammaExt = ["ComposableRecurrences", "Distributions", "EpiAwareADTools"]
+WrenOptRecurrencesExt = "ComposableRecurrences"
+
 [compat]
+CensoredDistributions = "0.2.22, 0.3"
+ComposableRecurrences = "0.2, 0.3"
+Distributions = "0.25"
+EpiAwareADTools = "0.2.4"
 LinearAlgebra = "1"
 Plaice = "0.1.4"
 SparseArrays = "1"
