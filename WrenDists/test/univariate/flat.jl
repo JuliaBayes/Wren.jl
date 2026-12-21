@@ -39,7 +39,7 @@ end
     @test rand(WrenDists.Flat{Float32}(), 3) isa Vector{Float32}
 end
 
-if RUN_REACTANT
+@static if RUN_REACTANT
     # https://github.com/JuliaBayes/Wren.jl/issues/451
     @testset "Flat: iid rand with Reactant" begin
         d = WrenDists.Independent(WrenDists.Repeated(WrenDists.Flat(), (3, 4)))
