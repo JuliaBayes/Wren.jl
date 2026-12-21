@@ -108,7 +108,8 @@ function selection_columns(data, cumulative; allow_empty=false)
     for j in axes(data, 2)
         row = 0
         for i in axes(data, 1)
-            iszero(data[i, j]) && continue
+            # A compressed matrix must reproduce the sign of each entry.
+            data[i, j] === 0.0 && continue
             isone(data[i, j]) && iszero(row) || return nothing
             row = i
         end

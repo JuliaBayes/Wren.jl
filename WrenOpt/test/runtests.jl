@@ -35,6 +35,11 @@ end
     return (w ./ sum(w))' * C
 end
 
+@wren function group_effects(C)
+    @iid effects ~ Normal() size=(2, size(C, 1))
+    return effects * C
+end
+
 struct FirstEntry end
 Base.:*(::FirstEntry, C::Matrix{Float64}) = C[1, 1]
 
@@ -1650,6 +1655,11 @@ end
             @addloglikelihood -sum(abs2, y)
             return y
         end
+        @wren function projected(C)
+            y = (group ~ group_effects(C))
+            @addloglikelihood -sum(abs2, y)
+            return y
+        end
         @wren function changed(C)
             change_first!(C)
             group ~ group_weights(C)
@@ -1673,6 +1683,16 @@ end
         end
         m = custom(groups)
         @test return_value(simulate(optimize_model(m))) == return_value(simulate(m)) == 1.0
+        # Repeated columns contribute to the same entry in the gradient.
+        m = projected(hcat(events, events))
+        fast = check_model(m)
+        # An infinite effect still multiplies the zeros in the dense product.
+        p = parameters(m, Xoshiro(21))
+        p[@vn(group.effects)][1, 1] = Inf
+        @test isequal(return_value(simulate(fast, p)), return_value(simulate(m, p)))
+        signed = copy(events)
+        signed[1, 1] = -0.0
+        @test return_value(simulate(optimize_model(custom(signed)))) === -0.0
     end
 
     @testset "Shared negative binomial shape" begin

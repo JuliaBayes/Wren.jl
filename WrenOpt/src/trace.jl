@@ -116,27 +116,44 @@ end
 # Wren copies a matrix when constructing a submodel and can copy it again
 # during differentiation. Share the read-only column plan instead.
 struct ColumnPlan <: AbstractMatrix{Float64}
-    matrix::Matrix{Float64}
+    rows::Int
     columns::Vector{Int}
-    masked::Bool
 end
 Base.copy(c::ColumnPlan) = c
-Base.size(c::ColumnPlan) = size(c.matrix)
-Base.getindex(c::ColumnPlan, i::Int, j::Int) = c.matrix[i, j]
+Base.size(c::ColumnPlan) = (c.rows, length(c.columns))
+function Base.getindex(c::ColumnPlan, i::Int, j::Int)
+    checkbounds(c, i, j)
+    return Float64(i == c.columns[j])
+end
 
-# An unknown left operand may have a method specific to Matrix. Give that
-# method its own dense copy, just as the original constructor would.
+# An identity link reshapes a view of the sampler vector for an @iid site.
+# Other array types may have their own method for multiplication by Matrix.
+const ParameterMatrix = Union{
+    Matrix{Float64},
+    Base.ReshapedArray{
+        Float64,
+        2,
+        <:SubArray{Float64,1,Vector{Float64},Tuple{UnitRange{Int}}},
+    },
+}
 column_product(f, a, c) = f(a, c)
-column_product(f, a, c::ColumnPlan) = f(a, copy(c.matrix))
+column_product(f, a, c::ColumnPlan) = f(a, Matrix(c))
 function column_product(
     ::typeof(*),
-    a::Union{Matrix{Float64},Adjoint{Float64,Vector{Float64}}},
+    a::Union{ParameterMatrix,Adjoint{Float64,Vector{Float64}}},
     c::ColumnPlan,
 )
-    c.masked || return selected_product(a, c.matrix, c.columns, false)
-    size(a, 2) == size(c, 1) && all(selectable, a) || return a * c.matrix
-    if a isa Matrix
-        return [iszero(j) ? 0.0 : a[i, j] for i in axes(a, 1), j in c.columns]
+    size(a, 2) == c.rows && all(selectable, a) || return a * Matrix(c)
+    if a isa ParameterMatrix
+        # A two-dimensional comprehension makes Enzyme save iterator state.
+        out = Matrix{Float64}(undef, size(a, 1), size(c, 2))
+        for t in eachindex(c.columns)
+            j = c.columns[t]
+            for i in axes(a, 1)
+                out[i, t] = iszero(j) ? 0.0 : a[i, j]
+            end
+        end
+        return out
     end
     return adjoint([iszero(j) ? 0.0 : parent(a)[j] for j in c.columns])
 end
@@ -194,7 +211,7 @@ function child_selections!(reduced, scope, site, ctx, child, f)
         columns = selection_columns(matrix, false; allow_empty=true)
         columns === nothing && continue
         args === nothing && (args = syntax(site.rhs).args)
-        args[j+1] = QuoteNode(ColumnPlan(copy(matrix), columns, any(iszero, columns)))
+        args[j+1] = QuoteNode(ColumnPlan(size(matrix, 1), columns))
         copyto!(reduced, candidate)
     end
     args === nothing && return site

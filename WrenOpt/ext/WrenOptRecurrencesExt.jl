@@ -45,7 +45,14 @@ function window_mass(
     rows > 0 && days > 0 && !isempty(c.kernel) || return c'(f(rows, days))
     # Match the lag order even when a later branch tests the returned mass.
     sums = accumulate(+, c.kernel; init=0.0)
-    return [sums[min(i, length(sums))] for _ in 1:rows, i in days:-1:1]
+    out = Matrix{Float64}(undef, rows, days)
+    for t in 1:days
+        mass = sums[min(days - t + 1, length(sums))]
+        for i in 1:rows
+            out[i, t] = mass
+        end
+    end
+    return out
 end
 
 end

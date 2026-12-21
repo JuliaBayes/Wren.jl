@@ -693,10 +693,14 @@ then copies column `i` of `A`. With a fixed selection matrix, the native
 evaluator can gather columns directly. This also covers a row of normalized
 weights such as `(w ./ sum(w))' * C`. A small dense product can still be faster.
 
-If a submodel uses a fixed matrix only for its dimensions and one such
-product, WrenOpt can pass the column indices directly. This saves copying
-the dense matrix on each call. An empty column gives zero in the product.
-The public model still takes the original matrix.
+If a submodel uses `C` only for its dimensions and one such product, WrenOpt
+stores one index per column. Zero denotes an empty column. For example,
+`@iid effects ~ Normal() size=(2, size(C, 1))` gives two effects per group.
+The product `effects * C` can read them directly from the sampler vector.
+Repeated columns contribute to the same gradient entry.
+
+The public model still takes the original matrix. If a custom multiplication
+method needs a dense matrix, WrenOpt reconstructs it from the indices.
 
 For `cumsum(steps * C; dims=2)`, an empty column means that the level stays
 the same. If each step occurs once in order, WrenOpt computes the cumulative
