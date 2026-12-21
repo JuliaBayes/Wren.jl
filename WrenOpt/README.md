@@ -168,98 +168,50 @@ They use the same coordinate map when noncentering applies.
 
 ## Which calculations can disappear?
 
-A model can convert fixed observations before scoring them.
+For fixed Fahrenheit readings `f`, a model might compute `y = to_celsius.(f)` before scoring a Normal likelihood.
+WrenOpt can convert once when Julia proves the scalar call deterministic, free of side effects and unable to throw.
+A sampled calibration still runs at every proposal.
 
-```julia
-to_celsius(x) = (x - 32) * (5 / 9)
-
-@wren function thermometer(f)
-    μ ~ Normal(666.0, 5.0)
-    σ ~ Exponential()
-    y = to_celsius.(f)
-    for i in eachindex(y)
-        @observe y[i] ~ Normal(μ, σ)
-    end
-end
-
-raw = thermometer([1227.2, 1227.2, 1232.6])
-fast = optimize_model(raw)
-point = VarNamedTuple(μ=665.0, σ=1.0)
-@assert loglikelihood(fast, point) ≈ loglikelihood(raw, point)
-```
-
-The loop only needs `y` to score the observations. WrenOpt converts the readings during setup,
-computes the same Normal summary and removes the conversion from repeated scoring.
-This works for ordinary elementwise functions on fixed numeric arrays when Julia can establish
-that the scalar call is deterministic, has no side effects and cannot throw.
-A calibration that depends on a sampled parameter must run at every proposal.
-
-The model's return value matters. Replacing the loop with a final `@observe @iid y ~ Normal(μ, σ)`
-also **returns the converted array**. WrenOpt can summarize the likelihood, but it keeps the
-conversion to produce a fresh array. If the intended result is `nothing`, write `return nothing`
-after the observation. The optimizer can then remove the conversion too.
+The last expression matters. A final `@observe @iid y ~ Normal(μ, σ)` returns a fresh array, so the conversion stays.
+An observation loop or explicit `return nothing` lets WrenOpt remove it when the score is its only reader.
 
 ## How the rewrite works
 
- 1. [Analysis](src/analysis.jl) records assignments and reads before resolving names. A local variable named `Normal` can hide the distribution constructor.
- 2. [Matching](src/rewrite.jl) checks which observations a loop visits and which distribution parameters it shares. A loop over a subset needs its own calculation.
- 3. [Summarization](src/statistics.jl) separates data preparation from the score at a new parameter value. [Pruning](src/simplify.jl) removes work only when its result is unused and its removal is safe.
- 4. [Evaluation](src/WrenOpt.jl) lets WrenCore generate its usual evaluator. A custom accumulator can request individual observations. The evaluator keeps the original statements for that case and for changes in conditioning.
+ 1. [Analysis](src/analysis.jl) records reads and writes before resolving names. A local `Normal` can hide the constructor.
+ 2. [Matching](src/rewrite.jl) checks which rows a loop visits and which parameters they share.
+ 3. [Summarization](src/statistics.jl) separates fixed data from the score. [Pruning](src/simplify.jl) removes unused work when safe.
+ 4. [Evaluation](src/WrenOpt.jl) keeps the original statements for changes in conditioning and accumulators that need individual sites.
 
-The optimized model keeps the arguments, sites, tracked quantities and return values.
-The default also keeps the sampler coordinates and absolute scores.
-The private evaluator type can change. Floating-point reductions can differ in their last digits.
-The [model tests](test/runtests.jl) compare values and gradients at matching points.
-For noncentered effects, they differentiate the original model composed with the inverse map and its Jacobian.
+The model keeps its arguments, sites, tracked quantities and return values. The default also keeps sampler coordinates and absolute scores.
+The private evaluator type can change. Reductions can round differently. The [tests](test/runtests.jl) compare values and gradients at matching points.
+For noncentered effects the comparison includes the inverse map and its Jacobian.
 
-A model that passes the initial scan needs no separate graph traversal.
-Otherwise WrenOpt connects statements that share a binding or potentially aliased data.
-It follows those edges from unsupported statements and optimizes the independent regions.
-For example, a model
-can return a string label and call a helper on a sampled mean. Neither prevents
-WrenOpt from summarizing a separate vector of readings. If the helper receives
-the vector itself, it might change those readings. WrenOpt leaves that calculation
-and its aliases alone. A macro with hidden dependencies can still prevent the
-whole rewrite. Exact inference requires all factors to be accounted for.
+Only a failed initial scan needs a separate graph traversal. WrenOpt links statements through shared names and possible aliases.
+An unknown helper that reads a sampled mean can coexist with a summary of the readings.
+Pass the readings to that helper and it might change them. WrenOpt leaves that region alone.
+Macros with hidden dependencies can prevent the whole rewrite. Exact inference requires all factors to match.
 
 ### Can WrenOpt see inside a custom likelihood?
 
-The model graph contains a call to a distribution constructor. The arithmetic
-can live in a separate `logdensityof` method. For example, a density for a
-vector of LogNormal observations might contain the following sum.
+Consider a `logdensityof` method that scores a vector of LogNormal observations.
 
 ```julia
 sum(@. -0.5 * abs2((log(y) - μ) / σ) - log(y) - log(σ) - 0.9189385332046727)
 ```
 
-With fixed observations, `log(y)` depends only on the data. A scalar
-`log(σ)` changes once per proposal. The squared residual changes on every row.
-The [tracer](src/trace.jl) separates those three costs. The native evaluator
-can accumulate the terms directly and skip allocating a vector of scores.
+The [tracer](src/trace.jl) reads the lowered Julia code for one method. It can compute `log(y)` at setup, `log(σ)` once per proposal
+and the squared residual per row. The native evaluator sums the terms without allocating a vector of scores.
 
-At setup WrenOpt reads Julia's lowered code for a single method. It follows
-field reads, arithmetic and a short list of functions through a broadcast
-and a final sum. A scalar comparison can choose between two such returns.
-An early `return -Inf` can guard the support. The test stays live at each
-proposal. Unknown calls, ambiguous dispatch and branches that rejoin in
-the middle of a calculation keep the original method.
+It follows field reads and supported arithmetic through a broadcast and sum. A scalar test can select two returns or guard
+the support with `return -Inf`. Ambiguous dispatch, unknown calls and branches that rejoin mid-calculation keep the original method.
 
-This rule covers direct observations and conditioned arrays inside nested
-`@wren` submodels. For example, a model can sample a panel that samples a
-sensor model with a conditioned vector of readings. WrenOpt follows the
-conditioning through both calls. It stops at recursive calls and skips
-observations that may share storage. The constructors still run. A submodel
-uses the prepared code only when its evaluator matches the inspected definition.
-
-The density rule requires dense `Float64` data and distribution fields that
-are scalars or arrays of the same shape. Reactant uses the original density,
-so that method must already support device tracing. After editing a method,
-call `optimize_model` on the original model again.
+The rule needs dense `Float64` data and scalar or matching array fields. It follows conditioned observations through nested
+`@wren` calls, skips possible aliases and stops at recursion. Constructors still run. The submodel evaluator must match the inspected definition.
+Reactant traces the original method. After editing a method, optimize the original model again.
 
 ### How does WrenOpt choose a calculation?
 
-WrenOpt rewrites a likelihood sum until no local rule applies. For example,
-the following steps all happen during one call to `optimize_model`.
+WrenOpt applies local rules until none match. Each step removes work. For real data, squaring removes the sign and gives a nonnegative result.
 
 ```julia
 sum(abs, abs2.(abs.(y .- μ)))
@@ -267,22 +219,10 @@ sum(abs2, abs.(y .- μ))
 sum(abs2, y .- μ)
 ```
 
-A square is nonnegative, and squaring a real difference removes its sign.
-The last line needs only the count, mean and centered sum of squares of `y`.
-Two successive squares would give a fourth power, so that rule stops.
+The last line uses the [centered summary](#one-likelihood-two-ways). Two squares would give a fourth power, so the rule stops there.
+In `sum(exp.(abs.(log.(x)) .- t))`, folding the fixed maps exposes a [shared shift](#explicit-likelihood-terms-and-repeated-calculations).
 
-A fixed input can expose another rule too. In `sum(exp.(abs.(log.(x)) .- t))`,
-folding the logarithms exposes the absolute values, then the common shift.
-Only one exponential remains per proposal. Each step removes an operation.
-WrenOpt leaves unrelated statements and their summaries alone. It never needs
-to build a graph of all equivalent expressions.
-
-A fixed Boolean argument can also guard a regression, as in `if !prior_only`.
-WrenOpt keeps the condition and optimizes the active branch. A skipped branch
-can contain data that would fail a dimension check.
-
-When a proposal decides the branch, WrenOpt can prepare both likelihoods.
-For example, consider observations with a scale that depends on the sign of a latent mean.
+For a fixed switch such as `if !prior_only`, WrenOpt prepares only the active branch. A switch that depends on a draw needs both paths.
 
 ```julia
 if μ > 0
@@ -293,104 +233,53 @@ end
 return μ
 ```
 
-The same count, mean and residual sum of squares work on either side of zero.
-The [branch rule](src/rewrite.jl) can select the scale with `ifelse` and score
-one summary. This also lets Reactant trace the comparison. The rule requires
-two fixed scalar alternatives and a shared likelihood whose return value is unused.
+Both branches use the same summary. When only a fixed scalar differs and the observation's result is unused,
+the [branch rule](src/rewrite.jl) selects the scale with `ifelse`, which Reactant can trace.
+For distinct blocks the native evaluator keeps the `if` and each branch's normalizer, even in aggressive mode.
+Dropping it could change the odds across the threshold. Changes to the set of latent variables keep the original branch.
 
-For distinct observation blocks, the native evaluator keeps the `if` and runs
-only the selected block. The two paths can have different normalizing constants.
-Dropping those constants would change the posterior odds across the threshold.
-WrenOpt keeps them even with `aggressive=true`. The branch rule leaves changes
-to the set of latent variables alone.
-
-For small binary regressions, a [fixed-size dot product](src/predictors.jl)
-avoids allocating both the predictor and its reverse-mode derivative.
-For larger designs, matrix multiplication usually makes better use of contiguous data.
-When most entries are zero, WrenOpt can store the signed design in sparse
-columns. This also reduces the work in the transpose product during differentiation.
-Building the sparse copy costs time at setup.
-For [Gaussian regression](src/regression.jl), the size **after QR** matters.
-Even a large data set can leave a small triangular product.
-Reactant uses array operations in both cases. These rules use dimensions known
-at setup. They never time user code.
-
-For a categorical likelihood that reads column `j` of `A * B`, only the entry
-for the observed outcome matters. WrenOpt counts how often each entry occurs.
-When the inner dimension is small, it groups these counts by column. The native
-loop can then reuse one column of `B` across several dot products.
+WrenOpt uses dimensions at setup to choose a [fixed-size dot product](src/predictors.jl), a dense product or sparse columns.
+A small binary regression can avoid allocating a predictor and its derivative. Sparse binary designs trade a copy at setup for fewer multiplies in both directions.
+For [Gaussian regression](#gaussian-regression-and-groups) the size after QR matters. Reactant uses array operations. WrenOpt never times user code.
 
 ### What if every observation has a different scale?
 
-Suppose a regression predicts a different log scale for every measurement.
-The [log-scale rules](src/log_scales.jl) recognize both `exp(h[i])` inside a
-loop and a single-use vector `σ = exp.(h)` immediately before it. For a fixed
-location, WrenOpt can subtract the location once. At each proposal it scores
-the standardized residuals and subtracts the log scales.
-
-A stochastic volatility model can use a Student's t likelihood with a fixed
-location `μ`, shared degrees of freedom `ν` and daily scales `exp.(h)`.
-The states can come from individual draws or from `cumsum(s .* steps)`.
-Each day contributes a term involving
+The [log-scale rules](src/log_scales.jl) recognize `exp(h[i])` and a single-use `σ = exp.(h)` before a loop.
+For a Student's t likelihood with fixed location `μ`, shared degrees of freedom `ν` and daily log scales `h`, each day needs
 
 ```math
 \log\left(1+\frac{(y_i-\mu)^2}{\nu\exp(2h_i)}\right)
 =\operatorname{softplus}\left(2\log|y_i-\mu|-\log\nu-2h_i\right).
 ```
 
-WrenOpt stores the log residuals once. A zero residual contributes zero to this term.
-The score still includes the scale term `-sum(h)` and the normalization that depends on `ν`.
-After a range check, the native evaluator can accumulate the steps and score
-each day in one loop. It keeps the original sample sites. A caller that returns
-the scales still gets the full vector. The native rule uses `Float64` and keeps
-the original calculation for extreme scales. Reactant uses Wren's batched
-density or broadcasts the scalar density for an inline scale.
+WrenOpt stores log residuals once. A zero residual contributes zero here. The score still includes `-sum(h)` and the normalizer in `ν`.
+For `h = cumsum(s .* steps)`, a native `Float64` loop can accumulate and score together after a range check.
+Extreme scales keep the original calculation. Returning the scales still produces the full vector.
+Reactant uses Wren's batched density or broadcasts an inline density.
 
-Binary logistic regression uses the same softplus function. In both cases the
-native loop can share one logarithm across 32 observations. It separates the
-positive part of each argument so every factor in the product lies between 1 and 2.
+Here and in binary logistic regression the native loop can share a logarithm across 32 rows.
+Separating each argument's positive part bounds each factor between 1 and 2.
 
-Gamma and InverseGamma use a related rule. With positive observations and
-a shared shape `α`, let `r = log(y[i]) - h[i]` for Gamma. Reverse the sign
-for InverseGamma. Each row contributes `α * r - exp(r) - loggamma(α) - log(y[i])`.
-The data logarithms are fixed and the normalizer is common to all rows.
-Keeping the subtraction inside each row helps preserve small score differences
-when the shape is large.
+Gamma uses `r = log(y[i]) - h[i]`. InverseGamma reverses its sign.
+The row score is `α * r - exp(r) - loggamma(α) - log(y[i])`. Shared shape saves repeated normalizations.
+Keeping the subtraction per row protects small differences at large shapes.
 
 ### What runs once?
 
-Consider a Poisson model with log rate `exp(t) * log(x[i])`, where `x` contains
-fixed positive predictors and `t` is sampled.
+For a Poisson log rate `exp(t) * log(x[i])`, WrenOpt computes the fixed logarithms at setup and `exp(t)` once per proposal.
+Each row still needs a multiplication and a density. Fused broadcasts can share this work and still return fresh arrays.
+An invalid logarithm stays in the model so that setup cannot raise the error early.
 
-  - During setup WrenOpt computes the logarithms of the predictors.
-  - At each proposal it computes `exp(t)` once.
-  - Each row still needs a multiplication and a Poisson log density.
+Independent large summaries can use several Julia threads without changing reduction order.
+Use `optimize_model(model; threaded=false)` for serial setup. Neither choice adds threads to evaluation.
 
-The native loop reads the predictor one element at a time. Reactant can broadcast
-the computation. The same split works inside a fused broadcast such as
-`tanh.(log.(x) .+ exp.(t .+ 0.5))`. The outer expression still creates a fresh array.
-An invalid logarithm stays in the model so that setup does not raise an error early.
+Each live model definition caches its last [native evaluator](src/evaluator.jl) per mode.
+Matching statements reuse the code with fresh summaries. A different rewrite can require compilation.
+**Treat input data as read-only.** Optimize the original model again after changing data, conditioning or a conversion.
+Copying conditioned arrays to a device can select the original statements.
 
-With multiple Julia threads WrenOpt can prepare large independent summaries in
-parallel. Workers read fixed observations and write separate results. The order
-of each reduction and of the model statements stays the same. Use
-`optimize_model(model; threaded=false)` to run setup serially. Neither choice
-adds threads to model evaluation.
-
-The [native evaluator](src/evaluator.jl) takes the summaries as a private input.
-Each live model definition keeps its last evaluator for each mode. New data can
-reuse that code when the generated statements match. For example, changing
-`variance` in `Normal(μ, sqrt(variance))` supplies a new scale to the same code.
-WrenOpt computes fresh summaries from the original model. A different rewrite
-can require new code.
-
-**Treat input data as read-only.** Rebuild from the original model after changing data, conditioning or a conversion function.
-The optimized model retains its inputs. Setup can allocate temporary arrays and new data can trigger compilation.
-
-Time setup separately from repeated calls. If setup costs 5 ms and each gradient saves 10 µs,
-it takes 500 calls to recover the setup cost. Benchmark the backend and data sizes you use.
-Enzyme and Reactant see the same model rewrite. Device transfers and other parts of the model
-can still dominate the time for a gradient.
+Time setup separately. Saving 10 µs per gradient recovers 5 ms of setup in 500 calls.
+Measure on your backend and data sizes. Transfers or other model terms can dominate the cost.
 
 ## Supported likelihoods
 
@@ -484,319 +373,117 @@ The same calculation works for an InverseGamma prior on `t` with scale `t / e[i]
 
 ## Supported model forms
 
-WrenOpt reads Wren's model statements. It recognizes WrenDists observations in
-`@iid`, explicit `iid` calls and single-site loops over all rows, including `@batch`.
-It also precomputes simple reductions such as `maximum(group)` over fixed inputs.
-It leaves calls with unknown effects and possible mutations alone.
-
-Wren evaluates an `@batch` one site at a time. When the body contains only simple
-indexed observations, each site can use its own rule. For example, a Poisson site
-can share a rate while a Binomial site has a different trial count on every row.
-The original batch stays available to accumulators that need the individual observations.
-
-The fallback can affect Julia's type inference. A comprehension for a scale such
-as `e[i] * s` can capture the sampled `s` in a box shared with the optimized branch.
-WrenOpt binds the sample locally in the fallback so Julia can infer the score type.
-
-Even when every row needs a separate score, a loop can share work.
-In `Normal(μ[i], exp(t) * sqrt(sum(abs2, offsets)))`, WrenOpt sums the squared offsets
-at setup and computes the scale once per evaluation. For simple loops with one observation
-and directly indexed vectors, Reactant can broadcast the scalar density across rows.
-This keeps the scalar distribution's rules for numeric types and support.
+WrenOpt recognizes WrenDists observations in `@iid`, explicit `iid` calls and loops over all rows.
+Each simple indexed observation in an `@batch` can use a different rule.
+Reactant can broadcast a scalar density over directly indexed vectors.
+The original batch stays available for accumulators that need each observation.
 
 ### Counts with different probabilities
 
-For `NegativeBinomial(r, p[i])`, each row can have its own probability.
-The count `k` contributes the following term when it is positive.
-
-```math
-\log\Gamma(k+r) - \log\Gamma(r) - \log\Gamma(k+1)
-+ r \log p_i + k \log(1-p_i).
-```
-
-WrenOpt stores the log factorials and evaluates `loggamma(r)` once per proposal.
-For a zero count only `r * log(p[i])` remains, even if `p[i] == 1`.
-Keeping that cancellation local prevents a long series of zeros from accumulating rounding error.
-
-A loop can read `p` directly or compute it from a mean vector with
-`p = r ./ (r .+ μ)`. A single conditioned `independent(NegativeBinomial.(r, p))`
-can also use the native rule. Large shapes or counts retain WrenDists' log-beta
-calculation. For Reactant use the `@batch` form, which avoids allocating an array
-of distribution objects.
+For `NegativeBinomial(r, p[i])`, [WrenOpt](src/fixed_rows.jl) stores log factorials and computes `loggamma(r)` once per proposal.
+A zero count needs only `r * log(p[i])`, even at `p[i] == 1`. Large counts or shapes keep WrenDists' log-beta calculation.
+The rule also recognizes `p = r ./ (r .+ μ)` and conditioned `independent(NegativeBinomial.(r, p))`.
+Prefer `@batch` on Reactant to avoid an array of distributions.
 
 ### Gaussian regression and groups
 
-The regression rule recognizes `Normal(a + b*x[i], σ)` and the corresponding broadcast predictor.
-It can also compute a fixed column such as `log.(x)` or `sqrt.(x)` before factoring the design.
-It also recognizes `μ = X * β` with an optional scalar broadcast intercept.
-The next loop must use `μ[i]` as the Normal mean with a shared scale.
-Returning `μ` keeps the full predictor. A tracked predictor can wait until the caller requests it.
-Float32 designs keep the original product
-because rounding the triangular factor can overwhelm a small residual.
-With integer covariates, WrenOpt checks the slope precision at evaluation time.
-It preserves the original arithmetic for Float32 slopes.
-With an intercept, WrenOpt centers the design and response before QR and adjusts the
-intercept inside the likelihood. The caller still supplies the original coefficients.
+The [regression rules](src/regression.jl) use QR on tall designs. Centering changes the likelihood calculation.
+The caller still supplies the original coefficients. Returning a predictor keeps its array. Tracking it can defer the work until requested.
 
-A conditional Gaussian AR(p) model fits this rule. In the following loop
-the first `p` observations supply the history. Only later rows contribute to the score.
+| Model expression | What the rule needs |
+| --- | --- |
+| `Normal(a + b*x[i], σ)` or `μ = a .+ X * β` | A fixed design and shared scale. Fixed columns can include `log.(x)` or `sqrt.(x)`. Float32 designs keep the original product. Integer covariates need a precision check on the slope. |
+| `Normal(μ[i], σ * e[i])` | Known positive errors. Divide the response and design by the errors before QR. Subtract `sum(log, e)` from the score. LogNormal also subtracts `sum(log, y)`. |
+| `a[g] .+ b[g] .* x` | Center both variables within groups. Constant covariates contribute no slope residual. Either coefficient can be shared. |
+| `a[g] .+ X * β` | Consecutive labels from 1 and at least twice as many rows as groups. One QR factor handles within-group deviations. Only the means need the intercepts. |
+| `a[g] .+ b[h]` | Equal frequencies for every pair make the two centered effects orthogonal. |
+| `@track a = μ .+ τ .* z` | A native grouped likelihood can read one effect at a time while tracking still returns the full vector. |
 
-```julia
-for t in (p+1):length(y)
-    μ = a
-    for k in 1:p
-        μ += β[k] * y[t-k]
-    end
-    @observe y[t] ~ Normal(μ, σ)
-end
-```
+In a [conditional AR(p) model](src/series.jl), a loop over `t = (p+1):length(y)` can use the first `p` observations as history.
+WrenOpt turns `μ += β[k] * y[t-k]` into a fixed lag matrix. Differencing fixed data gives the same opportunity for the AR part of ARIMA.
 
-WrenOpt builds the lag matrix once when there are enough rows to justify QR.
-Differencing a fixed series first gives the same opportunity for the AR part of an ARIMA model.
-
-A fitted moving-average coefficient changes the past innovations at each proposal.
-For recurrences such as `x[t] = a + b * (y[t-1] - x[t-1])`, WrenOpt can instead
-score each row as it computes the new state. This also works for a changing scale, as in GARCH.
-The rule needs a local vector, one initial value, a single previous state and a single observation loop.
-Returning the path or reading a second lag keeps the vector.
-
-Known measurement errors can vary by row. For standard deviations `σ * e[i]`,
-WrenOpt divides each centered design row, intercept column and response by `e[i]`
-before QR. This gives the squared residuals their inverse variance weights.
-The score also subtracts `sum(log, e)` for the Normal normalization.
-For LogNormal regression, WrenOpt fits the log observations and subtracts
-`sum(log, y)` to retain the density of the original observations.
-
-For `μ = a[group] .+ b[group] .* x`, WrenOpt centers both variables within each group
-and projects the centered response onto the centered covariate. Each group contributes
-three squared residuals for the mean, slope and remaining variation. Either coefficient
-can be shared. Constant covariates contribute no slope residual. The same rule applies
-to `Normal(a[g[i]] + b[g[i]] * x[i], σ)` inside a loop.
-
-For an intercept per group, WrenOpt combines the within-group residuals into
-one norm when all groups share the same noise scale. A native score can read
-a tracked effect such as `a = μ .+ τ .* z` one element at a time.
-Requesting the tracked quantity still returns the full array.
-
-With several shared slopes, write `μ = a[g] .+ X * β` or
-`μ = a[g] .+ β[1] .* x .+ β[2] .* z`. Subtracting each group's means removes
-its intercept from the deviations. One QR factor of the centered columns and
-response then serves every group. Only the group means still need the intercepts.
-
-```math
-\sum_i (y_i - a_{g_i} - x_i^\top\beta)^2
-= \left\|R[\beta;-1]\right\|^2
-+ \sum_g n_g (\bar y_g - a_g - \bar x_g^\top\beta)^2.
-```
-
-This rule uses a tall design with consecutive group labels starting at 1.
-It requires at least twice as many rows as groups.
-It preserves the original parameters in both centered and noncentered models.
-
-For `μ = a[g] .+ b[h]`, WrenOpt checks the number of observations in every pair of groups.
-If all pairs occur equally often, the centered effects are orthogonal.
-The score then needs one sum over each set of effects and the fixed residual norm.
-The public parameters and their priors stay in the original coordinates.
+An estimated moving-average coefficient changes the history on every proposal. For `x[t] = a + b * (y[t-1] - x[t-1])`,
+WrenOpt can score each state immediately. This works for a changing scale too, as in GARCH.
+It requires a local vector, one initial value, one lag and a single observation loop. Returning the path keeps the vector.
 
 ### Count models
 
-For `Poisson(λ[g[i]] * e[i])`, each group needs just the total count and total exposure
-to compute the terms that depend on its rate. WrenOpt also keeps the log likelihood at
-the fitted rate. This preserves the probability of the individual counts given their sum.
-With `PoissonLog(η[g[i]] + offset[i])`, the total exposure is a sum of exponentials.
-Subtracting the largest offset before exponentiation avoids overflow.
-
-For `NegativeBinomial(r, p)` with unknown `r`, the coefficient for a count `k` is
-the product of `1 + (r - 1) / j` for `j = 1:k`. Each factor occurs once per count
-at least as large as `j`. For counts 0, 2 and 3, the first two factors each occur twice
-and the third occurs once. WrenOpt stores those frequencies. It computes the first
-log factor as `log(r)` to retain small values of `r`. Sparse counts can use a histogram
-so one large observation does not determine the size of the summary.
+| Model expression | What stays in the score |
+| --- | --- |
+| `Poisson(λ[g[i]] * e[i])` | Group totals for counts and exposures, plus the score at the fitted rate. |
+| `PoissonLog(η[g[i]] + offset[i])` | Shift offsets by their maximum before summing exponentials. Distinct rates can use cached factorials where Float64 subtraction is accurate. |
+| `NegativeBinomial(r, p)` with sampled `r` | Count how many rows reach each threshold. A histogram handles sparse counts. The first log factor uses `log(r)` for accuracy near zero. |
+| `η = X * β` then `BernoulliLogit(η[i])` | The observed outcomes sign the fixed Float64 design and any scalar intercept. |
 
 ### Vector observations and repeated predictors
 
-For vector observations, give `@iid` the dimensions of the batch.
-For example, `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)` uses one draw per column.
-WrenOpt checks each column before forming the summaries. It keeps the original
-Multinomial score for Float32 probabilities to preserve rounding of log factorials.
+For `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)`, each column is a draw. WrenOpt checks every column.
+Multinomial observations keep the original score for Float32 probabilities to preserve factorial rounding.
 
-For `η = a[g] .+ b .* x`, two rows share a predictor whenever both `g` and `x` agree.
-WrenOpt can evaluate one Normal mean, Bernoulli or binomial logit, or Poisson log rate
-per distinct pair. For `η = X * β`, it compares whole rows of the fixed Float64 design.
-For logits and log rates, the same grouping works with `a[g[i]] + b*x[i]` inside the loop.
-It keeps the full predictor when another calculation needs it.
+The [predictor rules](src/predictors.jl) group repeated pairs in `a[g] .+ b .* x` or identical rows of a fixed Float64 design.
+They need at least twice as many rows as distinct predictors. For logits and log rates the search can stop after 128 distinct inputs.
+This can miss later repeats. The ordinary row scores still work.
 
-For example, suppose two rows with the same logit record 1 success in 2 trials
-and 2 in 4. Their joint mass is `12p³(1-p)³`. Pooling the trials into one binomial
-would give `20p³(1-p)³`. WrenOpt sums the successes and failures but keeps the
-original coefficients, so the log likelihood includes the correct constant.
+Grouping must keep each observation's coefficient. With a shared probability, 1 success in 2 trials and 2 in 4 have mass
+`12p³(1-p)³`. Pooling the trials would give `20p³(1-p)³`.
 
-Grouping requires at least twice as many rows as distinct predictors.
-For logits and log rates with more than 128 rows, WrenOpt skips the search if
-the first 128 inputs are distinct. This saves setup time for continuous covariates
-but can miss repeats later in the data. The ordinary row scores still apply.
-
-For `P = A * B` followed by `Categorical(P[:, group[i]])`, each observation selects one
-entry of `P`. WrenOpt computes one dot product per distinct entry and weights its log
-by the number of occurrences. This avoids building the full probability matrix.
-The rule needs known matrix sizes and valid indices.
-
-In a topic model, this groups repeated word and document pairs while the topic
-probabilities remain free to change. A different rule applies to a growing partition.
-For `Categorical(vcat(counts[1:k], α) ./ total)`, WrenOpt can read the chosen
-weight directly from a local count vector. A draw can still visit all the categories.
-The next observation sees the updated counts. No partition survives across evaluations.
-Keep this expression visible in the model for the rule to match.
-
-With a different Poisson log rate `η` for every row, the total count no longer suffices.
-Each observation `k` contributes `k * η - exp(η) - log(k!)`. Only the last term depends
-on the count alone. WrenOpt can compute it once and keep the original predictor for tracking.
-Near the mode of a large count, two large terms nearly cancel. WrenOpt uses the direct formula
-only for Float64 when the rounding error from that subtraction stays small.
-Otherwise it keeps WrenDists' calculation around the mode.
-
-For `BernoulliLogit`, a zero contributes `-log1pexp(η)` and a one contributes
-`-log1pexp(-η)`. WrenOpt folds these signs into a fixed Float64 design and applies
-the same signs to an optional scalar intercept.
+For `P = A * B` followed by `Categorical(P[:, group[i]])`, known dimensions and valid indices allow one dot product per observed pair.
+A topic model can share repeated word and document pairs. For a growing partition, `Categorical(vcat(counts[1:k], α) ./ total)`
+can read the chosen weight directly from local counts. Draws still visit the categories and subsequent observations see updated counts.
 
 ### Small Gaussian factors
 
-Probabilistic PCA often predicts a matrix with `fit = W * Z .+ μ`.
-When only a Normal likelihood reads the prediction, the native score can use each
-entry as soon as it computes it. It reuses one column of `Z` at a time.
-The rule handles one or two factors. Larger products keep matrix multiplication,
-which was faster in the measured reverse pass despite allocating the prediction.
+For `fit = W * Z .+ μ`, a native Normal score can consume each entry directly when it is the only reader.
+One or two factors qualify. Larger products keep matrix multiplication.
 
-A linear kernel can give a covariance `V = X' * X + d * I`.
-Suppose `X` has `k` rows and `n` columns, with `k` much smaller than `n`.
-When an iid `MvNormalScale` observation alone uses `cholesky(Symmetric(V)).L`,
-WrenOpt can factor a `k × k` matrix. Write the covariance inside `Symmetric` so the product is visible.
-Set `A = X / sqrt(d)` and `R = (Y .- μ) / sqrt(d)`. Then
-
-```math
-F = I + AA^\top, \qquad B = F^{-1}AR, \qquad
-\log|V| = n\log d + \log|F|.
-```
-
-The squared distance is `sum(abs2, R - A' * B) + sum(abs2, B)`.
-Computing the residual directly avoids subtracting two large squared norms.
-The native rule needs a fixed positive shift large enough to resolve in Float64.
-On Reactant, up to eight factors can use the equivalent least squares problem.
-Stack the identity below `A'` and zeros below `R`. Project each column out of
-the remaining columns and responses. The squared column lengths supply the
-determinant factors. This avoids differentiating a Cholesky factorization.
+For `V = X' * X + d * I`, an iid `MvNormalScale` observation must be the sole reader of `cholesky(Symmetric(V)).L`.
+The [factor rule](src/factors.jl) replaces a large factorization with one over the rows of `X`.
+The native rule requires a positive shift large enough to resolve in Float64.
+Reactant can use an equivalent least squares problem for up to eight factors.
 
 ### Fixed selection matrices
 
-Suppose column `j` of `C` has a single one in row `i`. Column `j` of `A * C`
-then copies column `i` of `A`. With a fixed selection matrix, the native
-evaluator can gather columns directly. This also covers a row of normalized
-weights such as `(w ./ sum(w))' * C`. A small dense product can still be faster.
+For fixed `C`, a column with a single one selects a column of `A` in `A * C`.
+A native [submodel](src/trace.jl) that uses `C` only for its dimensions and that product can store one index per column.
+Empty columns select zero. Repeated columns add to the same gradient entry. A custom multiplication method still receives a dense matrix.
 
-If a submodel uses `C` only for its dimensions and one such product, WrenOpt
-stores one index per column. Zero denotes an empty column. For example,
-`@iid effects ~ Normal() size=(2, size(C, 1))` gives two effects per group.
-The product `effects * C` can read them directly from the sampler vector.
-Repeated columns contribute to the same gradient entry.
-
-The public model still takes the original matrix. If a custom multiplication
-method needs a dense matrix, WrenOpt reconstructs it from the indices.
-
-For `cumsum(steps * C; dims=2)`, an empty column means that the level stays
-the same. If each step occurs once in order, WrenOpt computes the cumulative
-levels on the short sequence and indexes them by time. It keeps the initial
-zero and all repeated levels. A weighted event or a different step order
-keeps the original accumulation.
+For `cumsum(steps * C; dims=2)`, steps must occur once in order.
+WrenOpt accumulates the short sequence and repeats levels on empty days. Weighted or reordered events keep the original calculation.
 
 ### Delays and recurrences
 
-Suppose a report arrives zero, one or two days after an event with
-probabilities `[0.2, 0.3, 0.4]`. The remaining probability falls outside
-the modeled window. For events on the last three days, the shares visible
-by the end are `[0.9, 0.5, 0.2]`. The last day includes only same-day reports.
+With reporting probabilities `[0.2, 0.3, 0.4]` at lags zero through two, the shares visible for the last three days are
+`[0.9, 0.5, 0.2]`. The missing tail stays outside the window.
 
-With ComposableRecurrences loaded, the [recurrence rules](ext/WrenOptRecurrencesExt.jl)
-recognize `Convolution(p)'(ones(rows, days))` and compute those shares from
-one cumulative sum. They retain the order of the additions and the missing
-tail mass. For a single independent stratum, `growth` can solve the scalar
-equation and return its rate in the original one-element vector.
+| Loaded packages | Automatic native rule |
+| --- | --- |
+| [ComposableRecurrences](ext/WrenOptRecurrencesExt.jl) | Compute `Convolution(p)'(ones(rows, days))` with one cumulative sum in lag order. Solve `growth` for one independent stratum as a scalar and return a one-element vector. |
+| [CensoredDistributions and Distributions](ext/WrenOptDelaysExt.jl) | Share boundaries in `delay_masses(d, n)` for Float64 Gamma, LogNormal, Weibull and Exponential delays. Keep the uniform offset and unit bin width. |
+| [EpiAwareADTools](ext/WrenOptGammaExt.jl) with the delay packages | Also share the Gamma partial first moment at each boundary. |
 
-With CensoredDistributions and Distributions loaded, the [delay rule](ext/WrenOptDelaysExt.jl)
-uses each shared boundary once in `delay_masses(d, n)`. It keeps the uniform
-offset within a day and the original binning. It applies to `Float64` Gamma,
-LogNormal, Weibull and Exponential delays with the default unit width.
-When EpiAwareADTools loads, the [Gamma rule](ext/WrenOptGammaExt.jl) also
-reuses the partial first moment at each boundary.
-
-These packages are optional. The rules apply automatically to native Julia
-evaluations. Reactant traces the original operators. Each [extension test](test/extensions)
-runs on its own CI runner with a fresh Julia environment.
+These packages are optional. Reactant traces the original operators. Each [extension suite](test/extensions) runs in its own CI environment.
 
 ### Symmetry
 
-Suppose two teams play two series. The first team wins one game out of three at home.
-The other team wins one out of five when their roles reverse. With a logit
-`θ[home[i]] - θ[away[i]]`, reversing the teams negates the logit.
-Both rows can use the same probability if we also swap wins and losses.
-The first team then has five wins and three losses. The coefficient remains
-`binomial(3, 1) * binomial(5, 1) = 15`, since each row records a separate result.
-For Normal differences, reversing the pair instead negates the observed difference.
-An added home advantage would break the symmetry.
+For logits `θ[home[i]] - θ[away[i]]`, reversing the teams swaps wins and losses. Each row keeps its binomial coefficient.
+For Normal differences, reverse the observed difference. A home advantage breaks this symmetry.
 
-Cauchy, Logistic and Student's t densities also have reflection symmetry.
-For a fixed center of 2, the observations −1 and 5 can share one density evaluation.
-WrenOpt uses an actual observation from each group. When the center can move,
-it groups only identical observations.
+Cauchy, Logistic and Student's t observations at −1 and 5 can share one evaluation around a fixed center of 2.
+When the center moves, only identical observations can share that evaluation.
 
 ### Explicit likelihood terms and repeated calculations
 
-The same centered identity simplifies `@addloglikelihood -sum(abs2, y .- μ) / 2`.
-An expression such as `sum(abs2, y .- X * β)` can use the same QR factor as a Normal regression.
-For absolute deviations, two binary searches locate the observations below, at and above
-the current location. Ties use the original absolute value. Traced arrays use a direct reduction.
-These rules apply directly to likelihood arithmetic. A rounded sum used as a bound or
-converted to an integer could change the model's support.
+The [simplifier](src/simplify.jl) applies these identities to likelihood terms. Rounding a bound or integer conversion could change the support.
 
-When a fixed array contains repeated values, a transform such as `exp.(-0.5 .* distances ./ ρ^2)`
-can evaluate each distinct distance once. WrenOpt restores the original shape and order.
-For a sum that contributes directly to the likelihood, it can instead weight each result by its frequency.
+| Expression | Reduction |
+| --- | --- |
+| `@addloglikelihood -sum(abs2, y .- μ) / 2` | Use centered moments, or QR for a regression residual. For absolute deviations, use two binary searches. Ties retain the original absolute value. Traced arrays use a direct reduction. |
+| `exp.(-0.5 .* distances ./ ρ^2)` | Evaluate each distinct distance once. Restore shape and order or weight the sum by frequency. |
+| `sum(exp.(x .+ a))` | Store `m = maximum(x)` and `sum(exp.(x .- m))`. Multiply by `exp(m + a)` at evaluation. Reversing the sign in aggressive mode uses the minimum. |
+| `sum(abs2, (y .- μ .- bias) ./ 2.0)` | In aggressive mode, shift the mean and scale both the mean and the residual norm. A reciprocal such as `a ./ (y .+ b)` keeps its original calculation. |
 
-Even distinct inputs can share work in `sum(exp.(x .+ a))`. With fixed `x` and scalar `a`,
-WrenOpt stores `m = maximum(x)` and `sum(exp.(x .- m))`. Each evaluation multiplies
-that sum by `exp(m + a)`. Subtracting the maximum keeps the fixed terms bounded by one.
-
-With `aggressive=true`, a chain of scalar shifts can share this calculation.
-For `sum(exp.(a .- (x .+ b)))`, subtracting the array reverses its order.
-WrenOpt starts at the minimum of `x` and computes `sum(exp.(minimum(x) .- x))` once.
-The remaining factor is `exp(a - (minimum(x) + b))`.
-
-A sum or sum of squares can also absorb scalar products and division by a
-fixed nonzero scalar. For example, take `sum(abs2, (y .- μ .- bias) ./ 2.0)`.
-The shifts change the mean. Division halves both the mean and the norm of
-the centered observations. The new sum of squares is the squared norm plus
-the count times the squared mean. A reciprocal such as `a ./ (y .+ b)`
-does not have this property. WrenOpt keeps the original calculation.
-
-For deterministic assignments, WrenOpt checks the input shapes and counts references.
-It removes unused calculations in reverse order and shares repeated scalar expressions.
-It retains separate arrays, every sampling site and the final implicit return value.
-
-For example, the following calculations can use the same QR reduction as an inline penalty.
-
-```julia
-fit = X * β
-prediction = a .+ fit
-residual = y .- prediction
-ss = sum(abs2, residual)
-@addloglikelihood -ss / 2
-```
-
-Each intermediate has one reader. Once the reduction succeeds, no intermediate
-array needs to survive. Returning the prediction or using it in a second calculation
-keeps that dependency. An unused calculation that can throw also stays in the model.
-
-Copying conditioned arrays, including a device transfer, can also select the original statements.
-Backend limits still apply to other operations, including transformations of constrained parameters.
+A penalty can span several assignments. WrenOpt checks shapes and removes single-use intermediates in reverse order.
+A return, a second reader or a possible error keeps the work. Separate arrays, sample sites and the implicit return stay distinct.
 
 ## Exact inference
 

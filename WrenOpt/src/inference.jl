@@ -1,16 +1,3 @@
-# Index consumers once, including uses in priors. An output-only track or
-# return can be evaluated on the original model after conditional draws.
-function record_uses!(uses, i, expr)
-    if expr isa Symbol
-        indices = get!(Vector{Int}, uses, expr)
-        (isempty(indices) || last(indices) != i) && push!(indices, i)
-    elseif expr isa Expr
-        for arg in expr.args
-            record_uses!(uses, i, arg)
-        end
-    end
-end
-
 function inference_sites(model)
     original = original_statements(model)
     stmts = original
@@ -27,6 +14,7 @@ function inference_sites(model)
     uses = Dict{Symbol,Vector{Int}}()
     for (i, stmt) in pairs(stmts)
         stmt isa LineNumberNode && continue
+        # Output-only tracks and returns can run after conditional draws.
         if !(
             stmt isa ReturnStatement ||
             (stmt isa TrackedQuantity && !stmt.always_evaluated)
@@ -120,11 +108,8 @@ function match_block(graph, name)
 end
 
 function observed_value(obs)
-    site = obs.site
     obs.idx === nothing || return OtherStatement(nothing)
-    site isa Observe && return OtherStatement(site.lhs)
-    value = obs.value
-    return OtherStatement(:($(site.lhs) = $(QuoteNode(value))))
+    return OtherStatement(observed_value(obs.site, obs.value))
 end
 
 """

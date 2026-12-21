@@ -9,7 +9,7 @@ function factor_rows(scope, expr, rhs, data, y)
         _, expr, bias = expr.args
         parameter_shape(scope, bias) == (size(y, 1),) || return nothing
     end
-    isexpr(expr, :call, 3) && binding(scope, first(expr.args)) === (*) || return nothing
+    calls(scope, expr, *, 2) || return nothing
     _, A, B = expr.args
     left, right = matrix_shape(scope, A), matrix_shape(scope, B)
     left === nothing && return nothing
@@ -70,24 +70,21 @@ function gram_likelihood(scope, stmt, output, previous)
     parameter_shape(scope, μ) == (size(Y, 1),) || return stmt
     isexpr(access, :., 2) && last(access.args) == QuoteNode(:L) || return stmt
     factor = first(access.args)
-    isexpr(factor, :call, 2) && binding(scope, first(factor.args)) === cholesky ||
-        return stmt
+    calls(scope, factor, cholesky, 1) || return stmt
     sym = last(factor.args)
-    isexpr(sym, :call, 2) && binding(scope, first(sym.args)) === Symmetric || return stmt
+    calls(scope, sym, Symmetric, 1) || return stmt
     cov = last(sym.args)
-    isexpr(cov, :call, 3) && binding(scope, first(cov.args)) === (+) || return stmt
+    calls(scope, cov, +, 2) || return stmt
     _, product, shift = cov.args
-    isexpr(product, :call, 3) &&
-    binding(scope, first(product.args)) === (*) &&
-    isexpr(shift, :call, 3) &&
-    binding(scope, first(shift.args)) === (*) &&
+    calls(scope, product, *, 2) &&
+    calls(scope, shift, *, 2) &&
     binding(scope, last(shift.args)) === I || return stmt
     _, left, X = product.args
     X isa Symbol &&
     X !== L &&
     (
-        is_call(scope, left, transpose, X) ||
-        is_call(scope, left, adjoint, X) ||
+        calls_on(scope, left, transpose, X) ||
+        calls_on(scope, left, adjoint, X) ||
         (isexpr(left, Symbol("'"), 1) && only(left.args) === X)
     ) || return stmt
     d = fixed(scope, shift.args[2])

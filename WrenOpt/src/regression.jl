@@ -220,10 +220,8 @@ function intercept_design(scope, expr, y)
     g isa Vector{Int} && length(g) == length(y) && a !== β || return nothing
     n, p = length(y), length(columns)
     0 < p && 2 * (p + 1) < n || return nothing
-    rows = partition_rows(g)
+    rows = indexed_rows(g)
     rows === nothing && return nothing
-    k = length(rows)
-    all(i -> haskey(rows, i), 1:k) || return nothing
 
     # Within each group, centered residuals are orthogonal to its intercept.
     # One small QR factor handles all deviations. Only the group means
@@ -233,7 +231,7 @@ function intercept_design(scope, expr, y)
         A[:, j] = col
     end
     A[:, end] = y
-    means = center_groups!(A, [rows[i] for i in 1:k])
+    means = center_groups!(A, rows)
     all(isfinite, A) || return nothing
     R = qr!(A).R
     all(isfinite, R) || return nothing
@@ -457,12 +455,10 @@ end
 function centered_lines(x, y, selector)
     selector === nothing && return [centered_line(x, y)]
     length(selector) == length(y) || return nothing
-    rows = partition_rows(selector)
+    rows = indexed_rows(selector)
     rows === nothing && return nothing
-    labels = Base.OneTo(length(rows))
-    all(i -> haskey(rows, i), labels) || return nothing
-    return map(labels) do i
-        centered_line(view(x, rows[i]), view(y, rows[i]))
+    return map(rows) do indices
+        centered_line(view(x, indices), view(y, indices))
     end
 end
 

@@ -149,7 +149,7 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     alias = indexed(rhs, idx)
     if alias isa Symbol
         get(scope.writes, alias, 0) == 1 && !haskey(scope.args, alias) || return false
-        j = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
+        j = previous_statement(stmts, i)
         j === nothing && return false
         pred = stmts[j]
         isexpr(pred, :(=), 2) &&

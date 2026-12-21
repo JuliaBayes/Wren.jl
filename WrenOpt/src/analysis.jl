@@ -3,35 +3,20 @@ const DataArray = Union{Array{<:DataNumber},BitArray}
 
 # Count local writes before resolving any global names. In Julia a later binding
 # can shadow a constructor even at an earlier use.
-struct Scope
+Base.@kwdef struct Scope
     mod::Module
     args::NamedTuple
     conditioned::NamedTuple
-    writes::Dict{Symbol,Int}
-    uses::Dict{Symbol,Int}
-    samples::Dict{Symbol,Any}
-    calls::Vector{Any}
-    buffers::Set{Symbol}
+    writes::Dict{Symbol,Int} = Dict{Symbol,Int}()
+    uses::Dict{Symbol,Int} = Dict{Symbol,Int}()
+    samples::Dict{Symbol,Any} = Dict{Symbol,Any}()
+    calls::Vector{Any} = Any[]
+    buffers::Set{Symbol} = Set{Symbol}()
     # Only observations can benefit from evaluating a conversion at setup.
-    observed::Dict{Symbol,Union{Nothing,DataArray}}
-    aggressive::Bool
-    drop_constants::Bool
-end
-
-function Scope(mod, args, conditioned, aggressive, drop_constants)
-    return Scope(
-        mod,
-        args,
-        conditioned,
-        Dict{Symbol,Int}(),
-        Dict{Symbol,Int}(),
-        Dict{Symbol,Any}(),
-        Any[],
-        Set{Symbol}(),
-        Dict{Symbol,Union{Nothing,DataArray}}(),
-        aggressive,
-        drop_constants,
-    )
+    observed::Dict{Symbol,Union{Nothing,DataArray}} =
+        Dict{Symbol,Union{Nothing,DataArray}}()
+    aggressive::Bool = false
+    drop_constants::Bool = false
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
@@ -67,10 +52,24 @@ function analyze(
     nested = plain || plain_observations(conditioned)
     snapshot = nested ? deepcopy(conditioned) : conditioned
     drop_constants = aggressive && isbits(conditioned) && !early_return
-    scope = Scope(mod, args, snapshot, aggressive, drop_constants)
+    scope = Scope(; mod, args, conditioned=snapshot, aggressive, drop_constants)
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
     all(call -> known_call!(scope, call), scope.calls) || return nothing
     return scope
+end
+
+# Index each statement once per symbol without building a set at every
+# expression. As in WrenCore.get_used_symbols, skip macro and keyword names.
+function record_uses!(uses, i, expr, local_index=nothing)
+    if expr isa Symbol && expr !== local_index
+        indices = get!(Vector{Int}, uses, expr)
+        (isempty(indices) || last(indices) != i) && push!(indices, i)
+    elseif expr isa Union{Expr,WrenExpr}
+        for (j, arg) in pairs(expr.args)
+            j == 1 && expr.head in (:kw, :macrocall) && continue
+            record_uses!(uses, i, arg, local_index)
+        end
+    end
 end
 
 # Only pay for the dependency graph when the whole-model scan fails. An
@@ -78,7 +77,7 @@ end
 # statement connected to those inputs, including the definitions it reads.
 function independent_statements(model, stmts)
     (; mod, args, conditioned) = model
-    scope = Scope(mod, args, conditioned, false, false)
+    scope = Scope(; mod, args, conditioned)
     unparsed = falses(length(stmts))
     early_return = false
     calls = Int[]
@@ -87,19 +86,17 @@ function independent_statements(model, stmts)
         stmt isa LineNumberNode && continue
         expr = syntax(stmt)
         hidden_bindings(expr) && return nothing
-        names = WrenCore.get_used_symbols(expr)
+        local_index = nothing
         # A loop index belongs to its own body, even if another loop
         # elsewhere uses the same spelling.
         if stmt isa Batch || (isexpr(stmt, :for, 2) && isexpr(stmt.args[1], :(=), 2))
             idx, iters =
                 stmt isa Batch ? (stmt.loop_idx, stmt.loop_iters) : stmt.args[1].args
             if idx isa Symbol && !WrenCore.occurs_in_expr(syntax(iters), idx)
-                delete!(names, idx)
+                local_index = idx
             end
         end
-        for name in names
-            push!(get!(Vector{Int}, users, name), i)
-        end
+        record_uses!(users, i, expr, local_index)
         unparsed[i] = !scan_statement!(scope, stmt)
         early_return |= unparsed[i] && has_return(expr)
         while length(calls) < length(scope.calls)
@@ -279,6 +276,8 @@ end
 
 isexpr(x, head) = x isa Union{Expr,WrenExpr} && x.head === head
 isexpr(x, head, n) = isexpr(x, head) && length(x.args) == n
+calls(scope, x, f, n) = isexpr(x, :call, n + 1) && binding(scope, first(x.args)) === f
+calls_on(scope, x, f, arg) = calls(scope, x, f, 1) && last(x.args) == arg
 unary_broadcast(x) = isexpr(x, :., 2) && isexpr(x.args[2], :tuple, 1)
 syntax(x) = WrenCore.Expressions._wren_expr_to_display_expr(x)
 

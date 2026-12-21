@@ -2,9 +2,10 @@ function rewrite(scope, stmts; threaded=true)
     output = copy(stmts)
     definitions = prune!(scope, output)
     merge_trials!(scope, output)
-    final = findlast(s -> !(s isa LineNumberNode), output)
-    prepared =
-        threaded && Threads.nthreads() > 1 ? prepare_sites!(scope, output, final) : nothing
+    final = findlast(is_statement, output)
+    prepared = if threaded && Threads.nthreads() > 1
+        prepare_sites!(scope, output, definitions, final)
+    end
     previous = nothing
     for (i, stmt) in pairs(output)
         stmt isa LineNumberNode && continue
@@ -55,7 +56,7 @@ end
 # A fixed switch can guard a whole likelihood, for example when drawing
 # from a prior. Keep its lexical scope and only rewrite the selected body.
 function fixed_switch(scope, condition)
-    negated = isexpr(condition, :call, 2) && binding(scope, first(condition.args)) === (!)
+    negated = calls(scope, condition, !, 1)
     flag = fixed(scope, negated ? last(condition.args) : condition)
     return flag isa Bool ? flag != negated : nothing
 end
@@ -63,9 +64,8 @@ end
 # This shares a summary and lets an array backend trace the comparison.
 function select_parameter(scope, stmt)
     condition, left, right = stmt.args
-    a, b = loop_body(left), loop_body(right)
-    length(a) == length(b) == 1 || return nothing
-    x, y = observation(scope, only(a)), observation(scope, only(b))
+    x = observation(scope, only_statement(left))
+    y = observation(scope, only_statement(right))
     (x === nothing || y === nothing) && return nothing
     x.D === y.D &&
     x.D <: WD.UnivariateDist &&
@@ -135,7 +135,7 @@ end
 
 # Independent reductions read fixed data and write one output slot each.
 # Keep transformations that edit use counts or consume producers serial.
-function prepare_sites!(scope, output, final)
+function prepare_sites!(scope, output, definitions, final)
     large(x) = x isa DataArray && length(x) >= 16_384
     any(large, values(scope.args)) || any(large, values(scope.conditioned)) || return
     sites = BitSet()
@@ -154,20 +154,10 @@ function prepare_sites!(scope, output, final)
     @sync for i in sites
         Threads.@spawn begin
             stmt = output[i]
-            output[i] = if stmt isa Union{IID,Observe,Sample}
-                rewrite_iid(scope, stmt, i == final)
-            else
-                loop = observation_loop(scope, stmt)
-                rhs = syntax(fold_data(scope, loop.site.rhs))
-                shared_loop(
-                    scope,
-                    stmt,
-                    loop,
-                    distribution(scope, loop.site.rhs),
-                    rhs,
-                    false,
-                )
-            end
+            # The index check above restricts loops to the shared likelihood path.
+            output[i] =
+                stmt isa Union{IID,Observe,Sample} ? rewrite_iid(scope, stmt, i == final) :
+                rewrite_loop(scope, stmt, output, nothing, definitions, i)
         end
     end
     return sites
@@ -267,6 +257,10 @@ function fixed_parameter(scope, D, rhs)
     return length(rhs.args) == 1 ? 1 : fixed(scope, rhs.args[2])
 end
 
+# A conditioned sample still binds the value that an observation returns.
+observed_value(site::Sample, y) = :($(site.lhs) = $(QuoteNode(y)))
+observed_value(site::Observe, y) = site.lhs
+
 function rewrite_iid(scope, stmt, final)
     site = stmt isa IID ? stmt.tilde : stmt
     name = site.lhs
@@ -279,8 +273,8 @@ function rewrite_iid(scope, stmt, final)
     if stmt === site && y isa DataArray
         plan = independent_counts(scope, site, y)
         if plan !== nothing
-            result = site isa Sample ? :($name = $(QuoteNode(y))) : name
-            block = WrenExpr(:block, Any[AddLogLikelihood(site.name, plan.value), result])
+            term = AddLogLikelihood(site.name, plan.value)
+            block = WrenExpr(:block, Any[term, observed_value(site, y)])
             return Rewrite(stmt, block, scope, plan.guard)
         end
     end
@@ -312,9 +306,7 @@ function rewrite_iid(scope, stmt, final)
         drop_reads!(scope, dims)
         return term
     end
-    # A tilde also binds a conditioned sample and evaluates to its observed value.
-    result = site isa Sample ? :($name = $(QuoteNode(y))) : name
-    block = WrenExpr(:block, Any[term, result])
+    block = WrenExpr(:block, Any[term, observed_value(site, y)])
     if D === WD.Multinomial && !scope.drop_constants
         # Rounding per-column factorials in Float32 can change the mass substantially.
         p = last(rhs.args)
@@ -343,9 +335,7 @@ function observation_loop(scope, stmt)
         idx, iters = header.args
     end
     isexpr(body, :block) || return nothing
-    sites = filter(x -> !(x isa LineNumberNode), body.args)
-    length(sites) == 1 || return nothing
-    site = only(sites)
+    site = only_statement(body)
     site isa Union{Observe,Sample} || return nothing
     name = indexed(site.lhs, idx)
     y = observations(scope, site, name)
@@ -617,16 +607,14 @@ function penalty_loop(scope, stmt)
     header, body = stmt.args
     isexpr(header, :(=), 2) && isexpr(body, :block) || return stmt
     idx, iters = header.args
-    isexpr(iters, :call, 2) && binding(scope, first(iters.args)) === eachindex ||
-        return stmt
+    calls(scope, iters, eachindex, 1) || return stmt
     name = last(iters.args)
     data = fixed(scope, name)
     # A preceding likelihood may already have promoted the accumulator.
     # Summing a Float32 block separately would then lose precision.
     data isa Vector{Float64} && length(data) > 1 || return stmt
-    terms = filter(x -> !(x isa LineNumberNode), body.args)
-    length(terms) == 1 && only(terms) isa AddLogLikelihood || return stmt
-    term = only(terms)
+    term = only_statement(body)
+    term isa AddLogLikelihood || return stmt
     expr = syntax(fold_data(scope, term.expr))
     WrenCore.occurs_in_expr(expr, idx) && WrenCore.occurs_in_expr(expr, name) || return stmt
     rows = row_argument(scope, expr, idx, length(data))
@@ -729,15 +717,37 @@ function group_statistics(
     end
 end
 
+# Counting first avoids hashing each row and growing each list. Bound
+# the table by the row count before allocating anything by label.
+function indexed_rows(selector; dense=true)
+    isempty(selector) && return nothing
+    lo, hi = extrema(selector)
+    lo >= 1 && hi <= length(selector) ÷ 2 || return nothing
+    counts = zeros(Int, Int(hi))
+    for label in selector
+        counts[label] += 1
+    end
+    dense && any(iszero, counts) && return nothing
+    # Missing labels can share one empty list. No row ever writes to it.
+    unused = Int[]
+    groups = [iszero(n) ? unused : sizehint!(Int[], n) for n in counts]
+    for (i, label) in enumerate(selector)
+        push!(groups[label], i)
+    end
+    return groups
+end
+
 function group_statistics(summary, selector)
-    groups = partition_rows(selector)
+    rows =
+        selector isa Array{<:Base.BitInteger} ? indexed_rows(selector; dense=false) :
+        nothing
+    groups = rows === nothing ? partition_rows(selector) : rows
     groups === nothing && return nothing
-    # Store dense groups in parameter order. This removes a gather and its
-    # reverse-mode scatter when every parameter has observations.
-    dense = Base.OneTo(length(groups))
-    labels =
-        eltype(selector) <: Integer && all(i -> haskey(groups, i), dense) ? dense :
+    labels = if groups isa Vector
+        any(isempty, groups) ? findall(!isempty, groups) : eachindex(groups)
+    else
         collect(keys(groups))
+    end
     stats = map(label -> summary(groups[label]), labels)
     all(s -> s isa NamedTuple, stats) || return nothing
     return (; labels, stats)

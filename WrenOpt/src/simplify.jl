@@ -83,7 +83,7 @@ function fixed_selection(scope, expr, cumulative)
         isexpr(only(kw.args), :kw, 2) &&
         only(kw.args).args == Any[:dims, 2] || return nothing
         expr = last(expr.args)
-        isexpr(expr, :call, 3) && binding(scope, first(expr.args)) === (*) || return nothing
+        calls(scope, expr, *, 2) || return nothing
     end
     _, A, C = expr.args
     data = fixed(scope, C)
@@ -545,7 +545,7 @@ function prune!(scope, stmts)
     end
     # The final assignment can supply the implicit return value. Elsewhere,
     # the only remaining occurrence of an unused name is its own definition.
-    final = findlast(s -> !(s isa LineNumberNode), stmts)
+    final = findlast(is_statement, stmts)
     for i in Iterators.reverse(candidates)
         name, rhs = stmts[i].args
         scope.uses[name] == 2 && (definitions[name] = i)

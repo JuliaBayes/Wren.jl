@@ -5,9 +5,7 @@ function site_call(scope, stmt)
     rhs = site.rhs
     dims = stmt isa IID ? stmt.size : nothing
     repeated = stmt isa IID
-    if !repeated &&
-       isexpr(rhs, :call, 3) &&
-       binding(scope, first(rhs.args)) === WrenCore.iid
+    if !repeated && calls(scope, rhs, WrenCore.iid, 2)
         _, rhs, dims = rhs.args
         repeated = true
     end
@@ -53,23 +51,18 @@ function observation(scope, stmt)
     return (; site, D, args=rhs.args[2:end], idx=nothing, y, value)
 end
 
-function data_argument(scope, arg, obs)
-    if obs.idx !== nothing && isexpr(arg, :ref)
-        return indexed_vector(scope, arg, obs.idx, length(obs.y))
+data_argument(scope, arg, obs) = data_argument(scope, arg, obs.idx, length(obs.y))
+function data_argument(scope, arg, idx, n)
+    if idx !== nothing && isexpr(arg, :ref)
+        return indexed_vector(scope, arg, idx, n)
     end
     x = fixed(scope, arg)
     return x isa Real ? x : nothing
 end
 
-is_call(scope, x, f, arg) =
-    isexpr(x, :call, 2) && binding(scope, x.args[1]) === f && x.args[2] == arg
 reciprocal(scope, x, arg) =
-    is_call(scope, x, inv, arg) || (
-        isexpr(x, :call, 3) &&
-        binding(scope, x.args[1]) === (/) &&
-        x.args[2] == 1 &&
-        x.args[3] == arg
-    )
+    calls_on(scope, x, inv, arg) ||
+    (calls(scope, x, /, 2) && x.args[2] == 1 && x.args[3] == arg)
 
 function scalar_statistics(scope, prior, obs, assigned)
     (; D, args, idx, y) = obs
@@ -140,7 +133,7 @@ function scalar_statistics(scope, prior, obs, assigned)
                 isexpr(σ, :call) && reciprocal(scope, σ, last(σ.args)) || return nothing
                 σ = last(σ.args)
             end
-            is_call(scope, σ, sqrt, x) || return nothing
+            calls_on(scope, σ, sqrt, x) || return nothing
             return variance_observations(D, y, fixed(scope, args[1]))
         end
     end
@@ -165,11 +158,11 @@ function prior_law(scope, prior)
         d = WD.Gamma(1.0, d.θ)
     end
     if d isa WD.Normal
-        isfinite(d.μ) && isfinite(d.σ) && d.σ > 0 || return nothing
+        isfinite(d.μ) && positive_scale(d.σ) || return nothing
     elseif d isa Union{WD.Beta,WD.Dirichlet}
         WD.checkparams(d) || return nothing
     elseif d isa Union{WD.Gamma,WD.InverseGamma}
-        all(a -> isfinite(a) && a > 0, (d.α, d.θ)) || return nothing
+        all(positive_scale, (d.α, d.θ)) || return nothing
     end
     return d
 end
@@ -202,8 +195,7 @@ end
 function mean_variance(scope, prior, obs)
     obs.D in (WD.Normal, WD.LogNormal) && length(obs.args) == 2 || return nothing
     μ, σ = obs.args
-    μ === prior.site.lhs && isexpr(σ, :call, 2) && binding(scope, first(σ.args)) === sqrt ||
-        return nothing
+    μ === prior.site.lhs && calls(scope, σ, sqrt, 1) || return nothing
     v = last(σ.args)
     v isa Symbol && v !== μ && v !== obs.idx && parameter_shape(scope, v) == () ||
         return nothing
@@ -211,16 +203,14 @@ function mean_variance(scope, prior, obs)
     m = fixed(scope, prior.rhs.args[2])
     m isa Real && isfinite(m) || return nothing
     width = last(prior.rhs.args)
-    isexpr(width, :call, 2) && binding(scope, first(width.args)) === sqrt || return nothing
+    calls(scope, width, sqrt, 1) || return nothing
     variance = last(width.args)
     k = if variance === v
         1.0
-    elseif isexpr(variance, :call, 3) &&
-           binding(scope, first(variance.args)) === (/) &&
-           variance.args[2] === v
+    elseif calls(scope, variance, /, 2) && variance.args[2] === v
         fixed(scope, last(variance.args))
     end
-    k isa Real && isfinite(k) && k > 0 || return nothing
+    positive_scale(k) || return nothing
     s = summarize(obs.D, obs.y)
     s === nothing && return nothing
     weight = float(k) + s.n
@@ -232,11 +222,9 @@ function mean_variance(scope, prior, obs)
     isfinite(rate) && isfinite(constant) || return nothing
     summary = (; shape=s.n/2, rate, constant)
     law = :($(WD.Normal)($center, $(sqrt)($v / $weight)))
-    evidence = :($variance_evidence($v, $(QuoteNode(summary))))
+    evidence = :($gamma_scale_kernel($v, $(QuoteNode(summary))))
     return (; law, evidence, variance=v, summary)
 end
-
-variance_evidence(v, s) = s.constant - s.shape * log(v) - s.rate / v
 
 function vector_update(scope, prior, obs, assigned)
     (; y, idx, D, args) = obs
@@ -249,14 +237,10 @@ function vector_update(scope, prior, obs, assigned)
         σ = args[2]
         σ isa Symbol && σ !== x && σ !== idx && parameter_shape(scope, σ) == () ||
             return nothing
-    elseif σ isa Vector
-        all(t -> isfinite(t) && t > 0, σ) || return nothing
-    elseif !(σ isa Real && isfinite(σ) && σ > 0)
-        return nothing
+    else
+        all(positive_scale, σ) || return nothing
     end
-    if isexpr(assigned, :call, 3) &&
-       binding(scope, first(assigned.args)) === (*) &&
-       last(assigned.args) === x
+    if calls(scope, assigned, *, 2) && last(assigned.args) === x
         X = fixed(scope, assigned.args[2])
         X isa Matrix{Float64} && prior.shape == (size(X, 2),) && !(σ isa Vector) ||
             return nothing
@@ -286,25 +270,20 @@ function vector_update(scope, prior, obs, assigned)
         source === x || return nothing
     else
         # A noncentered effect uses the same Gaussian convolution.
-        isexpr(assigned, :call, 3) && first(assigned.args) === :.+ || return nothing
-        _, product, b = assigned.args
-        isexpr(product, :call, 3) && first(product.args) === :.* || return nothing
-        _, z, a = product.args
-        z === x && a !== x && b !== x || return nothing
-        parameter_shape(scope, a) == () && parameter_shape(scope, b) == () || return nothing
+        effect = affine_effect(scope, assigned)
+        effect !== nothing && effect.name === x || return nothing
+        a, b = effect.mult, effect.shift
     end
-    σ isa Number && (σ = fill(Float64(σ), length(y)))
-    σ isa Symbol && (σ = :($(fill)($σ, $(length(y)))))
-    term =
-        (d isa Expr ? d : QuoteNode(d), QuoteNode(y), σ isa Expr ? σ : QuoteNode(σ), a, b)
-    if !(d isa Expr || σ isa Expr) &&
-       fixed(scope, a) !== nothing &&
-       fixed(scope, b) !== nothing
-        values = (d, y, σ, fixed(scope, a), fixed(scope, b))
+    σ isa Number && (σ = Float64(σ))
+    mult, shift = fixed(scope, a), fixed(scope, b)
+    if !(d isa Expr || σ isa Symbol) && mult !== nothing && shift !== nothing
+        values = (d, y, σ, mult, shift)
         evidence = normal_evidence(values...)
         isfinite(evidence) || return nothing
         return (; law=QuoteNode(normal_conditional(values...)), evidence)
     end
+    term =
+        (d isa Expr ? d : QuoteNode(d), QuoteNode(y), σ isa Symbol ? σ : QuoteNode(σ), a, b)
     return (;
         law=:($normal_conditional($(term...))),
         evidence=:($normal_evidence($(term...))),

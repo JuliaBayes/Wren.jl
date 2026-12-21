@@ -24,7 +24,7 @@ function indexed_score(scope, D, rhs, idx, y)
         σ === nothing && return nothing
         μ = indexed(args[2], idx)
         μ isa Symbol && μ !== idx || return nothing
-        all(s -> isfinite(s) && s > 0, σ) || return nothing
+        all(positive_scale, σ) || return nothing
         logs = scope.drop_constants ? zero(float(eltype(σ))) : QuoteNode(sum(log, σ))
         return :($scaled_score($μ, $(QuoteNode(copy(y))), $(QuoteNode(copy(σ))), $logs))
     end
@@ -378,15 +378,12 @@ function lazy_categories(scope, stmt)
         p = last(site.rhs.args)
         isexpr(p, :call, 3) && first(p.args) === :./ && simple_argument(p) || continue
         _, numerator, denominator = p.args
-        isexpr(numerator, :call, 3) && binding(scope, first(numerator.args)) === vcat ||
-            continue
+        calls(scope, numerator, vcat, 2) || continue
         _, prefix, extra = numerator.args
         isexpr(prefix, :ref, 2) || continue
         counts, range = prefix.args
-        counts in scope.buffers &&
-        isexpr(range, :call, 3) &&
-        binding(scope, first(range.args)) === (:) &&
-        range.args[2] === 1 || continue
+        counts in scope.buffers && calls(scope, range, (:), 2) && range.args[2] === 1 ||
+            continue
         # A draw writes its value before Wren scores it. It must not change
         # the counts that the lazy distribution still needs to read.
         simple_argument(site.lhs) || continue
@@ -399,7 +396,7 @@ function lazy_categories(scope, stmt)
     end
     items === nothing && return nothing
     loop = WrenExpr(:for, Any[header, WrenExpr(:block, items)])
-    return Rewrite(stmt, loop, scope, :($(!)($(WD.within_compile)())))
+    return native_rewrite(scope, stmt, loop)
 end
 
 # Independent draws from a Dirichlet form a matrix with one column per draw.
@@ -411,13 +408,12 @@ function matrix_shape(scope, name)
     haskey(scope.args, name) && return nothing
     haskey(scope.conditioned, name) && return nothing
     rhs = site.tilde.rhs
-    isexpr(rhs, :call, 2) && binding(scope, first(rhs.args)) === WD.Dirichlet ||
-        return nothing
+    calls(scope, rhs, WD.Dirichlet, 1) || return nothing
     α = last(rhs.args)
     v = fixed(scope, α)
     rows = if v isa Vector
         length(v)
-    elseif isexpr(α, :call, 2) && binding(scope, first(α.args)) === ones
+    elseif calls(scope, α, ones, 1)
         dimensions(scope, last(α.args))
     end
     cols = dimensions(scope, site.size)

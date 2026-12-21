@@ -169,6 +169,21 @@ end
     @test f[@vn(z)] ≈ rand(Xoshiro(4), expected)
     @test logjoint(m, f) ≈ logjoint(small, v) + logdensityof(expected, f[@vn(z)])
     @test_throws ArgumentError posterior(m)
+    check_marginal(small)
+
+    @wren function noisy(y)
+        σ ~ Exponential()
+        @iid z ~ Normal() size=length(y)
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(z[i], σ)
+        end
+    end
+    small, draw = marginalize(noisy(y), :z)
+    v = VarNamedTuple(σ=1.0)
+    @test loglikelihood(small, v) ≈ logdensityof(iid(Normal(0.0, sqrt(2.0)), length(y)), y)
+    expected = independent(Normal.(y ./ 2, sqrt(0.5)))
+    @test draw(Xoshiro(4), v)[@vn(z)] ≈ rand(Xoshiro(4), expected)
+    check_marginal(small)
 
     @wren function hierarchical(y)
         a ~ Exponential()
@@ -213,18 +228,7 @@ end
           logjoint(full.model, v) +
           logdensityof(a, params[@vn(a)]) +
           logdensityof(slopes, params[@vn(b)])
-    for reduced in (small, marginalize(schools(y, s)).model)
-        source = FromPrior(Xoshiro(4))
-        ref = VecModel(reduced, AutoForwardDiff(); latent_source=source)
-        point = ref.sample
-        value, gradient = lp_and_grad(ref, point)
-        for ad in (DEFAULT_AD, REACTANT_AD)
-            vm = VecModel(reduced, ad; latent_source=FromValues(parameters(ref, point)))
-            actual, result = lp_and_grad(vm, point)
-            @test actual ≈ value
-            @test result ≈ gradient
-        end
-    end
+    check_marginal(small)
 end
 
 @testset "Gaussian regression with flat priors" begin
@@ -397,13 +401,7 @@ end
     params = draw(Xoshiro(2), v)
     law = independent([Beta(5.5, 6.0), Beta(1.5, 2.0), Beta(3.5, 5.0)])
     @test logjoint(m, params) ≈ logjoint(small, v) + logdensityof(law, params[@vn(p)])
-    ref = VecModel(small, AutoForwardDiff())
-    for ad in (DEFAULT_AD, REACTANT_AD)
-        value, gradient = lp_and_grad(VecModel(small, ad), [0.2])
-        expected, g = lp_and_grad(ref, [0.2])
-        @test value ≈ expected
-        @test gradient ≈ g
-    end
+    check_marginal(small; point=[0.2])
     @wren function arrivals(y, g, e)
         @iid λ ~ Gamma(2.0, 2.0) size=3
         for i in eachindex(y)
@@ -493,35 +491,27 @@ end
           typeof(tracked_quantities(other, Xoshiro(2)))
     reduced = marginalize(other, :z).model
     @test logjoint(reduced, v) ≈ logjoint(small, v)
-    ref = VecModel(small, AutoForwardDiff())
-    for ad in (DEFAULT_AD, REACTANT_AD)
-        value, gradient = lp_and_grad(VecModel(reduced, ad), ref.sample)
-        expected, grad = lp_and_grad(ref, ref.sample)
-        @test value ≈ expected
-        @test gradient ≈ grad
-    end
-    @wren function precise(y, g, X, σ)
-        @iid a ~ Normal() size=1
+    check_marginal(reduced, small)
+    @wren function repeated_sizes(y, g, X, σ, k)
+        @iid a ~ Normal(1.0, σ) size=k
         @iid b ~ Normal() size=2
         μ = a[g] .+ X * b
         @batch for i in eachindex(y)
             @observe y[i] ~ Normal(μ[i], σ)
         end
     end
-    m = precise(repeat([1.0, nextfloat(1.0)], 4), ones(Int, 8), zeros(8, 2), eps())
+    m = repeated_sizes(
+        repeat([1.0, nextfloat(1.0)], 4),
+        ones(Int, 8),
+        zeros(8, 2),
+        eps(),
+        1,
+    )
     point = VarNamedTuple(a=[nextfloat(1.0)], b=zeros(2))
     @test loglikelihood(optimize_model(m), point) ≈ loglikelihood(m, point)
 
-    @wren function repeated_sizes(y, g, X, σ)
-        @iid a ~ Normal(1.0, σ) size=8
-        @iid b ~ Normal() size=2
-        μ = a[g] .+ X * b
-        @batch for i in eachindex(y)
-            @observe y[i] ~ Normal(μ[i], σ)
-        end
-    end
     y = repeat([1.0, nextfloat(1.0), 1.0, 1.0], 4)
-    m = repeated_sizes(y, repeat(1:8; inner=2), zeros(16, 2), eps())
+    m = repeated_sizes(y, repeat(1:8; inner=2), zeros(16, 2), eps(), 8)
     small = marginalize(m, :a).model
     expected = 16 * logdensityof(Normal(0.0, eps()), 0.0) - 4 * (log(3) + 1/3)
     @test loglikelihood(small, VarNamedTuple(b=zeros(2))) ≈ expected
@@ -529,7 +519,7 @@ end
     g = [repeat(1:4; inner=2); repeat(5:8; inner=3)]
     X = hcat(Float64.(g), collect(1.0:20.0))
     y = cos.(g)
-    m = repeated_sizes(y, g, X, 1.0)
+    m = repeated_sizes(y, g, X, 1.0, 8)
     small, draw = marginalize(m, :a)
     v = VarNamedTuple(b=[0.1, -0.2])
     p = draw(Xoshiro(3), v)

@@ -110,6 +110,32 @@ function WrenCore.accumulate_observe!!(acc::Sites, value, vn, dist, template, na
     return acc
 end
 
+function recorded(model, accumulators...)
+    source = FromPrior(Xoshiro(42))
+    accs = AccumulatorTuple(accumulators...)
+    return last(evaluate(model, source, OriginalSpace(), accs, EvalContext{false}()))
+end
+
+function check_gradient(vm, reference, point, offset=0)
+    expected, gradient = lp_and_grad(reference, point)
+    actual, result = lp_and_grad(vm, point)
+    @test typeof(actual) === typeof(expected)
+    @test typeof(result) === typeof(gradient)
+    @test lp(vm, point) ≈ expected + offset
+    @test actual ≈ expected + offset
+    @test result ≈ gradient
+end
+
+function check_marginal(reduced, original=reduced; point=nothing)
+    ref = VecModel(original, AutoForwardDiff(); latent_source=FromPrior(Xoshiro(4)))
+    v = isnothing(point) ? ref.sample : point
+    values = parameters(ref, v)
+    for ad in (DEFAULT_AD, REACTANT_AD)
+        vm = VecModel(reduced, ad; latent_source=FromValues(values))
+        check_gradient(vm, ref, v)
+    end
+end
+
 # Differentiate the original, row-wise model independently of either target.
 function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false)
     fast = optimize_model(model; aggressive)
@@ -133,13 +159,7 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false
         @test typeof(vector_parameters(vm, values)) === typeof(v)
         @test vector_parameters(vm, values) ≈ v
         for point in (v, v .+ 0.4)
-            expected, gradient = lp_and_grad(reference, point)
-            actual, result = lp_and_grad(vm, point)
-            @test typeof(actual) === typeof(expected)
-            @test typeof(result) === typeof(gradient)
-            @test lp(vm, point) ≈ expected + offset
-            @test actual ≈ expected + offset
-            @test result ≈ gradient
+            check_gradient(vm, reference, point, offset)
         end
     end
     return fast
@@ -363,10 +383,7 @@ end
             @test tracked_quantities(simulate(vm, v)) == tracked_quantities(model, values)
             @test logprior(simulate(vm, v)) ≈ logprior(model, values)
             for point in (v, v .+ 0.3)
-                expected, gradient = lp_and_grad(reference, point)
-                actual, result = lp_and_grad(vm, point)
-                @test actual ≈ expected
-                @test result ≈ gradient
+                check_gradient(vm, reference, point)
             end
         end
         full = VecModel(optimize_model(fast), nothing; latent_source=FromValues(values))
@@ -431,9 +448,7 @@ end
         fast = check_model(m; aggressive=true)
         point = VarNamedTuple(a=0.25, s=1.5)
         @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
-        @wren function divided(x, s)
-            @addloglikelihood -sum(abs2, x ./ s)
-        end
+        @wren divided(x, s) = @addloglikelihood -sum(abs2, x ./ s)
         m = divided([0.0, 1.0], 0.0)
         @test isnan(loglikelihood(optimize_model(m; aggressive=true), Xoshiro(4)))
         @wren function centered(x)
@@ -735,9 +750,7 @@ end
         invalid = rate(6, 5)
         @test optimize_model(invalid) === invalid
 
-        @wren function low_probability(k)
-            @observe k ~ Binomial(100_000, 1.0f-5)
-        end
+        @wren low_probability(k) = @observe k ~ Binomial(100_000, 1.0f-5)
         low = low_probability(1)
         @test loglikelihood(optimize_model(low), Xoshiro(1)) ==
               loglikelihood(low, Xoshiro(1))
@@ -783,9 +796,7 @@ end
                   logdensityof(PoissonLog(η), k)
         end
 
-        @wren function coin(x, p)
-            @observe @iid x ~ Bernoulli(p)
-        end
+        @wren coin(x, p) = @observe @iid x ~ Bernoulli(p)
         for p in (0.0, 1.0)
             model = optimize_model(coin(fill(p, 4), p))
             @test loglikelihood(model, Xoshiro(1)) == 0
@@ -830,9 +841,7 @@ end
         end
         check_model(repeated([0, 4, 0, 4, 0, 0]))
 
-        @wren function rates(x, η)
-            @observe @iid x ~ PoissonLog(η)
-        end
+        @wren rates(x, η) = @observe @iid x ~ PoissonLog(η)
         for (x, η) in ((zeros(Int, 5), -Inf), ([10^9, 10^9 + 1], log(1e9)))
             model = rates(x, η)
             @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
@@ -861,9 +870,7 @@ end
             @observe @iid y ~ Weibull(1.7, scale)
         end
         check_model(durations([0.25, 0.75, 1.0, 3.0]))
-        @wren function mixed_weibull(y)
-            @observe @iid y ~ Weibull(1.7f0, 2)
-        end
+        @wren mixed_weibull(y) = @observe @iid y ~ Weibull(1.7f0, 2)
         model = mixed_weibull([1, 2])
         @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
               loglikelihood(model, Xoshiro(1))
@@ -872,9 +879,7 @@ end
             @test optimize_model(model) === model
         end
 
-        @wren function failures(y, p)
-            @observe @iid y ~ NegativeBinomial(2.5, p)
-        end
+        @wren failures(y, p) = @observe @iid y ~ NegativeBinomial(2.5, p)
         for y in (zeros(Int, 4), [0, 1, 2, 3], [0, 4, 1000]), p in (0.25, 1.0)
             model = failures(y, p)
             @test loglikelihood(optimize_model(model), Xoshiro(1)) ≈
@@ -940,9 +945,7 @@ end
         invalid = repeated_counts(counts)
         @test optimize_model(invalid) === invalid
 
-        @wren function deterministic(y, p, n)
-            @observe @iid y ~ Multinomial(n, p) size=6
-        end
+        @wren deterministic(y, p, n) = @observe @iid y ~ Multinomial(n, p) size=6
         n = 1_000_002
         for p in (Float32[1, 0], Float64[1, 0])
             model = deterministic(repeat([n, 0], 1, 6), p, n)
@@ -966,6 +969,7 @@ end
             end
         end
         check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3], [3, 1, 3, 3, 1]))
+        check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3, 0.9], [3, 1, 3, 3, 1, 1]))
         check_model(grouped([0.3, 1.2, 0.7, 1.5, 2.3], [2, 1, 2, 2, 1]); aggressive=true)
 
         @wren function indexed(y, group)
@@ -1104,9 +1108,7 @@ end
         distinct = votes(model.args.y, model.args.trials, collect(1.0:6.0), g)
         @test optimize_model(distinct) === distinct
 
-        @wren function certain(y, η)
-            @observe @iid y ~ BernoulliLogit(η)
-        end
+        @wren certain(y, η) = @observe @iid y ~ BernoulliLogit(η)
         for η in (-Inf, Inf)
             m = certain(fill(η > 0, 3), η)
             @test loglikelihood(optimize_model(m), Xoshiro(1)) == 0
@@ -1479,18 +1481,7 @@ end
         @test loglikelihood(fast, VarNamedTuple(a=0.0, b=[1.0], s=1.0)) ≈ expected-sum(y)
         vm = VecModel(fast, DEFAULT_AD; latent_source=FromPrior(Xoshiro(42)))
         @test (@inferred lp(vm, vm.sample)) ≈ first(@inferred lp_and_grad(vm, vm.sample))
-        function sites(m)
-            accs = AccumulatorTuple(Sites(Any[]))
-            return last(
-                evaluate(
-                    m,
-                    FromPrior(Xoshiro(42)),
-                    OriginalSpace(),
-                    accs,
-                    EvalContext{false}(),
-                ),
-            )[:Sites].entries
-        end
+        sites(m) = recorded(m, Sites(Any[]))[:Sites].entries
         @test sites(fast) == sites(model)
         bad = calibrated(y, x, zeros(8))
         @test optimize_model(bad) === bad
@@ -1572,15 +1563,18 @@ end
             @observe y ~ WrenCore.iid(MvNormalScale(μ, L), size(y, 2))
         end
         check_model(factors(y, 2, 0.1))
-        @test !WrenOpt.small_gram(ones(2, 10), 10, 1e-14)
-        @test !WrenOpt.small_gram(ones(7, 10), 10, 0.1)
+        # A tiny diagonal or a wide factor retains the original Cholesky score.
+        for (k, d) in ((2, 1e-10), (7, 0.1))
+            m = factors(y, k, d)
+            p = VarNamedTuple(X=ones(k, 10), μ=zeros(10))
+            @test logjoint(optimize_model(m), p) == logjoint(m, p)
+        end
     end
 
     @testset "Growing categorical weights" begin
-        @wren function partition(n, α)
+        @wren function partition(n, α, k)
             counts = zeros(Int, n)
             labels = zeros(Int, n)
-            k = 0
             for i in 1:n
                 labels[i] ~ Categorical(vcat(counts[1:k], α) ./ (i - 1 + α))
                 j = Int(labels[i])
@@ -1590,7 +1584,7 @@ end
             return labels
         end
         for α in (1, 2.5)
-            model = partition(8, α)
+            model = partition(8, α, 0)
             fast = optimize_model(model)
             @test fast !== model
             for seed in 1:4
@@ -1599,9 +1593,8 @@ end
                 @test logjoint(fast, point) == logjoint(model, point)
             end
         end
-        counts = [2, 3, 0]
-        @test collect(WrenOpt.prefix_mass(counts, 2, 1, 6)) == [2, 3, 1] ./ 6
-        @test_throws BoundsError WrenOpt.prefix_mass(counts, 4, 1, 6)
+        bad = partition(3, 1, 4)
+        @test_throws BoundsError simulate(optimize_model(bad), Xoshiro(1))
         @wren function self_update()
             counts = fill(2, 1)
             for i in 1:1
@@ -1648,7 +1641,6 @@ end
         before, after = simulate(m, p), simulate(fast, p)
         @test typeof(before) === typeof(after)
         @test return_value(before) ≈ return_value(after)
-        @test WrenOpt.selected_product(I, groups, Int[], false) == groups
 
         @wren function grouped(C)
             y = (group ~ group_weights(C))
@@ -1852,10 +1844,7 @@ end
                           return_value(simulate(model, point))
                     # At a discontinuity ForwardDiff breaks a tie with the tangent.
                     # Compare the selected path with the original native evaluator.
-                    expected, gradient = lp_and_grad(iszero(m) ? native : ref, [m])
-                    actual, result = lp_and_grad(vm, [m])
-                    @test actual ≈ expected
-                    @test result ≈ gradient
+                    check_gradient(vm, iszero(m) ? native : ref, [m])
                 end
             end
         end
@@ -1864,10 +1853,7 @@ end
         vm = VecModel(optimize_model(raw), REACTANT_AD; latent_source=FromPrior(Xoshiro(2)))
         ref = VecModel(raw, DEFAULT_AD; latent_source=FromPrior(Xoshiro(2)))
         for m in (-0.8, 0.0, 0.4)
-            expected, gradient = lp_and_grad(ref, [m])
-            actual, result = lp_and_grad(vm, [m])
-            @test actual ≈ expected
-            @test result ≈ gradient
+            check_gradient(vm, ref, [m])
         end
     end
 
@@ -1958,17 +1944,13 @@ end
         x = collect(1.0:12)
         check_model(least_squares(sin.(x), hcat(x, 2x)))
 
-        @wren function scaled(y, μ, s)
-            @addloglikelihood -sum(abs2, (y .- μ) ./ s)
-        end
+        @wren scaled(y, μ, s) = @addloglikelihood -sum(abs2, (y .- μ) ./ s)
         for m in (scaled([1.0, 3.0], 2.0, 0.0), scaled(fill(1.0f8, 2), 100000001, 2.0))
             @test loglikelihood(optimize_model(m), Xoshiro(1)) ==
                   loglikelihood(m, Xoshiro(1))
         end
 
-        @wren function squares(y, μ)
-            @addloglikelihood -(sum((μ .- y) .^ 2) + sum(abs2.(y .- μ)))
-        end
+        @wren squares(y, μ) = @addloglikelihood -(sum((μ .- y) .^ 2) + sum(abs2.(y .- μ)))
         data = Float32[1, 4, 8]
         model = squares(data, 3.0f0)
         fast = optimize_model(model)
@@ -2114,13 +2096,7 @@ end
             t ~ Normal()
             @addloglikelihood -sum(exp.(abs.(log.(x)) .- t))
         end
-        m = nested_maps([0.5, 1.0, 3.0])
-        fast = check_model(m)
-        # Two fixed maps expose the common shift. No vector remains in the score.
-        score =
-            only(s.reduced for s in WrenCore._model_stmts(fast) if s isa WrenOpt.Rewrite)
-        @test !WrenCore.occurs_in_expr(WrenOpt.syntax(score.expr), :x)
-        @test !WrenCore.occurs_in_expr(WrenOpt.syntax(score.expr), :sum)
+        check_model(nested_maps([0.5, 1.0, 3.0]))
 
         @wren function chain(y, X)
             @iid b ~ Normal() size=size(X, 2)
@@ -2241,16 +2217,11 @@ end
         model = named(Float32[0.3, 0.7, 0.5])
         fast = optimize_model(model)
         @test fast !== model
-        function recorded(m, observers...)
-            accs = AccumulatorTuple(LogLikelihoodAccumulator{Float32}(), observers...)
-            return last(
-                evaluate(m, FromPrior(), OriginalSpace(), accs, EvalContext{false}()),
-            )
-        end
-        @test loglikelihood(recorded(fast)) isa Float32
-        @test loglikelihood(recorded(fast)) ≈ loglikelihood(recorded(model))
-        before = recorded(model, Sites(Any[]))[:Sites].entries
-        after = recorded(fast, Sites(Any[]))[:Sites].entries
+        likelihood(m, extra...) = recorded(m, LogLikelihoodAccumulator{Float32}(), extra...)
+        @test loglikelihood(likelihood(fast)) isa Float32
+        @test loglikelihood(likelihood(fast)) ≈ loglikelihood(likelihood(model))
+        before = likelihood(model, Sites(Any[]))[:Sites].entries
+        after = likelihood(fast, Sites(Any[]))[:Sites].entries
         @test length(before) == 3
         @test before == after
 
@@ -2260,9 +2231,9 @@ end
             end
         end
         scales = mixed_scales(Float32[1, 2], zeros(Float32, 2), [1, 2])
-        result = loglikelihood(recorded(optimize_model(scales)))
-        @test result isa typeof(loglikelihood(recorded(scales)))
-        @test result ≈ loglikelihood(recorded(scales))
+        result = loglikelihood(likelihood(optimize_model(scales)))
+        @test result isa typeof(loglikelihood(likelihood(scales)))
+        @test result ≈ loglikelihood(likelihood(scales))
 
         # A Float64 response does not widen a Float32 predictor until after
         # the small increments have rounded away.
@@ -2283,7 +2254,8 @@ end
             grouped_steps(Float32[1e6], 0.01f0, [1, 2], fill(1e6, 2), [1, 1], 0.01f0),
             grouped_steps(Float32[0], 1.0f0, [1, 2], [1, 2], [1, 1], 2),
         )
-            @test loglikelihood(recorded(optimize_model(m))) === loglikelihood(recorded(m))
+            @test loglikelihood(likelihood(optimize_model(m))) ===
+                  loglikelihood(likelihood(m))
         end
     end
 
@@ -2384,9 +2356,8 @@ end
 
         # Folding a prior scale creates a new @iid expression. The same
         # expression can share compiled code across different group sizes.
-        @wren function effects(counts, variance)
+        @wren effects(counts, variance) =
             @iid x ~ Normal(0.0, sqrt(variance)) size=sum(counts)
-        end
         small = optimize_model(effects([2], 4.0))
         large = optimize_model(effects([2, 1], 4.0))
         @test typeof(small) === typeof(large)
@@ -2448,12 +2419,8 @@ end
             y[1] = 3.0
             @observe @iid y ~ Normal()
         end
-        @wren function mismatched(y)
-            @observe y ~ iid(Normal(), 3)
-        end
-        @wren function unsupported(y)
-            @observe @iid y ~ LogNormal()
-        end
+        @wren mismatched(y) = @observe y ~ iid(Normal(), 3)
+        @wren unsupported(y) = @observe @iid y ~ LogNormal()
         @wren function partial(y)
             for i in 2:length(y)
                 @observe y[i] ~ Normal()
@@ -2464,9 +2431,7 @@ end
                 @observe y[i] ~ Normal(y[max(i - 1, 1)])
             end
         end
-        @wren function shadowed(y, Normal)
-            @observe @iid y ~ Normal()
-        end
+        @wren shadowed(y, Normal) = @observe @iid y ~ Normal()
         for model in (
             mutable_input(ones(2)),
             unsupported([-1.0, 1.0]),

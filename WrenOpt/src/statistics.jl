@@ -74,7 +74,7 @@ struct CountTail{T}
 end
 
 function count_tail(counts, n, z)
-    all(k -> isinteger(k) && k >= 0, keys(counts)) || return nothing
+    all(valid_count, keys(counts)) || return nothing
     hi = maximum(keys(counts))
     # Keep the ordinary histogram for sparse counts and isolated outliers.
     0 < hi <= 2 * length(counts) || return nothing
@@ -127,10 +127,10 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
             aggressive ? 0.0 : sum(x -> WD.logbinom(Float64(trials), Float64(x)), y)
         return (; z, yes, no, coefficient)
     elseif D <: WD.Geometric
-        all(x -> isinteger(x) && x >= 0, y) || return nothing
+        all(valid_count, y) || return nothing
         return (; z, yes=n, no=sum(Float64, y), coefficient=0.0)
     elseif D <: Union{WD.Poisson,WD.PoissonLog}
-        all(x -> isinteger(x) && x >= 0, y) || return nothing
+        all(valid_count, y) || return nothing
         total = sum(Float64, y)
         isfinite(total) || return nothing
         # Centre the likelihood at its maximum. This avoids subtracting two
@@ -146,14 +146,14 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
         return (; z, n, rate, correction)
     elseif D === WD.NegativeBinomial && parameter isa Real
         r = Float64(parameter)
-        isfinite(r) && r > 0 && all(x -> isinteger(x) && x >= 0, y) || return nothing
+        positive_scale(r) && all(valid_count, y) || return nothing
         total = sum(Float64, y)
         correction = aggressive ? 0.0 : negative_binomial_correction(y, r)
         isfinite(correction) && isfinite(total) || return nothing
         return (; n, z, total, correction)
     elseif D === WD.Weibull && parameter isa Real
         α = Float64(parameter)
-        isfinite(α) && α > 0 && all(x -> isfinite(x) && x > 0, y) || return nothing
+        positive_scale(α) && all(positive_scale, y) || return nothing
         # Scale the powers before summing so that even a large shape is safe.
         ref = Float64(maximum(y))
         powers = sum(x -> (Float64(x) / ref)^α, y)
@@ -234,6 +234,7 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
     return FamilySummary(n, totals, family.canonical)
 end
 
+valid_count(x) = isinteger(x) && x >= 0
 positive_scale(x) = x isa Real && isfinite(x) && x > 0
 
 # Columns are independent vector observations. Validate support on the full

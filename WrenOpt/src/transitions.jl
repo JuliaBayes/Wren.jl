@@ -16,9 +16,7 @@ function normal_loop(scope, stmt, output, previous)
     idx isa Symbol && isexpr(iters, :call) && simple_argument(iters) || return nothing
     f = binding(scope, first(iters.args))
     (f === (:) || f === eachindex) || return nothing
-    sites = filter(x -> !(x isa LineNumberNode), body.args)
-    length(sites) == 1 || return nothing
-    site = only(sites)
+    site = only_statement(body)
     site isa Sample && distribution(scope, site.rhs) === WD.Normal || return nothing
     name = indexed(site.lhs, idx)
     name in scope.buffers && name !== idx && length(site.rhs.args) == 3 || return nothing
@@ -26,11 +24,7 @@ function normal_loop(scope, stmt, output, previous)
     σ !== idx && parameter_shape(scope, σ) == () || return nothing
     # A missing fixed location denotes the preceding state in a random walk.
     if isexpr(μ, :ref, 2) && first(μ.args) === name
-        k = last(μ.args)
-        isexpr(k, :call, 3) &&
-        binding(scope, first(k.args)) === (-) &&
-        k.args[2] === idx &&
-        k.args[3] === 1 || return nothing
+        lag_index(scope, last(μ.args), idx, 1) || return nothing
         μ = nothing
     else
         μ !== idx && parameter_shape(scope, μ) == () || return nothing

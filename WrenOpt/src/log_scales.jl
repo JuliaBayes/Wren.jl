@@ -14,7 +14,7 @@ const LOG_SCALE_LAWS = (
 # Accept exp(h[i]) or a single-use σ = exp.(h). A cumulative log scale
 # needs just the previous value, even when each increment has a common scale.
 function log_scale_input(scope, prior, scale, idx)
-    if isexpr(scale, :call, 2) && binding(scope, first(scale.args)) === exp
+    if calls(scope, scale, exp, 1)
         x = indexed(last(scale.args), idx)
         x isa Symbol && x !== idx || return nothing
         return (; x, step=nothing, consumes_scale=false)
@@ -26,7 +26,7 @@ function log_scale_input(scope, prior, scale, idx)
     unary_broadcast(expr) && binding(scope, first(expr.args)) === exp || return nothing
     x = only(last(expr.args).args)
     step = nothing
-    if isexpr(x, :call, 2) && binding(scope, first(x.args)) === cumsum
+    if calls(scope, x, cumsum, 1)
         x = last(x.args)
         step = 1
         if isexpr(x, :call, 3) && first(x.args) === :.*
@@ -57,7 +57,7 @@ function log_scale_plan(scope, D, prior, rhs, idx, y, batch)
         D in (WD.Normal, WD.LogNormal, WD.TDist, WD.Exponential, SHAPE_SCALE_LAWS...)
     guard = :($safe_logscales($shape, $x, $step, $(QuoteNode(length(y))), $batched))
     if D in SHAPE_SCALE_LAWS
-        all(t -> isfinite(t) && t > 0, y) || return nothing
+        all(positive_scale, y) || return nothing
         value = :($gamma_scale_score($D, $shape, $x, $step, $(QuoteNode(log.(y)))))
     else
         value = location_scale_value(scope, D, args, idx, y, shape, x, step)

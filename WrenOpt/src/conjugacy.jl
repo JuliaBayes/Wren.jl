@@ -62,7 +62,7 @@ function normal_evidence(d::WD.Normal, y, σ, a, b)
     μ, τ = a * float(d.μ) + b, a * float(d.σ)
     term(yi, si) = logdensityof(WD.Normal(μ, hypot(τ, si)), yi)
     WD.within_compile() && return sum(term.(y, σ))
-    return sum(i -> term(y[i], σ[i]), eachindex(y))
+    return sum(i -> term(y[i], group_value(σ, i)), eachindex(y))
 end
 
 function normal_step(d::WD.Normal, y, σ, a, b)
@@ -91,7 +91,7 @@ function trial_observations(D, y, n; aggressive=false)
         s === nothing && return nothing
         return (; s.z, yes=s.n * Float64(n), no=s.total, coefficient=-s.correction)
     end
-    n isa Vector && return varying_trials(y, n; aggressive)
+    n isa AbstractVector && return varying_trials(y, n; aggressive)
     return summarize(D, y, n; aggressive)
 end
 
@@ -110,7 +110,7 @@ end
 
 function count_observations(y, e)
     if e === nothing
-        all(k -> isinteger(k) && k >= 0, y) || return nothing
+        all(valid_count, y) || return nothing
         constant = -sum(k -> WD.loggamma(Float64(k) + 1), y)
         return (; shape=sum(Float64, y), rate=length(y), constant)
     end
@@ -127,7 +127,7 @@ function scale_observations(D, y, shape)
         s === nothing && return nothing
         return (; shape=s.n, rate=s.total, constant=0.0)
     end
-    shape isa Real && shape > 0 && isfinite(shape) || return nothing
+    positive_scale(shape) || return nothing
     a = Float64(shape)
     s = summarize(D, y)
     s === nothing && return nothing
@@ -184,7 +184,7 @@ function add_counts!(a, b, scope, prior, obs, assigned)
     constant = 0.0
     for i in eachindex(y)
         j, t = groups[i], group_value(trials, i)
-        1 <= j <= length(a) && isinteger(y[i]) && y[i] >= 0 || return nothing
+        1 <= j <= length(a) && valid_count(y[i]) || return nothing
         v = Float64(y[i])
         if D === WD.Poisson
             e = group_value(exposure, i)

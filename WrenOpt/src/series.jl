@@ -1,13 +1,17 @@
 # A deterministic path followed by its only reader needs one state when
 # each row reads just the previous row. Keep the array for other consumers.
-previous_statement(stmts, i) = findprev(s -> !(s isa LineNumberNode), stmts, i - 1)
-loop_body(body) = filter(s -> !(s isa LineNumberNode), body.args)
+is_statement(s) = !(s isa LineNumberNode)
+previous_statement(stmts, i) = findprev(is_statement, stmts, i - 1)
+
+function only_statement(body)
+    i = findfirst(is_statement, body.args)
+    i === nothing && return nothing
+    findnext(is_statement, body.args, i + 1) === nothing || return nothing
+    return body.args[i]
+end
 
 function lag_index(scope, x, t, lag)
-    return isexpr(x, :call, 3) &&
-           binding(scope, first(x.args)) === (-) &&
-           x.args[2] === t &&
-           x.args[3] === lag
+    return calls(scope, x, -, 2) && x.args[2] === t && x.args[3] === lag
 end
 
 @inline series_entry(x, i) = WD.within_compile() ? sum(x[i:i]) : x[i]
@@ -43,13 +47,12 @@ function stream_observations(scope, stmt, loop, output, previous)
     isexpr(header, :(=), 2) && isexpr(body, :block) || return nothing
     t, range = header.args
     t isa Symbol &&
-    isexpr(range, :call, 3) &&
-    binding(scope, first(range.args)) === (:) &&
+    calls(scope, range, (:), 2) &&
     range.args[2] === 2 &&
     dimensions(scope, range.args[3]) === length(y) || return nothing
-    updates = loop_body(body)
-    length(updates) == 1 && isexpr(only(updates), :(=), 2) || return nothing
-    lhs, rhs = only(updates).args
+    assignment = only_statement(body)
+    isexpr(assignment, :(=), 2) || return nothing
+    lhs, rhs = assignment.args
     name = indexed(lhs, t)
     name in scope.buffers && scope.writes[name] == 3 && scope.uses[name] == 5 ||
         return nothing
@@ -116,9 +119,8 @@ function lagged_score(scope, stmt)
     header, body = stmt.args
     isexpr(header, :(=), 2) && isexpr(body, :block) || return nothing
     t, range = header.args
-    t isa Symbol && isexpr(range, :call, 3) && binding(scope, first(range.args)) === (:) ||
-        return nothing
-    steps = loop_body(body)
+    t isa Symbol && calls(scope, range, (:), 2) || return nothing
+    steps = filter(is_statement, body.args)
     length(steps) == 3 || return nothing
     binding(scope, :+) === (+) || return nothing
     init, inner, site = steps
@@ -140,24 +142,20 @@ function lagged_score(scope, stmt)
     index, block = inner.args
     isexpr(index, :(=), 2) && isexpr(block, :block) || return nothing
     k, iters = index.args
-    k isa Symbol &&
-    k !== t &&
-    isexpr(iters, :call, 3) &&
-    binding(scope, first(iters.args)) === (:) &&
-    iters.args[2] === 1 || return nothing
+    k isa Symbol && k !== t && calls(scope, iters, (:), 2) && iters.args[2] === 1 ||
+        return nothing
     p = dimensions(scope, last(iters.args))
     p isa Int && 0 < p < length(y) && length(y) - p > 2 * (p + 2) || return nothing
     lo = range.args[2]
-    if isexpr(lo, :call, 3) && binding(scope, first(lo.args)) === (+) && last(lo.args) === 1
+    if calls(scope, lo, +, 2) && last(lo.args) === 1
         dimensions(scope, lo.args[2]) === p || return nothing
     else
         fixed(scope, lo) === p + 1 || return nothing
     end
-    terms = loop_body(block)
-    length(terms) == 1 && isexpr(only(terms), :(+=), 2) && first(only(terms).args) === μ ||
-        return nothing
-    term = last(only(terms).args)
-    isexpr(term, :call, 3) && binding(scope, first(term.args)) === (*) || return nothing
+    add = only_statement(block)
+    isexpr(add, :(+=), 2) && first(add.args) === μ || return nothing
+    term = last(add.args)
+    calls(scope, term, *, 2) || return nothing
     _, left, right = term.args
     if indexed(right, k) isa Symbol
         left, right = right, left

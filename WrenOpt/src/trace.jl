@@ -290,7 +290,7 @@ function trace_child(scope, site, data, ctx)
     length(constructors) == length(evaluators) == 1 || return site
     stmts, mod = only(constructors).args[6:7]
     args = NamedTuple{names}(ntuple(_ -> nothing, n))
-    child = Scope(mod, args, data, scope.aggressive, false)
+    child = Scope(; mod, args, conditioned=data, aggressive=scope.aggressive)
     original = stmts.stmts
     scanned = all(s -> scan_statement!(child, s), original)
     # Building a new evaluator would expand an unknown macro a second time.
