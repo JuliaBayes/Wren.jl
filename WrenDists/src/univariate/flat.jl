@@ -27,3 +27,5 @@ Flat() = Flat{Float64}()
 @inline DensityInterface.logdensityof(::Flat, x::Number) = zero(float(x))
 
 @inline Base.rand(rng::AbstractRNG, ::Flat{T}) where {T} = 4 * rand(rng, T) - 2
+# https://github.com/JuliaBayes/Wren.jl/issues/451
+Base.rand(rng::AbstractRNG, d::IID{Flat{T}}) where {T} = 4 .* rand(rng, T, _dims(d)) .- 2

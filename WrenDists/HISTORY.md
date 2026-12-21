@@ -1,3 +1,7 @@
+# 0.1.8
+
+Allow `rand` on iid `Flat` to work under Reactant. (#451, #469)
+
 # 0.1.7
 
 Add a method for `logdensityof(independent(...))` under Reactant. (#446)
