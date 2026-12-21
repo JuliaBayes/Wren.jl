@@ -3,55 +3,41 @@ module WrenParallelMCMCExt
 using Wren
 using WrenCore
 import DifferentiationInterface as DI
-using Random: AbstractRNG
+using Random: Random, AbstractRNG
 using ParallelMCMC:
     ParallelMCMC,
     AbstractMCMC,
     DensityModel,
     MALASampler,
     MALATransition,
-    AdaptiveMALASampler,
-    AdaptiveMALATransition,
     ParallelMALASampler,
     ParallelMALATransition
 
-const WrenMALASampler = Union{MALASampler,AdaptiveMALASampler,ParallelMALASampler}
+function Wren.mala(model::Model, args...; kwargs...)
+    return Wren.mala(Random.default_rng(), model, args...; kwargs...)
+end
 
-"""
-    sample(
-        [rng::Random.AbstractRNG=Random.default_rng()],
-        model::Model,
-        sampler::Union{MALASampler,AdaptiveMALASampler,ParallelMALASampler},
-        N;
-        adtype::AbstractADType=DEFAULT_AD,
-        reduce_copies::Bool=true,
-        track=AllQuantities(),
-        init=nothing,
-        kwargs...
-    ) -> FlexiChains.VNChain
-
-Sample a Wren model with one of ParallelMCMC.jl's MALA samplers, in unconstrained
-coordinates. Returns a chain of `N` draws in model space.
-"""
-function AbstractMCMC.sample(
+function Wren.mala(
     rng::AbstractRNG,
     model::Model,
-    sampler::WrenMALASampler,
-    N_or_isdone;
+    niters::Integer,
+    nchains::Integer=1;
+    step_size::Real,
+    parallel::Bool=true,
+    cholM=nothing,
     adtype::DI.AbstractADType=DEFAULT_AD,
+    progress::Bool=true,
     reduce_copies::Bool=true,
     track=AllQuantities(),
     init=nothing,
-    kwargs...,
+    parallelmcmc_kwargs...,
 )
-    for (key, replacement) in (
-        :initial_params => "pass `init` instead",
-        :chain_type => "the chain is always a `VNChain`",
-        :param_names => "names come from the model",
+    nchains == 1 || throw(
+        ArgumentError(
+            "`mala` does not yet support several chains. Call it once per chain instead.",
+        ),
     )
-        haskey(kwargs, key) &&
-            throw(ArgumentError("`$key` is not supported: $replacement."))
-    end
+    sampler = _sampler(step_size, parallel, cholM; parallelmcmc_kwargs...)
     _check_hvp_backend(adtype, sampler)
     tq_spec = WrenCore.to_tq_spec(track)
     init = WrenCore.to_initialization(something(init, FromPrior(rng)))
@@ -67,34 +53,28 @@ function AbstractMCMC.sample(
         rng,
         density,
         sampler,
-        N_or_isdone;
+        niters;
         chain_type=Any,
         initial_params=x0,
-        kwargs...,
+        progress,
     )
     results = [simulate(vecmodel, t.x; track=tq_spec) for t in transitions]
-    stats = [_stats(t) for t in transitions]
+    stats = [_stats(t, sampler.epsilon) for t in transitions]
     return WrenCore.to_flexichain(hcat(results), hcat(stats))
 end
 
-function AbstractMCMC.sample(
-    ::AbstractRNG,
-    ::Model,
-    ::WrenMALASampler,
-    ::AbstractMCMC.AbstractMCMCEnsemble,
-    ::Integer,
-    ::Integer;
-    kwargs...,
-)
-    throw(
+function _sampler(step_size::Real, parallel::Bool, cholM; parallelmcmc_kwargs...)
+    parallel && return ParallelMALASampler(step_size; cholM, parallelmcmc_kwargs...)
+    isempty(parallelmcmc_kwargs) || throw(
         ArgumentError(
-            "Sampling several chains of a Wren model with ParallelMCMC is not yet supported. Call `sample` once per chain instead.",
+            "`$(first(keys(parallelmcmc_kwargs)))` is an option of `ParallelMALASampler`, so it needs `parallel=true`.",
         ),
     )
+    return MALASampler(step_size; cholM)
 end
 
 # Only ParallelMCMC's Reactant path can use an `AutoReactant()` HVP backend
-function _check_hvp_backend(adtype::DI.AbstractADType, sampler::WrenMALASampler)
+function _check_hvp_backend(adtype::DI.AbstractADType, sampler)
     hvp_backend = sampler isa ParallelMALASampler ? sampler.backend : nothing
     hvp_backend isa AutoReactant &&
         !(adtype isa AutoReactant) &&
@@ -109,7 +89,7 @@ end
 _vecmodel_adtype(adtype::DI.AbstractADType) = adtype
 _vecmodel_adtype(::AutoReactant) = nothing
 
-function _density_model(vecmodel::VecModel, ::DI.AbstractADType, sampler::WrenMALASampler)
+function _density_model(vecmodel::VecModel, ::DI.AbstractADType, sampler)
     return DensityModel(
         WrenLogDensity(vecmodel),
         WrenGradient(vecmodel),
@@ -122,7 +102,7 @@ end
 The batched log density lets `ParallelMALASampler` compile each whole DEER iteration into
 one program. ParallelMCMC also calls both log densities on the host, outside Reactant.
 =#
-function _density_model(vecmodel::VecModel, adtype::AutoReactant, ::WrenMALASampler)
+function _density_model(vecmodel::VecModel, adtype::AutoReactant, _)
     return DensityModel(
         vecmodel.lp_func,
         adtype,
@@ -208,7 +188,7 @@ end
 
 # Only `ParallelMALASampler` needs Hessian-vector products. The default backend is built
 # from `vecmodel.adtype`, which has runtime activity enabled if Wren had to enable it.
-_hvp(::VecModel, ::WrenMALASampler) = nothing
+_hvp(::VecModel, ::MALASampler) = nothing
 function _hvp(vecmodel::VecModel, sampler::ParallelMALASampler)
     backend = something(sampler.backend, _default_hvp_backend(vecmodel.adtype))
     return WrenHVP(vecmodel, backend)
@@ -218,10 +198,9 @@ function _default_hvp_backend(adtype::DI.AbstractADType)
     return DI.SecondOrder(DI.forward_counterpart(adtype), adtype)
 end
 
-_stats(t::ParallelMALATransition) = (; log_density=t.logp)
-_stats(t::MALATransition) = (; log_density=t.logp, accepted=t.accepted)
-function _stats(t::AdaptiveMALATransition)
-    return (; log_density=t.logp, accepted=t.accepted, step_size=t.step_size)
+_stats(t::ParallelMALATransition, step_size) = (; step_size, log_density=t.logp)
+function _stats(t::MALATransition, step_size)
+    return (; step_size, accepted=t.accepted, log_density=t.logp)
 end
 
 end

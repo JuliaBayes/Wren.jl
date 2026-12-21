@@ -6,7 +6,8 @@ using WrenCore
 include("samplers/progress.jl")
 include("samplers/prior.jl")
 include("samplers/nuts.jl")
-export prior, nuts, AbstractInitialization, FindFiniteDensity
+include("samplers/mala.jl")
+export prior, nuts, mala, AbstractInitialization, FindFiniteDensity
 
 # Distributions
 module Dists

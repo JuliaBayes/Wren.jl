@@ -14,14 +14,12 @@ using DocumenterSnippets
 using MCMCProgress
 import Pathfinder
 import PosteriorDB
-using ParallelMCMC: ParallelMCMC, ParallelMALASampler
-# For the signature of `ParallelMCMC.sample` in the API reference.
-import Random
 
 links = InterLinks(
     "DynamicHMC" => "https://www.tamaspapp.eu/DynamicHMC.jl/dev/",
     "FlexiChains" => "https://juliabayes.org/FlexiChains.jl/stable/",
     "MCMCProgress" => "https://juliabayes.org/MCMCProgress.jl/stable/",
+    "ParallelMCMC" => "https://juliabayes.org/ParallelMCMC.jl/stable/",
     "Pathfinder" => "https://mlcolab.github.io/Pathfinder.jl/stable/",
     "Plaice" => "https://juliabayes.org/Plaice.jl/stable/",
     "VarNames" => "https://juliabayes.org/VarNames.jl/stable/",
@@ -53,7 +51,6 @@ makedocs(;
         Wren,
         WrenCore,
         WrenDists,
-        Base.get_extension(Wren, :WrenParallelMCMCExt),
         Base.get_extension(Wren, :WrenPathfinderExt),
         Base.get_extension(WrenCore, :WrenCoreFlexiChainsExt),
         Base.get_extension(WrenCore, :WrenCorePosteriorDBExt),

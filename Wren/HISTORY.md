@@ -1,6 +1,7 @@
 # 0.3.4
 
-Wren models can now be sampled with the MALA samplers of [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/). (#432)
+Add `mala`, which samples Wren models with the Metropolis-adjusted Langevin algorithm (MALA) of [ParallelMCMC.jl](https://juliabayes.org/ParallelMCMC.jl/stable/), including its parallel-in-time `ParallelMALASampler`.
+`mala` needs `using ParallelMCMC`. (#432)
 
 # 0.3.3
 

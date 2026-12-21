@@ -2,8 +2,7 @@ module WrenParallelMCMCTests
 
 using Wren
 using Wren.Dists
-using ParallelMCMC:
-    ParallelMCMC, sample, MALASampler, AdaptiveMALASampler, ParallelMALASampler
+using ParallelMCMC: ParallelMCMC, DensityModel, AdaptiveMALASampler
 using LinearAlgebra: cholesky
 using PosteriorDB: PosteriorDB
 using StableRNGs: StableRNG
@@ -41,22 +40,26 @@ end
 # Tunes a step size and a preconditioner. MALA mixes badly without one if the parameters have
 # very different scales. Each pilot run is preconditioned with the covariance of the last.
 function tune(rng, model; rounds=4)
-    vecmodel = VecModel(model, nothing)
-    cholM, init = nothing, nothing
+    vecmodel = VecModel(model, AutoEnzyme(; mode=Reverse))
+    x = vector_parameters(vecmodel, FromPrior(rng))
+    density = DensityModel(x -> lp(vecmodel, x), x -> last(lp_and_grad(vecmodel, x)), length(x))
+    cholM = nothing
     for round in 1:rounds
-        pilot = sample(
+        pilot = ParallelMCMC.sample(
             rng,
-            model,
+            density,
             AdaptiveMALASampler(1e-3; cholM),
             2000;
             num_warmup=2000,
-            init,
+            initial_params=x,
+            chain_type=Any,
             progress=false,
         )
-        draws = vec(FlexiChains.parameters_at(pilot))
-        init = last(draws)
-        round == rounds && return last(pilot[:step_size]), cholM, init
-        cholM = cholesky(cov(stack(x -> vector_parameters(vecmodel, x), draws); dims=2))
+        x = last(pilot).x
+        if round == rounds
+            return last(pilot).step_size, cholM, parameters(simulate(vecmodel, x))
+        end
+        cholM = cholesky(cov(stack(t -> t.x, pilot); dims=2))
     end
 end
 
@@ -67,30 +70,37 @@ end
     shape = α + sum(y)
     scale = θ / (1 + length(y) * θ)
 
-    @testset "$(nameof(typeof(sampler))) recovers a conjugate posterior" for sampler in (
-        ParallelMALASampler(0.3; T=32),
-        MALASampler(0.3),
-        AdaptiveMALASampler(0.3),
+    @testset "parallel=$parallel recovers a conjugate posterior" for (parallel, kwargs) in
+                                                                     (
+        (true, (; T=32)),
+        (false, (;)),
     )
-        chain = sample(StableRNG(468), model, sampler, 4000; progress=false)
+        chain = mala(
+            StableRNG(468),
+            model,
+            4000;
+            step_size=0.3,
+            parallel,
+            kwargs...,
+            progress=false,
+        )
         @test size(chain) == (4000, 1)
         test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
         # The log density is in unconstrained coordinates, where log(λ) is sampled.
         @test chain[:log_density] ≈ chain[:logjoint] .+ log.(chain[@vn(λ)])
-        if !(sampler isa ParallelMALASampler)
+        @test all(==(0.3), chain[:step_size])
+        if !parallel
             @test eltype(chain[:accepted]) == Bool
-        end
-        if sampler isa AdaptiveMALASampler
-            @test all(>(0), chain[:step_size])
         end
     end
 
     @testset "init == first draw" begin
-        chain = sample(
+        chain = mala(
             StableRNG(1),
             model,
-            ParallelMALASampler(0.3; T=8),
             5;
+            step_size=0.3,
+            T=8,
             init=VarNamedTuple(; λ=0.5),
             progress=false,
         )
@@ -99,35 +109,40 @@ end
 
     @testset "AD backends" begin
         # The default Hessian-vector product is built from `adtype`.
-        chain = sample(
+        chain = mala(
             StableRNG(2),
             model,
-            ParallelMALASampler(0.3; T=32),
             2000;
+            step_size=0.3,
+            T=32,
             adtype=AutoForwardDiff(),
             progress=false,
         )
         test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
-        # The sampler's `backend` replaces it.
-        chain = sample(
+        # `backend` replaces it.
+        chain = mala(
             StableRNG(3),
             model,
-            ParallelMALASampler(0.3; T=32, backend=AutoForwardDiff()),
             2000;
+            step_size=0.3,
+            T=32,
+            backend=AutoForwardDiff(),
             progress=false,
         )
         test_moments(chain[@vn(λ)], shape * scale, shape * scale^2)
     end
 
-    @testset "Reactant with $(nameof(typeof(sampler)))" for sampler in (
-        ParallelMALASampler(0.3; T=32),
-        MALASampler(0.3),
+    @testset "Reactant with parallel=$parallel" for (parallel, kwargs) in (
+        (true, (; T=32)),
+        (false, (;)),
     )
-        chain = sample(
+        chain = mala(
             StableRNG(6),
             model,
-            sampler,
             2000;
+            step_size=0.3,
+            parallel,
+            kwargs...,
             adtype=AutoReactant(),
             progress=false,
         )
@@ -143,12 +158,13 @@ end
         rng = StableRNG(1)
         pdb_model = posteriordb_model(name)
         reference = FlexiChains.from_posteriordb(name)
-        epsilon, cholM, init = tune(rng, pdb_model)
-        chain = sample(
+        step_size, cholM, init = tune(rng, pdb_model)
+        chain = mala(
             rng,
             pdb_model,
-            ParallelMALASampler(epsilon; cholM),
             10_000;
+            step_size,
+            cholM,
             adtype=AutoReactant(),
             init,
             progress=false,
@@ -176,40 +192,47 @@ end
         hvp = ext.WrenHVP(vecmodel, ext._default_hvp_backend(vecmodel.adtype))
         @test hvp(x, v) ≈ expected rtol=1e-6
 
-        # The evaluations above wrote into `buf`. `sample` must copy it instead.
+        # The evaluations above wrote into `buf`. `mala` must copy it instead.
         buf[1] = 0.0
-        chain = sample(StableRNG(5), bmodel, MALASampler(0.2), 100; progress=false)
+        chain = mala(
+            StableRNG(5),
+            bmodel,
+            100;
+            step_size=0.2,
+            parallel=false,
+            progress=false,
+        )
         @test buf == [0.0]
         @test chain[@vn(μ2)] ≈ chain[@vn(μ)] .^ 2
     end
 
     @testset "unsupported options" begin
-        sampler = ParallelMALASampler(0.3)
-        @test_throws ArgumentError sample(model, sampler, 10; initial_params=[0.0])
-        @test_throws ArgumentError sample(model, sampler, 10; chain_type=Any)
-        @test_throws ArgumentError sample(model, sampler, 10; param_names=[:λ])
-        # An `AutoReactant()` HVP backend needs an `AutoReactant()` gradient, and vice versa.
-        @test_throws ArgumentError sample(
+        # `ParallelMALASampler` options need `parallel=true`.
+        @test_throws ArgumentError mala(
             model,
-            ParallelMALASampler(0.3; backend=AutoReactant()),
             10;
+            step_size=0.3,
+            parallel=false,
+            T=8,
             progress=false,
         )
-        @test_throws ArgumentError sample(
+        # An `AutoReactant()` HVP backend needs an `AutoReactant()` gradient, and vice versa.
+        @test_throws ArgumentError mala(
             model,
-            ParallelMALASampler(0.3; backend=AutoForwardDiff()),
             10;
+            step_size=0.3,
+            backend=AutoReactant(),
+            progress=false,
+        )
+        @test_throws ArgumentError mala(
+            model,
+            10;
+            step_size=0.3,
+            backend=AutoForwardDiff(),
             adtype=AutoReactant(),
             progress=false,
         )
-        @test_throws ArgumentError sample(
-            model,
-            sampler,
-            ParallelMCMC.AbstractMCMC.MCMCSerial(),
-            10,
-            2;
-            progress=false,
-        )
+        @test_throws ArgumentError mala(model, 10, 2; step_size=0.3, progress=false)
     end
 end
 
