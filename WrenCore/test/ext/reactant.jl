@@ -327,6 +327,7 @@ end
             "eight_schools-eight_schools_noncentered",
             "eight_schools-eight_schools_centered",
             "sblri-blr",
+            "kidiq-kidscore_momiq",
         )
             model = WrenCore.posteriordb_model(model_name)
             test_reactant(model)

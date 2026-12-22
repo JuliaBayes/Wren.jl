@@ -3,7 +3,7 @@ module RatsModel
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 const data = let
     pdb = PosteriorDB.database()
@@ -13,16 +13,16 @@ const data = let
 end
 
 @wren function rats_model(rat, x, y, xbar, N)
-    mu_alpha ~ WD.Normal(0.0, 100.0)
-    mu_beta ~ WD.Normal(0.0, 100.0)
-    sigma_y ~ WD.PositiveFlat()
-    sigma_alpha ~ WD.PositiveFlat()
-    sigma_beta ~ WD.PositiveFlat()
-    @iid alpha ~ WD.Normal(mu_alpha, sigma_alpha) size=N
-    @iid beta ~ WD.Normal(mu_beta, sigma_beta) size=N
+    mu_alpha ~ Normal(0.0, 100.0)
+    mu_beta ~ Normal(0.0, 100.0)
+    sigma_y ~ PositiveFlat()
+    sigma_alpha ~ PositiveFlat()
+    sigma_beta ~ PositiveFlat()
+    @iid alpha ~ Normal(mu_alpha, sigma_alpha) size=N
+    @iid beta ~ Normal(mu_beta, sigma_beta) size=N
     mu = alpha[rat] .+ beta[rat] .* (x .- xbar)
     @batch for i in eachindex(y)
-        @observe y[i] ~ WD.Normal(mu[i], sigma_y)
+        @observe y[i] ~ Normal(mu[i], sigma_y)
     end
     @track alpha0 = mu_alpha - xbar * mu_beta
     return nothing

@@ -8,20 +8,31 @@ using Documenter
 using DocumenterCodeBlocks
 using DocumenterInterLinks
 using DocumenterMermaid
+using DocumenterSnippets
 
-# To get docstrings from extensions, we need to load their triggers.
+# To get docstrings from extensions / dependencies, we need to load them
+using MCMCProgress
 import Pathfinder
 import PosteriorDB
 
 links = InterLinks(
     "DynamicHMC" => "https://www.tamaspapp.eu/DynamicHMC.jl/dev/",
     "FlexiChains" => "https://juliabayes.org/FlexiChains.jl/stable/",
+    "MCMCProgress" => "https://juliabayes.org/MCMCProgress.jl/stable/",
     "Pathfinder" => "https://mlcolab.github.io/Pathfinder.jl/stable/",
     "Plaice" => "https://juliabayes.org/Plaice.jl/stable/",
     "VarNames" => "https://juliabayes.org/VarNames.jl/stable/",
 )
+snippets = Snippets(; gallery="../gallery/src")
 
 MAX_HTML_SIZE = 400 * 1024 # 400 KB
+
+# We don't want to show every gallery page in the sidebar as it'll get quite cramped.
+# Only show it if it's the index, or one that we're on.
+hidden_gallery_pages = Documenter.hide.([
+    "gallery/$f" for f in readdir(joinpath(@__DIR__, "src", "gallery")) if
+    endswith(f, ".md") && f != "index.md"
+])
 
 makedocs(;
     sitename="Wren.jl",
@@ -42,7 +53,9 @@ makedocs(;
         Base.get_extension(Wren, :WrenPathfinderExt),
         Base.get_extension(WrenCore, :WrenCoreFlexiChainsExt),
         Base.get_extension(WrenCore, :WrenCorePosteriorDBExt),
+        MCMCProgress,
     ],
+    checkdocs_ignored_modules=[MCMCProgress],
     pages=[
         "index.md",
         "Tutorials" => [
@@ -59,17 +72,24 @@ makedocs(;
             "howtos/vecmodel.md",
             "howtos/benchmarking.md",
             "howtos/tracked-quantities.md",
+            "howtos/mcmcprogress.md",
             "howtos/optimization.md",
             "howtos/pathfinder.md",
             "howtos/posteriordb.md",
             "howtos/custom-distributions.md",
-            "howtos/contribute.md",
         ],
+        "Gallery" => ["gallery/index.md", hidden_gallery_pages...],
         "Explanations" => [
             "explanations/enzyme.md",
             "explanations/reactant.md",
             "explanations/batch.md",
             "explanations/compilation.md",
+        ],
+        "Contributing" => [
+            "contributing/contribute.md",
+            "contributing/ai.md",
+            "contributing/testing.md",
+            "contributing/maintainers.md",
         ],
         "Reference" =>
             ["reference/syntax.md", "reference/distributions.md", "reference/api.md"],
@@ -77,7 +97,7 @@ makedocs(;
     checkdocs=:exports,
     warnonly=false,
     doctest=false,
-    plugins=[CodeBlocks(), links],
+    plugins=[CodeBlocks(), links, snippets],
 )
 
 Documenter.deploydocs(;

@@ -4,17 +4,17 @@ module LDA
 
 using PosteriorDB
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 @wren function lda(K, V, M, w, doc)
     # theta[:, m] is the topic distribution for document m
-    @iid theta ~ WD.Dirichlet(ones(K)) size=M
+    @iid theta ~ Dirichlet(ones(K)) size=M
     # phi[:, k] is the word distribution for topic k
-    @iid phi ~ WD.Dirichlet(ones(V)) size=K
+    @iid phi ~ Dirichlet(ones(V)) size=K
     # P[v, m] is the probability of word v in document m
     P = phi * theta
     @batch for n in eachindex(w)
-        @observe w[n] ~ WD.Categorical(P[:, doc[n]])
+        @observe w[n] ~ Categorical(P[:, doc[n]])
     end
     return nothing
 end

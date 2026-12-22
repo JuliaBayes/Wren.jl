@@ -11,28 +11,28 @@ module Kidscore
 using PosteriorDB
 using Statistics: mean, std
 using WrenCore: @wren
-using WrenDists: WrenDists as WD
+using WrenDists
 
 load_data(name) = PosteriorDB.load(
     PosteriorDB.dataset(PosteriorDB.posterior(PosteriorDB.database(), name)),
 )
 
 @wren function kidiq_base(kid_score, X)
-    @iid beta ~ WD.Flat() size=size(X, 2)
-    sigma ~ WD.HalfCauchy(0.0, 2.5)
+    @iid beta ~ Flat() size=size(X, 2)
+    sigma ~ HalfCauchy(0.0, 2.5)
     mu = X * beta
     @batch for i in eachindex(kid_score)
-        @observe kid_score[i] ~ WD.Normal(mu[i], sigma)
+        @observe kid_score[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end
 
 @wren function kidiq_with_mom_work_base(kid_score, X)
-    @iid beta ~ WD.Flat() size=size(X, 2)
-    sigma ~ WD.PositiveFlat()
+    @iid beta ~ Flat() size=size(X, 2)
+    sigma ~ PositiveFlat()
     mu = X * beta
     @batch for i in eachindex(kid_score)
-        @observe kid_score[i] ~ WD.Normal(mu[i], sigma)
+        @observe kid_score[i] ~ Normal(mu[i], sigma)
     end
     return nothing
 end

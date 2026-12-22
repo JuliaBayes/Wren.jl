@@ -5,6 +5,14 @@ description: Benchmark the speed of a Wren model's log density and gradient with
 
 # Benchmarking models
 
+## Environment
+
+Use a temporary environment, as described in `CLAUDE.md`.
+Dev Wren, WrenCore and WrenDists all from the same checkout: if only Wren is dev'd, WrenCore and WrenDists come from the registry, and you are not benchmarking the local code.
+Then add the AD backend packages you need (e.g. Enzyme, Mooncake).
+
+## Basic usage
+
 ```julia
 using Wren, Wren.Dists
 using Enzyme  # the AD backend package must be loaded
@@ -27,13 +35,26 @@ Each of these are a Chairmarks result and have further sub-fields `time` (in sec
 
 For reliable results, some models also require BLAS threads to be pinned with `LinearAlgebra.BLAS.set_num_threads(1)`.
 
-## Fine details
+## Comparing before and after a change
+
+Two versions of a package can't be loaded in one Julia session, so benchmark each version
+in its own temporary environment and session (e.g. with a git worktree for the baseline).
+
+## Reporting results
+
+Report the times for `lp` and `lp_and_grad`, the `grad / lp` ratio, and allocations.
+When comparing before and after, give a table with both times and the ratio between them for each model.
+
+## Finer details
 
 Read `docs/src/howtos/benchmarking.md`.
 
 `WrenCore.benchmark_model` also allows you to specify more options than `@bmodel`.
 Most benchmarking work should not require this, though.
 
-## Benchmark suite (`bench` subdirectory)
+By default, the parameters are drawn from the prior with a fixed seed, so every run benchmarks the same parameters.
+If you pass your own `latent_source` to `benchmark_model`, make sure that is still true.
 
-Do NOT run this. This is meant to only be run by maintainers.
+## The `bench` directory
+
+Do NOT run anything in `bench`. These are meant to only be run by maintainers.

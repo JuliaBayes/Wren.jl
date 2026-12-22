@@ -1,3 +1,11 @@
+# 0.3.3
+
+Documentation updates only.
+
+# 0.3.2
+
+Documentation updates only.
+
 # 0.3.1
 
 Allow globally setting the progress backend by passing an `AbstractBackend` or a tuple thereof to `set_progress_backend!`.

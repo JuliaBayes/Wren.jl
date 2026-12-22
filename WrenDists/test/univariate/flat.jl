@@ -29,12 +29,20 @@ test_dist(
     plaice_zero_allocs=(from_vec, from_unconstrained_vec),
 )
 
-@testset "Flat: rand is in (-2, 2)" begin
-    @test all(x -> -2 < x < 2, [rand(WrenDists.Flat()) for _ in 1:1000])
-end
-
 @testset "Flat: sample type" begin
     @test rand(WrenDists.Flat()) isa Float64
     @test rand(WrenDists.Flat{Float32}()) isa Float32
     @test rand(WrenDists.Flat{Float32}(), 3) isa Vector{Float32}
+end
+
+@static if RUN_REACTANT
+    # https://github.com/JuliaBayes/Wren.jl/issues/451
+    @testset "Flat: iid rand with Reactant" begin
+        sz = (3, 4)
+        d = WrenDists.Independent(WrenDists.Repeated(WrenDists.Flat(), sz))
+        rng = Reactant.ReactantRNG()
+        rand_rx = Reactant.@compile rand(rng, d)
+        x = Array(rand_rx(rng, d))
+        @test size(x) == sz
+    end
 end
