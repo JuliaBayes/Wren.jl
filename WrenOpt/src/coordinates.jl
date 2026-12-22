@@ -1,10 +1,22 @@
 # The original Normal still owns sampling and scoring in model space.
 # Only its map to the sampler's vector changes. A shared scale contributes
 # one log determinant per effect, even when the scale itself was sampled.
-struct GroupNormal{D<:WD.Normal} <: WD.MultivariateDist
+struct GroupNormal{D<:WD.Normal,C} <: WD.MultivariateDist
     prior::D
     n::Int
     lazy::Bool
+    conditional::C
+end
+GroupNormal(d, n, lazy) = GroupNormal(d, n, lazy, nothing)
+
+# Each estimate y[j] has standard error s. Combine it with the group
+# prior just once per proposal. All the effects share the same width.
+function GroupNormal(d, n, σ, fit, lazy)
+    s = σ * fit.scale
+    r = hypot(d.σ, s)
+    u, v = d.σ / r, s / r
+    width = ifelse(d.σ <= s, d.σ * v, s * u)
+    return GroupNormal(d, n, lazy, (; r, u, v, width, fit.y))
 end
 
 # An indexed Normal uses the same change of variables, one scalar at a time.
@@ -111,15 +123,27 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:Innovation}, z::AbstractVec
     (; μ, σ) = t.dist.prior
     return μ + σ * sum(z), log(σ)
 end
+# Fuse the conditional centers into the forward or inverse broadcast.
+function group_map(d::GroupNormal)
+    (; μ, σ) = d.prior
+    d.conditional === nothing && return μ, σ
+    (; u, v, width, y) = d.conditional
+    center(x) = ifelse(u <= v, μ + abs2(u) * (x - μ), x - abs2(v) * (x - μ))
+    return Base.broadcasted(center, y), width
+end
 function Plaice.with_logabsdet_jacobian(t::Standardize, x::AbstractVector)
-    (; μ, σ) = t.dist.prior
+    μ, σ = group_map(t.dist)
     return (x .- μ) ./ σ, -length(x) * log(σ)
 end
+# The estimates use Float64, even for Float32 vectors. Preserve the draw
+# type without stripping derivatives supplied by a different latent source.
+restore_precision(z::AbstractFloat, x::AbstractFloat) = oftype(z, x)
+restore_precision(z, x) = x
 function Plaice.with_logabsdet_jacobian(t::Restore, z::AbstractVector)
-    (; μ, σ) = t.dist.prior
+    μ, σ = group_map(t.dist)
     jac = length(z) * log(σ)
-    t.dist.lazy && return Effects(t.dist.prior, z), jac
-    x = μ .+ σ .* z
+    t.dist.conditional === nothing && t.dist.lazy && return Effects(t.dist.prior, z), jac
+    x = t.dist.conditional === nothing ? μ .+ σ .* z : restore_precision.(z, μ .+ σ .* z)
     # Wren passes a view of the vector to the model body.
     return z isa SubArray ? view(x, 1:length(x)) : x, jac
 end
@@ -143,32 +167,62 @@ end
         # value can have a wider type than the input vector.
         unit = WD.Normal(zero(value), one(value))
         return WrenCore.acclogp(acc, logjac + logdensityof(unit, sum(z)))
+    elseif d.conditional !== nothing
+        # Form (a - μ) / τ directly. Subtracting μ after rounding a
+        # loses the prior penalty when τ is small compared with μ.
+        (; μ, σ) = d.prior
+        (; r, u, v, y) = d.conditional
+        residual(x, t) = abs2(u * ((x - μ) / r) + v * t)
+        ss = if WD.within_compile()
+            sum(residual.(y, z))
+        else
+            sum(i -> residual(y[i], z[i]), eachindex(y, z))
+        end
+        return WrenCore.acclogp(acc, -d.n * log(σ) - (ss + d.n * oftype(ss, WD.log2π)) / 2)
     end
     ss = eltype(z) <: Integer ? sum(x -> abs2(float(x)), z) : sum(abs2, z)
     return WrenCore.acclogp(acc, logjac - (ss + d.n * oftype(ss, WD.log2π)) / 2)
 end
 
-# The variance of the group estimates includes their sampling noise.
-# Prefer centered effects when the estimated between-group variance
-# (observed variance minus mean noise) exceeds that same noise.
-function prefer_centered!(scope, name, rows, noise, estimate, weight)
-    positive_scale(noise) && length(rows) > 1 || return
-    name isa Symbol && get(scope.uses, name, 0) == 2 || return
+# Prefer centered effects when the observed between-group variance
+# exceeds twice the mean sampling variance. With a balanced design, the
+# same estimates also give a conditional map with one shared scale.
+function plan_group!(scope, name, rows, σ, noise, base, estimate, weight; means=false)
+    length(rows) > 1 && name isa Symbol && get(scope.uses, name, 0) == 2 || return
     parameter_shape(scope, name) == (length(rows),) || return
+    positive_scale(noise) || return
     center = mean(estimate, rows)
     spread = sum(s -> abs2(estimate(s) - center), rows) / (length(rows) - 1)
-    if isfinite(spread) && spread > 2 * noise * mean(weight, rows)
-        push!(scope.centered, name)
+    centered = isfinite(spread) && spread > 2 * noise * mean(weight, rows)
+    fit = nothing
+    v = weight(first(rows))
+    # A centered mean already has a cheap score. Avoid restoring it
+    # for every proposal when the data dominate its prior.
+    if !(means && centered) && positive_scale(v) && all(s -> weight(s) == v, rows)
+        y = [base + estimate(s) for s in rows]
+        # A draw must resolve changes on the noise scale even when the
+        # caller supplies a Float32 vector. A sub-ulp residual loses its score.
+        se = sqrt(noise) * sqrt(v)
+        all(x -> eps(Float32(x)) < se, y) && (fit = (; y, scale=sqrt(v)))
     end
+    scope.groups[name] = (; centered, σ, fit)
+end
+
+function available_noise(scope, scale, stmts, i)
+    width = fixed(scope, scale)
+    positive_scale(width) && return QuoteNode(width)
+    sampled_scale(scope, scale) || return nothing
+    earlier = any(s -> s === scope.samples[scale], view(stmts, 1:(i-1)))
+    return earlier ? scale : nothing
 end
 
 # Select a vector of effects with a common, sampled positive scale. A vector
 # of standard Normal innovations already has the desired coordinates.
-function noncenter(scope, stmt)
+function noncenter(scope, stmts, i)
+    stmt = stmts[i]
     site = stmt isa IID ? stmt.tilde : stmt
     site isa Sample || return stmt
     site.lhs isa Symbol && !haskey(scope.conditioned, site.lhs) || return stmt
-    site.lhs in scope.centered && return stmt
     haskey(scope.args, site.lhs) && return stmt
     get(scope.writes, site.lhs, 0) == 1 || return stmt
     info = site_call(scope, stmt)
@@ -178,6 +232,23 @@ function noncenter(scope, stmt)
         return stmt
     σ = last(rhs.args)
     sampled_scale(scope, σ) || return stmt
+    plan = get(scope.groups, site.lhs, nothing)
+    if plan !== nothing
+        μ = rhs.args[2]
+        # A triangular map can only depend on earlier draws. Fixed means
+        # have no coupling to a population mean to remove.
+        if plan.fit !== nothing &&
+           haskey(scope.samples, μ) &&
+           !haskey(scope.conditioned, μ) &&
+           parameter_shape(scope, μ) == ()
+            noise = available_noise(scope, plan.σ, stmts, i)
+            if noise !== nothing
+                law = :($GroupNormal($rhs, $(only(shape)), $noise, $(QuoteNode(plan.fit))))
+                return WrenCore._with_rhs(site, law)
+            end
+        end
+        plan.centered && return stmt
+    end
     return WrenCore._with_rhs(site, :($GroupNormal($rhs, $(only(shape)))))
 end
 

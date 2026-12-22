@@ -563,19 +563,23 @@ function grouped_regression(scope, design, y, σ)
                     positive_scale(width) ? abs2(float(width)) :
                     df > 0 ? residual / df : nothing
                 base = first(stats).y0
-                prefer_centered!(
+                plan_group!(
                     scope,
                     a,
                     stats,
+                    σ,
                     noise,
+                    base,
                     s -> (s.y0 - base) + s.my,
                     s -> inv(s.n),
                 )
-                prefer_centered!(
+                plan_group!(
                     scope,
                     b,
                     stats,
+                    σ,
                     noise,
+                    0.0,
                     s -> s.projection / s.scale,
                     s -> inv(abs2(s.scale)),
                 )

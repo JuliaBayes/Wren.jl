@@ -34,7 +34,7 @@ function rewrite(scope, stmts; threaded=true)
         output[i] === stmts[i] || continue
         # The likelihood summaries now tell us which groups to keep centered.
         if scope.aggressive && output[i] isa Union{IID,Sample}
-            output[i] = noncenter(scope, output[i])
+            output[i] = noncenter(scope, stmts, i)
             output[i] === stmts[i] || continue
         elseif output[i] isa TrackedQuantity
             inputs === nothing && (inputs = effect_inputs(output))
@@ -126,7 +126,7 @@ function rewrite_branch(scope, stmt, final)
             scope.observed,
             flag isa Bool && scope.aggressive,
             flag isa Bool && scope.drop_constants,
-            flag isa Bool ? scope.centered : nothing,
+            flag isa Bool ? scope.groups : nothing,
         )
         body = args[k].args
         # A generated block can have a narrow element type, such as IID.
@@ -695,13 +695,16 @@ function group_observations(scope, D, idx, rhs, y, assigned)
             sum(s -> abs2(s.residual), rows) / (length(y) - length(rows))
         end
         base = first(rows).origin
-        prefer_centered!(
+        plan_group!(
             scope,
             source,
             rows,
+            isempty(shared) ? 1 : only(shared),
             noise,
+            base,
             s -> (s.origin - base) + s.offset,
             s -> inv(s.n),
+            means=true,
         )
     end
     if D === WD.Normal &&

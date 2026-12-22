@@ -136,20 +136,53 @@ The rule needs an unobserved, one-dimensional group and a sampled scalar scale
 with known positive support. Fixed scales and already standardized groups keep
 their coordinates. A conditioned observation array can accompany an unobserved group.
 
+#### When the observations identify each group
+
+For a balanced Normal model, WrenOpt can set the coordinates from the
+conditional posterior. This is called **whitening**. Suppose each group has an
+estimate `ŷ[j]` with the same standard error `s`. For a group mean based on
+`n` observations with noise scale `σ`, this is `s = σ / sqrt(n)`.
+
+```math
+v = (1/\tau^2 + 1/s^2)^{-1}, \qquad
+m_j = v (\mu/\tau^2 + \hat y_j/s^2), \qquad
+a_j = m_j + \sqrt{v}\,z_j.
+```
+
+Conditional on the population parameters and observations, the `z[j]` are
+independent standard Normals. The log Jacobian is `J * log(v) / 2`. The sampler
+keeps every dimension, so this needs no reconstruction step.
+
+The prior still scores the original effects. When `τ` is tiny, rounding
+can make `a[j]` equal to `μ`. WrenOpt calculates the prior residual
+`(a[j] - μ) / τ` directly from `z[j]` and the estimate. That keeps the
+penalty for moving away from zero even when the subtraction would lose it.
+
+The rule needs a sampled population mean, an observation scale available
+before the group draw and a single grouped likelihood. For lines centered
+within groups, the intercept and slope estimates are independent. The slope
+uses the sum of squared covariates in place of `n`. WrenOpt checks the
+common standard error separately for each set of coefficients. It skips
+whitening if the estimated error is zero or too small to resolve at the
+precision of a Float32 draw.
+
+#### When to keep the original coordinates
+
 When each group has precise data, changing `μ` forces every `z[j]` to compensate
 to keep `a[j]` near its fitted value. Sampling `a` directly can then be easier.
 For grouped Normal means, WrenOpt compares the variance of the observed group
 means with their average sampling variance, `mean(σ² / n[j])`. The first includes
 the second. If the observed variance exceeds twice the sampling variance,
-the estimated variation between groups exceeds the noise. WrenOpt keeps that
-vector centered.
+the estimated variation between groups exceeds the noise. For a model of
+group means alone, WrenOpt keeps that vector centered. Its direct score
+is cheap, and restoring each mean can cost more than whitening saves.
 
-For group lines with a covariate centered within each group, WrenOpt makes
-separate decisions for intercepts and slopes. The slope variance uses the
-sum of squared covariates in place of the group size. WrenOpt uses a fixed
-noise scale when available or estimates it from pooled residuals. It makes
-the choice once, before sampling. This is a heuristic. Compare effective
-samples per second on your model.
+WrenOpt uses the same variance comparison to choose between centered and
+prior-standardized effects when the standard errors differ, the population
+mean is fixed or the noise scale comes later in the model. It uses a fixed
+noise scale when available or estimates it from pooled residuals. It chooses
+once before sampling. This is a heuristic. Compare effective samples per
+second on your model.
 
 ### Indexed Normal draws
 

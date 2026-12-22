@@ -399,6 +399,102 @@ end
         @test coordinates(means(g, 5.0 .* g, 100.0))[2:end] ≈ p[@vn(a)] ./ 2
     end
 
+    @testset "Conditional Gaussian coordinates" begin
+        @wren function lines(g, x, y)
+            μ ~ Normal()
+            τ ~ Exponential()
+            σ ~ Exponential()
+            @iid a ~ Normal(μ, τ) size=2
+            @iid b ~ Normal(μ, τ) size=2
+            m = a[g] .+ b[g] .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(m[i], σ)
+            end
+            return nothing
+        end
+        g = [2, 1, 1, 2, 2, 1]
+        x = [2.0, -2.0, 0.0, -2.0, 0.0, 2.0]
+        y = [5.0, -2.0, 1.0, 0.0, 0.0, 4.0]
+        m = lines(g, x, y)
+        fast = optimize_model(m; aggressive=true)
+        p = VarNamedTuple(μ=0.25, τ=0.7, σ=1.3, a=[-0.1, 1.0], b=[2.5, 0.5])
+        ref = VecModel(m, nothing; latent_source=FromValues(p))
+        # The columns are orthogonal. Their squared norms are 3 and 8.
+        function target(v)
+            μ, τ, σ = v[1], exp(v[2]), exp(v[3])
+            va = inv(inv(τ^2) + 3 / σ^2)
+            vb = inv(inv(τ^2) + 8 / σ^2)
+            a = va .* (μ / τ^2 .+ [3.0, 5.0] ./ σ^2) .+ sqrt(va) .* v[4:5]
+            b = vb .* (μ / τ^2 .+ [12.0, 10.0] ./ σ^2) .+ sqrt(vb) .* v[6:7]
+            return lp(ref, [v[1:3]; a; b]) + log(va) + log(vb)
+        end
+        @test parameters(fast, Xoshiro(42)) == parameters(m, Xoshiro(42))
+        for ad in ALL_BACKENDS
+            vm = VecModel(fast, ad; latent_source=FromValues(p))
+            z = vm.sample
+            @test parameters(vm, z)[@vn(a)] ≈ p[@vn(a)]
+            @test parameters(vm, z)[@vn(b)] ≈ p[@vn(b)]
+            @test logprior(simulate(vm, z)) ≈ logprior(m, p)
+            @test loglikelihood(simulate(vm, z)) ≈ loglikelihood(m, p)
+            for v in (z, z .+ 0.3)
+                value, grad = lp_and_grad(vm, v)
+                @test value ≈ target(v)
+                @test grad ≈ ForwardDiff.gradient(target, v)
+                @test grad[4:7] ≈ -v[4:7]
+            end
+        end
+
+        @wren function means(g, y, noise)
+            μ ~ Normal()
+            τ ~ Exponential()
+            @iid a ~ Normal(μ, τ) size=2
+            @batch for i in eachindex(y)
+                y[i] ~ Normal(a[g[i]], noise)
+            end
+            return nothing
+        end
+        model = means(g, zeros(6), 1.0) | (; y)
+        point = VarNamedTuple(μ=1.0, τ=1.0, a=[0.0, 2.0])
+        coords(m) = VecModel(
+            optimize_model(m; aggressive=true),
+            nothing;
+            latent_source=FromValues(point),
+        )
+        vm = coords(model)
+        @test vm.sample ≈ [1.0, 0.0, -2.0, 1.0]
+        @test parameters(WrenCore._copy_for_thread(vm), vm.sample)[@vn(a)] ≈ point[@vn(a)]
+        @test parameters(vm, Float32.(vm.sample))[@vn(a)] isa Vector{Float32}
+        slope = ForwardDiff.derivative(1.0) do μ
+            src = FromValues(VarNamedTuple(; μ), WrenCore.FromVector(vm.sample, vm.vecinfo))
+            first(parameters(vm.model, src)[@vn(a)])
+        end
+        @test slope ≈ 1 / 4
+        # A tiny prior width can round both effects to μ. The sampler
+        # must still see the full standard Normal penalty for z.
+        z = [1.0, log(1e-20), 0.0, 0.0]
+        @test lp(vm, z) - lp(vm, [z[1:2]; 1.0; -2.0]) ≈ 2.5
+        @test coords(vm.model | (; y=zeros(6))).sample ≈ [1.0, 0.0, -0.5, 3.5]
+        @test coords(vm.model | (; y=10.0 .* g)).sample ≈ [1.0, 0.0, 0.0, 2.0]
+        unbalanced = means([1, 2, 2, 2, 2, 1], zeros(6), 1.0) | (; y=zeros(6))
+        @test coords(unbalanced).sample ≈ [1.0, 0.0, -1.0, 1.0]
+        narrow = means(g, zeros(6), 1e-20) | (; y=ones(6))
+        @test coords(narrow).sample ≈ [1.0, 0.0, -1.0, 1.0]
+
+        @wren function late_noise(g, y)
+            μ ~ Normal()
+            τ ~ Exponential()
+            @iid a ~ Normal(μ, τ) size=2
+            σ ~ Exponential()
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(a[g[i]], σ)
+            end
+        end
+        late = optimize_model(late_noise(g, y); aggressive=true)
+        q = VarNamedTuple(μ=1.0, τ=0.5, a=[0.0, 2.0], σ=1.0)
+        @test VecModel(late, nothing; latent_source=FromValues(q)).sample ≈
+              [1.0, log(0.5), -2.0, 2.0, 0.0]
+    end
+
     @testset "Indexed Normal draws" begin
         @wren function states(y)
             s ~ Exponential()
