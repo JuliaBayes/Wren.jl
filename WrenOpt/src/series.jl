@@ -37,6 +37,33 @@ function series_reads(scope, expr, t)
     return Expr(expr.head, map(a -> series_reads(scope, a, t), expr.args)...)
 end
 
+# When a scale only enters the next variance squared, the variance itself
+# is the state. Signed terms can cancel, making the rounding of sqrt
+# observable. Only accept sums and products of squares and nonnegative terms.
+function variance_lag(scope, x, name, factors)
+    if calls(scope, x, abs2, 1) || (calls(scope, x, ^, 2) && x.args[3] === 2)
+        return x.args[2] === name ? name : x
+    elseif x isa Symbol && x !== name && parameter_shape(scope, x) == ()
+        push!(factors, x)
+        return x
+    elseif x isa DataNumber
+        return x >= 0 ? x : nothing
+    end
+    isexpr(x, :call) && binding(scope, first(x.args)) in (+, *) || return nothing
+    terms = map(a -> variance_lag(scope, a, name, factors), x.args[2:end])
+    return any(isnothing, terms) ? nothing : Expr(:call, first(x.args), terms...)
+end
+
+nonnegative_factors(xs...) = all(x -> x >= 0, xs)
+
+@inline function variance_score(y, μ, v)
+    # Avoid squaring a large residual before division. Subnormal variances
+    # can overflow even the quotient, so use the original standardization.
+    v < floatmin(Float64) && return logdensityof(WD.Normal(μ, sqrt(v)), y)
+    δ = y - μ
+    return -(δ * (δ / v) + log(v) + WD.log2π) / 2
+end
+
 function stream_observations(scope, stmt, loop, output, previous)
     (; site, idx, y) = loop
     site isa Observe && y isa Vector{Float64} || return nothing
@@ -100,13 +127,30 @@ function stream_observations(scope, stmt, loop, output, previous)
     first_state = :($name = $(convert)($T, $(syntax(last(output[init].args)))))
     update = :($name = $(convert)($T, $(series_reads(scope, newstep, t))))
     score(i) = AddLogLikelihood(site.name, :($logdensityof($law, $series_entry($data, $i))))
-    rows = WrenExpr(:block, Any[update, score(t)])
-    reduced =
-        WrenExpr(:block, Any[first_state, score(1), WrenExpr(:for, Any[header, rows])])
+    transition_loop(step, term) =
+        WrenExpr(:for, Any[header, WrenExpr(:block, Any[step, term])])
+    body = transition_loop(update, score(t))
     guard = isexpr(T, :call) ? true : :($(!)($(WD.within_compile)()))
     if stmt isa Batch && D === WD.Normal && slot == 2 && length(args) == 3
         guard = :($guard && $wide_slope($(args[3])))
+    elseif D === WD.Normal && slot == 3 && calls(scope, newstep, sqrt, 1)
+        variance = last(newstep.args)
+        factors = Symbol[]
+        next = variance_lag(scope, variance, name, factors)
+        if next !== nothing && !same_code(next, variance)
+            # Score the initial scale as supplied, before squaring it.
+            use_variance = :($T === $Float64 && $nonnegative_factors($(factors...)))
+            start = :($name = $(abs2)($name))
+            step = :($name = $(convert)($T, $(series_reads(scope, next, t))))
+            term = AddLogLikelihood(
+                site.name,
+                :($variance_score($series_entry($data, $t), $(args[2]), $name)),
+            )
+            fast = WrenExpr(:block, Any[start, transition_loop(step, term)])
+            body = WrenExpr(:if, Any[use_variance, fast, body])
+        end
     end
+    reduced = WrenExpr(:block, Any[first_state, score(1), body])
     for i in (alloc, init, previous)
         output[i] = Rewrite(output[i], OtherStatement(nothing), scope, guard)
     end

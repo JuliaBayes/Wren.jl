@@ -1602,6 +1602,47 @@ end
         end
         check_model(innovations(y[1:10]))
 
+        @wren function changing_scale(y, initial)
+            μ ~ Normal()
+            a ~ Exponential()
+            b ~ Uniform()
+            s = zeros(typeof(μ), length(y))
+            s[1] = initial
+            for i in 2:length(y)
+                s[i] = sqrt(a + 0.1 * (y[i-1] - μ)^2 + b * s[i-1]^2)
+            end
+            @batch for t in eachindex(y)
+                @observe y[t] ~ Normal(μ, s[t])
+            end
+            return nothing
+        end
+        m = changing_scale(y[1:10], 0.25)
+        fast = check_model(m; backends=ALL_BACKENDS)
+        narrow = VarNamedTuple(μ=0.1f0, a=0.2f0, b=0.3f0)
+        @test loglikelihood(fast, narrow) ≈ loglikelihood(m, narrow) rtol=eps(Float32)
+        # A finite standardized residual may have an infinite square before scaling.
+        large = changing_scale([0.0, 1e160], 1.0)
+        p = VarNamedTuple(μ=0.0, a=1e200, b=0.5)
+        @test loglikelihood(optimize_model(large), p) ≈ loglikelihood(large, p)
+
+        # A signed term can cancel the preceding variance exactly if the
+        # square root and its rounding are eliminated.
+        @wren function signed_scale(y)
+            b ~ Normal()
+            s = zeros(typeof(b), length(y))
+            s[1] = 1.0
+            for i in 2:length(y)
+                s[i] = sqrt(0.75 + 0.3125 * y[i-1]^2 + b * abs2(s[i-1]))
+            end
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(0.0, s[i])
+            end
+            return nothing
+        end
+        signed = signed_scale([2.0, 0.0, 0.0])
+        p = VarNamedTuple(b=-0.5)
+        @test loglikelihood(optimize_model(signed), p) ≈ loglikelihood(signed, p)
+
         @wren function returned_path(y)
             a ~ Normal()
             x = zeros(typeof(a), length(y))

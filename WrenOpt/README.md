@@ -419,8 +419,13 @@ WrenOpt turns `μ += β[k] * y[t-k]` into a fixed lag matrix. Differencing fixed
 An estimated moving-average coefficient changes the history on every proposal. For `x[t] = a + b * (y[t-1] - x[t-1])`,
 WrenOpt can score each state immediately. This works for a changing scale too, as in GARCH.
 It requires a local vector, one initial value, one lag and a single observation loop. Returning the path keeps the vector.
-Scoring each state saves the array but can lose vectorization across observations.
-For GARCH in particular, compare `lp_and_grad` on your target CPU.
+
+Suppose `s[t] = sqrt(a + b * (y[t-1] - μ)^2 + c * s[t-1]^2)` and the observation
+is `Normal(μ, s[t])`. The next step only needs `s[t]^2`. WrenOpt scores the initial
+scale as supplied, then carries the variance and uses its logarithm directly.
+This avoids a square root and a square on every subsequent step. The rule
+requires a `Float64` state and nonnegative terms. With signed terms, cancellation
+can expose the rounding of the square root, so WrenOpt keeps the scale.
 
 ### Count models
 
