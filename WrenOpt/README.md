@@ -192,6 +192,10 @@ An unknown helper that reads a sampled mean can coexist with a summary of the re
 Pass the readings to that helper and it might change them. WrenOpt leaves that region alone.
 Macros with hidden dependencies can prevent the whole rewrite. Exact inference requires all factors to match.
 
+For diagnostics, `WrenOpt.explain(model)` returns two lists of source statements.
+`rewritten` shows which statements changed. `blocked` shows where dependency analysis prevented a rewrite.
+Safe statements without a matching rule appear in neither list. This helper is internal.
+
 ### Can WrenOpt see inside a custom likelihood?
 
 Consider a `logdensityof` method that scores a vector of LogNormal observations.

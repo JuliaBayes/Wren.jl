@@ -150,6 +150,29 @@ include("inference.jl")
 original_statements(model) = first(WrenCore._conditioning_code(model)).stmts
 
 """
+    WrenOpt.explain(model)
+
+List the original statements rewritten by WrenOpt and those blocked by
+unknown dependencies. A safe statement with no matching rule appears in
+neither list. Pass an optimized model to inspect its current mode.
+"""
+function explain(model::Model)
+    fast = model.evaluation_fn.rgf isa PreparedEvaluator ? model : optimize_model(model)
+    original = original_statements(model)
+    parts = independent_statements(model, original)
+    rewritten, blocked = Any[], Any[]
+    for (i, stmt) in pairs(WrenCore._model_stmts(fast))
+        stmt isa LineNumberNode && continue
+        if stmt isa Rewrite
+            push!(rewritten, syntax(original[i]))
+        elseif parts === nothing || parts.blocked[i]
+            push!(blocked, syntax(original[i]))
+        end
+    end
+    return (; rewritten, blocked)
+end
+
+"""
     optimize_model(model::Model; aggressive=false, threaded=true) -> Model
 
 Specialize a Wren model for repeated log density and gradient evaluation.

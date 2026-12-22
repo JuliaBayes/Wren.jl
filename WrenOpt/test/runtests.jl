@@ -2407,6 +2407,10 @@ end
         m = separate(ones(4), zeros(3))
         fast = optimize_model(m)
         @test fast !== m
+        report = WrenOpt.explain(m)
+        @test WrenCore.occurs_in_expr(only(report.rewritten), :z)
+        @test :(change_first!(alias)) in report.blocked
+        @test WrenOpt.explain(fast) == report
         @test m.args.y == fast.args.y == ones(4)
         point = VarNamedTuple(m=0.1)
         @test loglikelihood(fast, point) ≈ loglikelihood(m, point)
