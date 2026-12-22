@@ -74,6 +74,11 @@ function WrenCore.logdensityof(d::Rayleigh, x::Number)
     x > 0 || return -Inf
     return log(x) - 2*log(d.scale) - abs2(x / d.scale)/2
 end
+const row_scores = Ref(0)
+function WrenCore.logdensityof(d::Rayleigh, x::Int)
+    row_scores[] += 1
+    return logdensityof(d, float(x))
+end
 function WrenOpt.exponential_family(::Type{<:Rayleigh})
     return (;
         statistics=x -> x > 0 ? (log(x), abs2(x)) : nothing,
@@ -686,6 +691,26 @@ end
         end
         model = custom(f)
         @test optimize_model(model) === model
+    end
+
+    @testset "Chain copies score the summary" begin
+        @wren function lengths()
+            s ~ Exponential()
+            @iid y ~ Rayleigh(s) size=3
+        end
+        model = lengths() | (; y=[1, 2, 3])
+        original = VecModel(model, nothing)
+        fast = VecModel(optimize_model(model), nothing)
+        chain = WrenCore._copy_for_thread(fast)
+        point = [0.2]
+        row_scores[] = 0
+        expected = lp(original, point)
+        @test row_scores[] == 3
+        row_scores[] = 0
+        @test lp(fast, point) ≈ expected
+        @test iszero(row_scores[])
+        @test lp(chain, point) ≈ expected
+        @test iszero(row_scores[])
     end
 
     @testset "Conditioning and implicit returns" begin
