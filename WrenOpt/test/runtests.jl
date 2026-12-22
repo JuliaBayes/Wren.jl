@@ -6,9 +6,10 @@ using WrenCore
 using WrenDists
 using WrenOpt
 using WrenOpt: mean, cholesky, Symmetric, I
-import Enzyme, ForwardDiff, Reactant
+import Enzyme, ForwardDiff, Mooncake, Reactant
 
 const IntegerPoisson = Poisson{Int}
+const ALL_BACKENDS = (DEFAULT_AD, REACTANT_AD, AutoMooncake())
 
 struct ShiftedPenalty{M,T}
     mean::M
@@ -720,7 +721,7 @@ end
         end
         data = [1.0, -0.5, 0.8]
         model = draws(3) | (; y=data)
-        fast = check_model(model)
+        fast = check_model(model; backends=ALL_BACKENDS)
         values = VarNamedTuple(m=0.2)
         @test return_value(fast, values) == data
         @test return_value(simulate(fast, values)) == data
@@ -1329,7 +1330,7 @@ end
         X = [0.2 0.1; -0.5 0.4; 1.0 0.0]
         check_model(logistic_model([0, 1, 0], X))
         large = reshape(collect(1.0:360.0) ./ 180, 180, 2)
-        check_model(logistic_model(repeat([0, 1], 90), large))
+        check_model(logistic_model(repeat([0, 1], 90), large); backends=ALL_BACKENDS)
         @wren function logit_line(y, x, z)
             a ~ Normal()
             b ~ Normal()
@@ -1949,7 +1950,7 @@ end
             end
         end
         x = collect(range(-2.0, 2.0; length=30))
-        check_model(regression(sin.(x), hcat(x, 2x)))
+        check_model(regression(sin.(x), hcat(x, 2x)); backends=ALL_BACKENDS)
         check_model(regression(sin.(x), hcat((x .^ j for j in 1:9)...)))
 
         @wren function line(x, y)
