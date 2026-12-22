@@ -724,11 +724,35 @@ end
         values = VarNamedTuple(m=0.2)
         @test return_value(fast, values) == data
         @test return_value(simulate(fast, values)) == data
+        copied = deepcopy(fast)
+        @test conditioned(copied).y !== conditioned(fast).y
+        @test return_value(simulate(copied, values)) === conditioned(copied).y
+        @test optimize_model(copied) === copied
         replacement = (; y=reverse(data) .+ 1)
         changed = fast | replacement
         @test logjoint(changed, values) ≈ logjoint(model | replacement, values)
         @test logjoint(optimize_model(changed), values) ≈ logjoint(changed, values)
         @test simulate(decondition(fast), Xoshiro(7)) == simulate(draws(3), Xoshiro(7))
+
+        # A parent can supply observations directly to an already prepared child.
+        @wren function outer(inner)
+            child ~ inner
+        end
+        parent = outer(fast) | (; child=replacement)
+        @test loglikelihood(parent, VarNamedTuple(child=values)) ≈
+              loglikelihood(model | replacement, values)
+
+        # Reactant regenerates the evaluator from the statements.
+        for (m, raw) in ((changed, model | replacement), (decondition(fast), draws(3)))
+            source = FromPrior(Xoshiro(7))
+            ref = VecModel(raw, AutoForwardDiff(); latent_source=source)
+            vm = VecModel(
+                m,
+                REACTANT_AD;
+                latent_source=FromValues(parameters(ref, ref.sample)),
+            )
+            check_gradient(vm, ref, ref.sample)
+        end
 
         @wren function batches(x)
             θ ~ Normal()
@@ -1826,9 +1850,12 @@ end
         nested = panels() | (; batch=(; noise=(; y)))
         prepared = check_model(nested)
         p = parameters(nested, Xoshiro(17))
+        @test logjoint(WrenCore._copy_for_thread(prepared), p) ≈ logjoint(nested, p)
         @test return_value(simulate(prepared, p)) == abs2(sum(y))
         replacement = (; batch=(; noise=(; y=y .+ 0.25)))
         @test logjoint(prepared | replacement, p) ≈ logjoint(nested | replacement, p)
+        @test logjoint(optimize_model(prepared | replacement), p) ≈
+              logjoint(nested | replacement, p)
         shared = panels() | (; batch=(; noise=(; y)), other=y)
         @test optimize_model(shared) === shared
         direct = residuals(0.7) | (; y)
