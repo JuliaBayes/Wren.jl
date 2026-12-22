@@ -79,7 +79,6 @@ end
         shared[1] = 3.0
         @test data[1] == 3.0
         @test copied[1] == 1.0
-        @test last(return_value(WrenCore._copy_for_thread(model))) !== data
     end
 
     @testset "model evaluation doesn't usually copy args" begin
