@@ -58,6 +58,15 @@ For example, indexing into it works:
 parameters(res)[@vn(mu)]
 ```
 
+For importance sampling with the prior as the proposal, the unnormalised log weight is
+the log-likelihood. The prior cancels from the target-to-proposal density ratio:
+
+```@example using-models
+proposal_params, logweight = parameters(res), loglikelihood(res)
+```
+
+Both come from the same evaluation. Other proposals need their log density in the ratio.
+
 If you want to perform forward simulation but you only want the parameters, you can directly call `parameters(model)`.
 This will be more performant than `parameters(simulate(model))`, because it avoids calculating the log-densities.
 (The other functions behave exactly the same way.)

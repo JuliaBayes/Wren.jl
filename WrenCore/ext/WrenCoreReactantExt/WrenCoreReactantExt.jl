@@ -7,5 +7,6 @@ using WrenCore: WrenCore
 
 include("evaluation.jl")
 include("vecmodel.jl")
+include("batch.jl")
 
 end # module WrenCoreReactantExt
