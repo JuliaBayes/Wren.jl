@@ -1,3 +1,5 @@
+import FlexiChains
+
 @testset "Known errors, exposures and trial counts" begin
     @wren function weighted(y, s)
         μ ~ Normal(0.25, 2.0)
@@ -49,6 +51,12 @@
     m = trials([1, 0, 3], [2, 0, 4])
     check_model(m)
     @test logjoint(posterior(m), VarNamedTuple(p=0.6)) ≈ logdensityof(Beta(5.0, 3.0), 0.6)
+    # Even with no retained sites, restore every draw and the full normalizer.
+    draw = marginalize(optimize_model(m; aggressive=true)).reconstruct
+    empty_chain = WrenCore.to_flexichain(fill(VarNamedTuple(), 2, 1))
+    restored = draw(Xoshiro(2), empty_chain)
+    @test size(restored) == (2, 1)
+    @test restored[:logjoint] ≈ map(p -> logjoint(m, VarNamedTuple(; p)), restored[@vn(p)])
     narrow = trials([16_777_216, 1], [16_777_217, 1])
     v = VarNamedTuple(p=1.0f0)
     @test loglikelihood(optimize_model(narrow), v) == loglikelihood(narrow, v)
@@ -85,6 +93,9 @@ end
     @test return_value(post, v) == 0.45
     @test tracked_quantities(post, v) == tracked_quantities(m, v)
     @test parameters(post, Xoshiro(1)) == parameters(post, Xoshiro(1))
+    retained = WrenCore.to_flexichain(fill(VarNamedTuple(q=0.7), 2, 1))
+    restored = marginalize(m, :p).reconstruct(Xoshiro(3), retained)
+    @test restored[@vn(delta)] == restored[@vn(p)] .- 0.7
 
     @wren function categories(α, y, z)
         p ~ Dirichlet(α)
@@ -240,6 +251,37 @@ end
     part = marginalize(m, :a)
     @test logjoint(part.model, params) ≈
           logjoint(m, params) - logdensityof(a, params[@vn(a)])
+    @testset "Reconstruct a chain with scalar and vector sites" begin
+        points = [VarNamedTuple(t=i/2, b=[i, j] ./ 3) for i in 1:3, j in 1:2]
+        labels = (; iter_indices=5:2:9, chain_indices=[3, 7])
+        chain = WrenCore.to_flexichain(points; labels...)
+        rng, ref = Xoshiro(42), Xoshiro(42)
+        restored = part.reconstruct(rng, chain)
+        draws = map(p -> simulate(m, part.reconstruct(ref, p)), points)
+        @test FlexiChains.has_same_data(restored, WrenCore.to_flexichain(draws; labels...))
+        @test FlexiChains.iter_indices(restored) == labels.iter_indices
+        @test FlexiChains.chain_indices(restored) == labels.chain_indices
+        @test rand(rng) == rand(ref)
+
+        # Chains from other samplers can store one column per component.
+        P = FlexiChains.Parameter
+        data = Dict(
+            P(@vn(t)) => fill(1.5, 1, 1),
+            P(@vn(b[1])) => fill(0.1, 1, 1),
+            P(@vn(b[2])) => fill(0.2, 1, 1),
+        )
+        indexed = FlexiChains.VNChain(
+            1,
+            1,
+            data;
+            structures=fill(VarNamedTuple(b=zeros(2)), 1, 1),
+        )
+        whole = WrenCore.to_flexichain(fill(VarNamedTuple(t=1.5, b=[0.1, 0.2]), 1, 1))
+        @test FlexiChains.has_same_data(
+            part.reconstruct(Xoshiro(2), indexed),
+            part.reconstruct(Xoshiro(2), whole),
+        )
+    end
     same = lines([1.0, 2.0, 3.0, 4.0], [1, 1, 2, 2], [-1.0, 1.0, -1.0, 1.0])
     full = marginalize(same)
     slopes = independent([Normal(1/2.25, inv(sqrt(2.25))), Normal(1/2.25, inv(sqrt(2.25)))])

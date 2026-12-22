@@ -189,6 +189,18 @@ function posterior(model::Model)
     return rebuild(model, graph.scope, result)
 end
 
+struct Reconstruction{M,R,C} <: Function
+    original::M
+    reduced::R
+    conditional::C
+end
+
+function (r::Reconstruction)(rng, params)
+    values = WrenCore.parameters(r.reduced, params)
+    source = WrenCore.FromValues(values, WrenCore.FromPrior(rng))
+    return WrenCore.parameters(r.conditional, source)
+end
+
 """
     marginalize(model::Model, names::Symbol...) -> (; model, reconstruct)
 
@@ -196,6 +208,8 @@ Integrate out complete conjugate blocks, or just the named sites. The smaller
 model scores the remaining parameters and the data, including all constants.
 Call `reconstruct(rng, params)` on its parameters to draw the omitted sites
 conditionally. Use the original model to evaluate tracked and returned values.
+For a FlexiChains `VNChain`, `reconstruct(rng, chain)` returns a new chain with
+the original parameters, tracked quantities, return values and scores.
 """
 function marginalize(model::Model, names::Symbol...)
     graph = inference_sites(model)
@@ -245,10 +259,10 @@ function marginalize(model::Model, names::Symbol...)
     )
     reduced = rebuild(model, graph.scope, [retained; ReturnStatement(nothing)])
     conditional = rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
-    function reconstruct(rng, params)
-        values = WrenCore.parameters(reduced, params)
-        source = WrenCore.FromValues(values, WrenCore.FromPrior(rng))
-        return WrenCore.parameters(conditional, source)
-    end
+    # Reuse the original evaluator even when the input drops constants.
+    original =
+        model.evaluation_fn.rgf isa PreparedEvaluator ? WrenCore.condition(model, (;)) :
+        model
+    reconstruct = Reconstruction(original, reduced, conditional)
     return (; model=reduced, reconstruct)
 end

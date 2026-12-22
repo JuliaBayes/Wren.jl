@@ -591,6 +591,20 @@ Reusing the original model recovers the tracked quantities and return value.
 Omit the site names in `marginalize(model)` to select all supported blocks.
 A fully integrated model with proper priors scores the log probability or density of the data.
 
+For a Wren chain, pass all the draws at once.
+
+```julia
+using Wren
+chain = Wren.nuts(rng, small, 1000, 4; progress=false)
+restored = reconstruct(rng, chain)
+```
+
+WrenOpt reads each retained parameter column once. It visits iterations in
+order within each chain, using the same RNG as a loop over individual draws.
+The new chain keeps the iteration and chain labels. It contains the original
+model's parameters, tracked quantities, return values and log scores. Read
+sampler diagnostics from `chain`, since NUTS sampled the smaller model.
+
 ### Which relationships can WrenOpt use?
 
 | Prior                                          | Observations or parameterization                                                           |
