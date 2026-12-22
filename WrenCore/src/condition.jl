@@ -5,6 +5,24 @@ Return the current set of values that `model` is conditioned on.
 """
 conditioned(model::Model) = model.conditioned
 
+# An evaluator specialized for particular observations must also restore its
+# statements when conditioning changes. Reactant builds code from those statements.
+_conditioning_code(model::Model) = (model.stmts, model.evaluation_fn)
+
+function _with_conditioning(model, values; scoped=false)
+    stmts, evaluation_fn = _conditioning_code(model)
+    return Model(
+        model.name,
+        model.args,
+        stmts,
+        model.mod;
+        conditioned=values,
+        enzyme_copy_argnames=model.enzyme_copy_argnames,
+        _unsafe_reuse_evaluation_fn=evaluation_fn,
+        _unsafe_skip_dealias=scoped,
+    )
+end
+
 """
     condition(model::Model, values::NamedTuple)::Model
 
@@ -18,16 +36,7 @@ Values replace existing keys as in `merge(::NamedTuple, ::NamedTuple)`, includin
 nested submodel namespace. Nested values are not merged recursively.
 """
 function condition(model::Model, values::NamedTuple)
-    new_conditioned = merge(conditioned(model), values)
-    return Model(
-        model.name,
-        model.args,
-        model.stmts,
-        model.mod;
-        conditioned=new_conditioned,
-        enzyme_copy_argnames=model.enzyme_copy_argnames,
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-    )
+    return _with_conditioning(model, merge(conditioned(model), values))
 end
 
 """
@@ -61,15 +70,7 @@ function decondition(model::Model, vars::Union{Symbol,VarName}...)
             _decondition(values, optic)
         end
     end
-    return Model(
-        model.name,
-        model.args,
-        model.stmts,
-        model.mod;
-        conditioned=new_conditioned,
-        enzyme_copy_argnames=model.enzyme_copy_argnames,
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-    )
+    return _with_conditioning(model, new_conditioned)
 end
 
 _decondition(values::NamedTuple, ::VarNames.Iden) = NamedTuple()

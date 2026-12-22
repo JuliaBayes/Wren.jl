@@ -1,3 +1,8 @@
+# Unreleased
+
+Allow evaluators specialized for fixed observations to restore the original statements
+and evaluation function when conditioning changes, including in submodels. (#458)
+
 # 0.3.2
 
 Implement 13 more PosteriorDB models, including time series, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)
