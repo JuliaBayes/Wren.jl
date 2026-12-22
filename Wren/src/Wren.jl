@@ -27,6 +27,7 @@ using WrenCore:
     @track,
     # Models
     Model,
+    nocopy,
     condition,
     decondition,
     simulate,
@@ -78,6 +79,7 @@ export WrenCore,
     @track,
     # Models
     Model,
+    nocopy,
     condition,
     decondition,
     simulate,

@@ -1,3 +1,7 @@
+# 0.3.4
+
+Add `nocopy(x)` to share an argument with a model at construction. (#383)
+
 # 0.3.2
 
 Implement 13 more PosteriorDB models, including time series, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)

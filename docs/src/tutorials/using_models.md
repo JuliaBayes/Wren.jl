@@ -182,8 +182,7 @@ end
 What happens here is that when a sampling statement is encountered, the resulting value is stored back into `x[1]`.
 So the second time the model is evaluated, `x[1]` will have taken on the value that it was assigned in the first evaluation.
 
-However, to try to minimise potential footguns, Wren will make a copy of arguments *at model construction time*.
-The reason why this is permissible is because you will only construct the model once (as opposed to evaluation, which happens many times in performance-sensitive code).
+By default, Wren copies arguments *at model construction time* to protect the caller's data.
 
 In the following example, we do the same as above, but we give the argument a name so that we can check whether it has been modified:
 
@@ -203,3 +202,21 @@ However, if we check the original array passed into the model, we can see that i
 ```@example using-models
 x_original
 ```
+
+When a parent constructs a submodel on every evaluation, copying a large array of observations each time can be expensive.
+Use [`nocopy`](@ref) to let the submodel reuse the parent's copy.
+
+```@example using-models
+@wren function measurements(y, μ)
+    @observe @iid y ~ Normal(μ)
+end
+
+@wren function experiment(y)
+    μ ~ Normal()
+    obs ~ measurements(nocopy(y), μ)
+end
+
+logjoint(experiment([1.0, 2.0]), VarNamedTuple(μ=0.5))
+```
+
+Here `experiment` still copies `y` once. Any changes that `measurements` makes to `y` affect the parent's copy.
