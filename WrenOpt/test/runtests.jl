@@ -349,6 +349,56 @@ end
         @test optimize_model(m; aggressive=true) === m
     end
 
+    @testset "Group coordinates use the observed contrasts" begin
+        @wren function lines(g, x, y)
+            τ ~ Exponential()
+            σ ~ Exponential()
+            @iid a ~ Normal(0.0, τ) size=3
+            @iid b ~ Normal(0.0, τ) size=3
+            μ = a[g] .+ b[g] .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+            return nothing
+        end
+        g = repeat(1:3; inner=3)
+        x = repeat([-1.0, 0.0, 1.0], 3)
+        noise = repeat([0.1, -0.2, 0.1], 3)
+        m = lines(g, x, 5 .* g .+ noise)
+        p = VarNamedTuple(τ=2.0, σ=0.5, a=[1.0, 2.0, 3.0], b=[2.0, 4.0, 6.0])
+        fast = optimize_model(m; aggressive=true)
+        ref = VecModel(m, nothing; latent_source=FromValues(p))
+        # Only the slopes are standardized. Their Jacobian has three factors of τ.
+        z = [log(2.0), log(0.5), 1.0, 2.0, 3.0, 1.0, 2.0, 3.0]
+        target(v) = lp(ref, [v[1:5]; exp(v[1]) .* v[6:8]]) + 3 * v[1]
+        for ad in (DEFAULT_AD, REACTANT_AD)
+            vm = VecModel(fast, ad; latent_source=FromValues(p))
+            @test vm.sample ≈ z
+            @test parameters(vm, z) == p
+            value, grad = lp_and_grad(vm, z)
+            @test value ≈ target(z)
+            @test grad ≈ ForwardDiff.gradient(target, z)
+        end
+        coordinates(model) = VecModel(
+            optimize_model(model; aggressive=true),
+            nothing;
+            latent_source=FromValues(p),
+        ).sample
+        @test coordinates(lines(g, x, 5 .* g .* x .+ noise))[3:end] ≈
+              [0.5, 1.0, 1.5, 2.0, 4.0, 6.0]
+        @test coordinates(lines(g, x .+ 1, 5 .* g .+ noise))[3:end] ≈ ref.sample[3:end] ./ 2
+
+        @wren function means(g, y, σ)
+            τ ~ Exponential()
+            a ~ WrenCore.iid(Normal(0.0, τ), 3)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(a[g[i]], σ)
+            end
+        end
+        @test coordinates(means(g, 5.0 .* g, 0.1))[2:end] ≈ p[@vn(a)]
+        @test coordinates(means(g, 5.0 .* g, 100.0))[2:end] ≈ p[@vn(a)] ./ 2
+    end
+
     @testset "Indexed Normal draws" begin
         @wren function states(y)
             s ~ Exponential()

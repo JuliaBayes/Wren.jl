@@ -135,8 +135,21 @@ restored = parameters(optimized, z)
 The rule needs an unobserved, one-dimensional group and a sampled scalar scale
 with known positive support. Fixed scales and already standardized groups keep
 their coordinates. A conditioned observation array can accompany an unobserved group.
-Weak observations can favor noncentering. Strong observations can favor the
-original coordinates. Compare effective samples per second on your model.
+
+When each group has precise data, changing `μ` forces every `z[j]` to compensate
+to keep `a[j]` near its fitted value. Sampling `a` directly can then be easier.
+For grouped Normal means, WrenOpt compares the variance of the observed group
+means with their average sampling variance, `mean(σ² / n[j])`. The first includes
+the second. If the observed variance exceeds twice the sampling variance,
+the estimated variation between groups exceeds the noise. WrenOpt keeps that
+vector centered.
+
+For group lines with a covariate centered within each group, WrenOpt makes
+separate decisions for intercepts and slopes. The slope variance uses the
+sum of squared covariates in place of the group size. WrenOpt uses a fixed
+noise scale when available or estimates it from pooled residuals. It makes
+the choice once, before sampling. This is a heuristic. Compare effective
+samples per second on your model.
 
 ### Indexed Normal draws
 

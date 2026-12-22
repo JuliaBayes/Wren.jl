@@ -148,9 +148,27 @@ end
     return WrenCore.acclogp(acc, logjac - (ss + d.n * oftype(ss, WD.log2π)) / 2)
 end
 
+# The variance of the group estimates includes their sampling noise.
+# Prefer centered effects when the estimated between-group variance
+# (observed variance minus mean noise) exceeds that same noise.
+function prefer_centered!(scope, name, rows, noise, estimate, weight)
+    positive_scale(noise) && length(rows) > 1 || return
+    name isa Symbol && get(scope.uses, name, 0) == 2 || return
+    parameter_shape(scope, name) == (length(rows),) || return
+    center = mean(estimate, rows)
+    spread = sum(s -> abs2(estimate(s) - center), rows) / (length(rows) - 1)
+    if isfinite(spread) && spread > 2 * noise * mean(weight, rows)
+        push!(scope.centered, name)
+    end
+end
+
 # Select a vector of effects with a common, sampled positive scale. A vector
 # of standard Normal innovations already has the desired coordinates.
-function noncenter(scope, stmt, site)
+function noncenter(scope, stmt)
+    site = stmt isa IID ? stmt.tilde : stmt
+    site isa Sample || return stmt
+    site.lhs isa Symbol && !haskey(scope.conditioned, site.lhs) || return stmt
+    site.lhs in scope.centered && return stmt
     haskey(scope.args, site.lhs) && return stmt
     get(scope.writes, site.lhs, 0) == 1 || return stmt
     info = site_call(scope, stmt)

@@ -17,6 +17,7 @@ Base.@kwdef struct Scope
         Dict{Symbol,Union{Nothing,DataArray}}()
     aggressive::Bool = false
     drop_constants::Bool = false
+    centered::Union{Nothing,Set{Symbol}} = aggressive ? Set{Symbol}() : nothing
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))

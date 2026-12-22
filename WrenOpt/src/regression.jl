@@ -65,8 +65,7 @@ function regression(scope, D, assigned, rhs, idx, y)
     end
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
     design = line_design(scope, expr, length(y))
-    design === nothing ||
-        return grouped_regression(design, y, σ; aggressive=scope.aggressive)
+    design === nothing || return grouped_regression(scope, design, y, σ)
     plan = intercept_design(scope, expr, y)
     plan === nothing && return crossed_regression(scope, expr, y, σ)
     (; a, β, stats) = plan
@@ -541,7 +540,7 @@ function centered_lines(x, y, selector)
     end
 end
 
-function grouped_regression(design, y, σ; aggressive=false)
+function grouped_regression(scope, design, y, σ)
     (; a, b, x, ga, gb) = design
     ga === nothing && gb === nothing && return nothing
     x isa Vector{<:Union{Int,Float64}} && y isa Vector{<:Union{Int,Float64}} ||
@@ -550,11 +549,37 @@ function grouped_regression(design, y, σ; aggressive=false)
     (stats === nothing || any(isnothing, stats)) && return nothing
     z = zero(promote_type(eltype(x), eltype(y)))
     summary = (; rows=stats, n=length(y), z)
-    if aggressive
+    if scope.aggressive
         # Within-group residuals share the same noise variance. Pool their
         # squared lengths once, then apply the common scale after summation.
         residual = sum(s -> abs2(s.residual), stats)
         if isfinite(residual)
+            # With orthogonal columns, each group supplies independent
+            # intercept and slope estimates. Decide on each block separately.
+            if all(s -> iszero(s.x0 + s.mx) && s.scale > 0, stats)
+                width = fixed(scope, σ)
+                df = length(y) - 2 * length(stats)
+                noise =
+                    positive_scale(width) ? abs2(float(width)) :
+                    df > 0 ? residual / df : nothing
+                base = first(stats).y0
+                prefer_centered!(
+                    scope,
+                    a,
+                    stats,
+                    noise,
+                    s -> (s.y0 - base) + s.my,
+                    s -> inv(s.n),
+                )
+                prefer_centered!(
+                    scope,
+                    b,
+                    stats,
+                    noise,
+                    s -> s.projection / s.scale,
+                    s -> inv(abs2(s.scale)),
+                )
+            end
             rows = map(s -> Base.structdiff(s, (; residual)), stats)
             summary = (; rows, n=length(y), z, residual)
         end

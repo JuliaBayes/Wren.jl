@@ -32,7 +32,11 @@ function rewrite(scope, stmts; threaded=true)
     inputs = nothing
     for i in eachindex(output)
         output[i] === stmts[i] || continue
-        if output[i] isa TrackedQuantity
+        # The likelihood summaries now tell us which groups to keep centered.
+        if scope.aggressive && output[i] isa Union{IID,Sample}
+            output[i] = noncenter(scope, output[i])
+            output[i] === stmts[i] || continue
+        elseif output[i] isa TrackedQuantity
             inputs === nothing && (inputs = effect_inputs(output))
             output[i] = lazy_effect(scope, output[i], inputs)
             output[i] === stmts[i] || continue
@@ -122,6 +126,7 @@ function rewrite_branch(scope, stmt, final)
             scope.observed,
             flag isa Bool && scope.aggressive,
             flag isa Bool && scope.drop_constants,
+            flag isa Bool ? scope.centered : nothing,
         )
         body = args[k].args
         # A generated block can have a narrow element type, such as IID.
@@ -272,9 +277,6 @@ function rewrite_iid(scope, stmt, final)
     site = stmt isa IID ? stmt.tilde : stmt
     name = site.lhs
     name isa Symbol || return stmt
-    if scope.aggressive && site isa Sample && !haskey(scope.conditioned, name)
-        return noncenter(scope, stmt, site)
-    end
     y = observations(scope, site, name)
     y isa DataNumber || (y isa DataArray && length(y) > 1) || return stmt
     if stmt === site && y isa DataArray
@@ -684,6 +686,24 @@ function group_observations(scope, D, idx, rhs, y, assigned)
     selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return nothing
     groups = group_statistics(scope, D, rhs, y, selector)
     groups === nothing && return nothing
+    if scope.aggressive && D === WD.Normal && groups.labels isa Base.OneTo
+        rows = groups.stats
+        σ = fixed_parameter(scope, D, rhs)
+        noise = if positive_scale(σ)
+            abs2(float(σ))
+        elseif hasproperty(first(rows), :residual) && length(y) > length(rows)
+            sum(s -> abs2(s.residual), rows) / (length(y) - length(rows))
+        end
+        base = first(rows).origin
+        prefer_centered!(
+            scope,
+            source,
+            rows,
+            noise,
+            s -> (s.origin - base) + s.offset,
+            s -> inv(s.n),
+        )
+    end
     if D === WD.Normal &&
        y isa Vector{Float64} &&
        length(shared) == 1 &&
