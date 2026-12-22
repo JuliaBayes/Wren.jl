@@ -109,7 +109,8 @@ end
 
 function observed_value(obs)
     obs.idx === nothing || return OtherStatement(nothing)
-    return OtherStatement(observed_value(obs.site, obs.value))
+    lhs = obs.site.lhs
+    return OtherStatement(obs.site isa Sample ? :($lhs = $(QuoteNode(obs.value))) : lhs)
 end
 
 """

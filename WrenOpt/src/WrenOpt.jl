@@ -48,15 +48,12 @@ include("simplify.jl")
 include("fixed_rows.jl")
 include("rewrite.jl")
 
-# Wren reuses model statements on reconditioning. Keep the ordinary observation
-# for a new data set, deconditioning and accumulators that need individual sites.
+# Keep the ordinary observation for accumulators that need individual sites.
 struct Rewrite <: AbstractWrenExpr
     original::AbstractWrenExpr
     reduced::AbstractWrenExpr
-    conditioned::Union{NamedTuple,Expr}
     guard::Union{Bool,Expr}
     captures::Tuple
-    aggressive::Bool
 end
 
 function Rewrite(original, reduced, scope::Scope, guard=true)
@@ -80,7 +77,7 @@ function Rewrite(original, reduced, scope::Scope, guard=true)
         captures =
             Tuple(x for x in names if haskey(scope.samples, x) && scope.writes[x] == 1)
     end
-    return Rewrite(original, reduced, scope.conditioned, guard, captures, scope.aggressive)
+    return Rewrite(original, reduced, guard, captures)
 end
 
 WrenCore.Expressions._wren_expr_to_display_expr(r::Rewrite) = syntax(r.original)
@@ -99,7 +96,6 @@ const StandardAccumulator = Union{
 end
 
 function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, ctx)
-    snapshot = r.conditioned isa Expr ? r.conditioned : QuoteNode(r.conditioned)
     stmt = r.reduced
     active = :($(use_reduction)($accs))
     if stmt isa Sample && isexpr(stmt.rhs, :call) && first(stmt.rhs.args) === GroupNormal
@@ -135,7 +131,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         original = Expr(:let, bindings, original)
     end
     return quote
-        if $active && $conditioned === $snapshot && $(r.guard)
+        if $active && $(r.guard)
             $reduced
         else
             $original
@@ -151,11 +147,7 @@ include("matching.jl")
 include("lines.jl")
 include("inference.jl")
 
-function original_statements(model)
-    stmts = WrenCore._model_stmts(model)
-    any(s -> s isa Rewrite, stmts) || return stmts
-    return WrenStmts([s isa Rewrite ? s.original : s for s in stmts]).stmts
-end
+original_statements(model) = first(WrenCore._conditioning_code(model)).stmts
 
 """
     optimize_model(model::Model; aggressive=false, threaded=true) -> Model
@@ -181,15 +173,11 @@ statements. Call `optimize_model` again to specialize for the new observations.
 Reductions change floating-point summation order.
 """
 function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=true)
-    original = WrenCore._model_stmts(model)
-    existing = findfirst(s -> s isa Rewrite, original)
-    if existing !== nothing
-        previous = original[existing]
-        previous.conditioned === model.conditioned &&
-            previous.aggressive == aggressive &&
-            return model
-        original = original_statements(model)
-    end
+    previous = model.evaluation_fn.rgf
+    existing = previous isa PreparedEvaluator
+    existing && previous.aggressive == aggressive && return model
+    code = WrenCore._conditioning_code(model)
+    original = first(code).stmts
     scope = analyze(model.mod, model.args, model.conditioned, original; aggressive)
     if scope === nothing
         parts = independent_statements(model, original)
@@ -216,9 +204,10 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
         changed = true
     end
     if !changed
-        return existing === nothing ? model : rebuild(model, scope, original)
+        return existing ? rebuild(model, scope, original; evaluator=last(code)) : model
     end
-    evaluator = WrenCore.EvaluationFn(prepare_evaluator(model, original, stmts, scope))
+    (; evaluate, data) = prepare_evaluator(model, original, stmts, scope)
+    evaluator = WrenCore.EvaluationFn(PreparedEvaluator(evaluate, data, code, aggressive))
     return rebuild(model, scope, stmts; evaluator)
 end
 

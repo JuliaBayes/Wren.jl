@@ -4,9 +4,19 @@
 # used for Reactant tracing still contain exactly the original bindings.
 const SUMMARY_ARG = gensym(:summaries)
 
-struct PreparedEvaluator{F,T}
+struct PreparedEvaluator{F,T,O}
     evaluate::F
     data::T
+    original::O
+    aggressive::Bool
+end
+
+# Chain and device copies still represent the same observations. Only a
+# conditioning operation needs the code from before we summarized them.
+function WrenCore._conditioning_code(
+    model::Model{<:NamedTuple,<:NamedTuple,<:WrenCore.EvaluationFn{<:PreparedEvaluator}},
+)
+    return model.evaluation_fn.rgf.original
 end
 
 @inline function (f::PreparedEvaluator)(source, space, accs, args, conditioned, copies, ctx)
@@ -40,10 +50,8 @@ function template!(data, r::Rewrite)
     return Rewrite(
         r.original,
         template!(data, r.reduced),
-        :($(getfield)($SUMMARY_ARG, 1)),
         template!(data, r.guard),
         r.captures,
-        r.aggressive,
     )
 end
 
@@ -91,15 +99,13 @@ end
 const TEMPLATES = WeakKeyDict{Vector,EvaluatorCache}()
 
 function prepare_evaluator(model, original, stmts, scope)
-    data = Any[scope.conditioned]
+    data = Any[]
     code = copy(stmts)
     for (i, stmt) in pairs(code)
         stmt isa Rewrite && (code[i] = template!(data, stmt))
     end
     names = (keys(model.args)..., SUMMARY_ARG)
-    # A mode switch reconstructs an equal but short-lived statement vector.
-    # Keep the weak key from the first fit. Only callers preparing the same
-    # definition need to wait for each other during code generation.
+    # Only callers preparing the same definition need to wait for code generation.
     cache = get!(TEMPLATES, original) do
         EvaluatorCache(ReentrantLock(), Dict{Bool,EvaluatorTemplate}())
     end
@@ -115,5 +121,5 @@ function prepare_evaluator(model, original, stmts, scope)
         end
         last.evaluate
     end
-    return PreparedEvaluator(evaluate, Tuple(data))
+    return (; evaluate, data=Tuple(data))
 end

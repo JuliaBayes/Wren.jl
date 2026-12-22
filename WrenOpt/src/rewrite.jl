@@ -257,9 +257,16 @@ function fixed_parameter(scope, D, rhs)
     return length(rhs.args) == 1 ? 1 : fixed(scope, rhs.args[2])
 end
 
-# A conditioned sample still binds the value that an observation returns.
-observed_value(site::Sample, y) = :($(site.lhs) = $(QuoteNode(y)))
-observed_value(site::Observe, y) = site.lhs
+# A copied model shares summaries but must bind and return its own observation.
+struct BindObservation <: AbstractWrenExpr
+    name::Symbol
+end
+function WrenCore.emit_model_expr(b::BindObservation, accs, conditioned, source, space, ctx)
+    return :($(b.name) = $(getproperty)($conditioned, $(QuoteNode(b.name))))
+end
+
+observed_value(site::Sample) = BindObservation(site.lhs)
+observed_value(site::Observe) = site.lhs
 
 function rewrite_iid(scope, stmt, final)
     site = stmt isa IID ? stmt.tilde : stmt
@@ -274,7 +281,7 @@ function rewrite_iid(scope, stmt, final)
         plan = independent_counts(scope, site, y)
         if plan !== nothing
             term = AddLogLikelihood(site.name, plan.value)
-            block = WrenExpr(:block, Any[term, observed_value(site, y)])
+            block = WrenExpr(:block, Any[term, observed_value(site)])
             return Rewrite(stmt, block, scope, plan.guard)
         end
     end
@@ -306,7 +313,7 @@ function rewrite_iid(scope, stmt, final)
         drop_reads!(scope, dims)
         return term
     end
-    block = WrenExpr(:block, Any[term, observed_value(site, y)])
+    block = WrenExpr(:block, Any[term, observed_value(site)])
     if D === WD.Multinomial && !scope.drop_constants
         # Rounding per-column factorials in Float32 can change the mass substantially.
         p = last(rhs.args)
