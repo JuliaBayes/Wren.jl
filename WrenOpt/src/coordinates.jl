@@ -151,7 +151,7 @@ end
 # Select a vector of effects with a common, sampled positive scale. A vector
 # of standard Normal innovations already has the desired coordinates.
 function noncenter(scope, stmt, site)
-    isbits(scope.conditioned) && !haskey(scope.args, site.lhs) || return stmt
+    haskey(scope.args, site.lhs) && return stmt
     get(scope.writes, site.lhs, 0) == 1 || return stmt
     info = site_call(scope, stmt)
     info === nothing && return stmt

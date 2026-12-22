@@ -21,7 +21,8 @@ The last two calls require a [supported relationship](#which-relationships-can-w
 
 ## One likelihood, two ways
 
-To try the package from the repository root, activate a temporary environment and develop the local packages.
+WrenOpt uses the conditioning hook in this checkout of WrenCore.
+From the repository root, activate a temporary environment and develop the local packages.
 
 ```julia
 using Pkg
@@ -89,7 +90,7 @@ In `measurements` above, the model samples `σ`. Both the residual term and the 
 The same distinction applies to counts. A binomial coefficient with fixed trials and observed successes can disappear.
 A negative binomial coefficient with sampled dispersion must stay.
 Even a literal `@addloglikelihood 1.0` can matter if an earlier return depends on a parameter.
-WrenOpt keeps constants when control flow can skip a term or copying conditioned arrays can select the original statements.
+WrenOpt keeps constants when control flow can skip a term.
 An impossible observation, such as a positive count at zero exposure, still has zero probability.
 
 Aggressive mode also reorders arithmetic in explicit likelihood terms. For positive fixed `x` and a positive scalar `s`,
@@ -133,7 +134,7 @@ restored = parameters(optimized, z)
 
 The rule needs an unobserved, one-dimensional group and a sampled scalar scale
 with known positive support. Fixed scales and already standardized groups keep
-their coordinates. Conditioning on arrays also disables the coordinate change.
+their coordinates. A conditioned observation array can accompany an unobserved group.
 Weak observations can favor noncentering. Strong observations can favor the
 original coordinates. Compare effective samples per second on your model.
 
@@ -277,7 +278,10 @@ Use `optimize_model(model; threaded=false)` for serial setup. Neither choice add
 Each live model definition caches its last [native evaluator](src/evaluator.jl) per mode.
 Matching statements reuse the code with fresh summaries. A different rewrite can require compilation.
 **Treat input data as read-only.** Optimize the original model again after changing data, conditioning or a conversion.
-Copying conditioned arrays to a device can select the original statements.
+Chain copies, deep copies and device transfers keep the summaries and sampler coordinates.
+Calling `condition` or `decondition` restores the original statements and evaluator together.
+When a parent supplies observations to a separately optimized child, Wren evaluates the original child.
+Optimize the conditioned parent to specialize the whole model.
 
 Time setup separately. Saving 10 µs per gradient recovers 5 ms of setup in 500 calls.
 Measure on your backend and data sizes. Transfers or other model terms can dominate the cost.

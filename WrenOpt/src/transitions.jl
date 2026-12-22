@@ -29,7 +29,7 @@ function normal_loop(scope, stmt, output, previous)
     else
         μ !== idx && parameter_shape(scope, μ) == () || return nothing
     end
-    standardize = scope.aggressive && isbits(scope.conditioned) && sampled_scale(scope, σ)
+    standardize = scope.aggressive && sampled_scale(scope, σ)
     if standardize && μ === nothing && previous !== nothing
         start = output[previous]
         if start isa Sample &&

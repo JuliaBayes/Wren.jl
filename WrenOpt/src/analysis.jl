@@ -24,8 +24,7 @@ plain_observations(x) = plain_data(x)
 plain_observations(x::NamedTuple) = all(plain_observations, values(x))
 
 # A return in a branch can make even a literal likelihood term depend on
-# the parameters. Copies of conditioned arrays can also switch paths when
-# Wren sends a model to a worker or device. Keep constants in both cases.
+# the parameters. Keep constants if a proposal can skip a term.
 has_return(x) = x isa Expr && (x.head === :return || any(has_return, x.args))
 
 function known_call!(scope, call; prepare=true)
@@ -51,7 +50,7 @@ function analyze(
     # potentially aliased observations remain on the original path.
     nested = plain || plain_observations(conditioned)
     snapshot = nested ? deepcopy(conditioned) : conditioned
-    drop_constants = aggressive && isbits(conditioned) && !early_return
+    drop_constants = aggressive && !early_return
     scope = Scope(; mod, args, conditioned=snapshot, aggressive, drop_constants)
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
     all(call -> known_call!(scope, call), scope.calls) || return nothing

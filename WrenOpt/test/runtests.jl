@@ -198,21 +198,20 @@ end
         fast = check_model(measured([2.0, 4.0, 6.0]); aggressive=true)
         @test loglikelihood(fast, point) ≈ -3/8
 
-        # A device or worker may copy conditioned arrays. Both paths must
-        # agree on which constant to include in the score.
+        # A chain copy keeps the kernel. New observations restore the full score.
         @wren function readings(n)
             μ ~ Normal()
             @iid y ~ Normal(μ, 2.0) size=n
         end
         original = readings(3) | (; y=[2.0, 4.0, 6.0])
         fast = check_model(original; aggressive=true)
-        @test loglikelihood(fast, point) ≈ loglikelihood(original, point)
+        @test loglikelihood(fast, point) ≈ -3/8
+        @test loglikelihood(WrenCore._copy_for_thread(fast), point) ≈ -3/8
         @test loglikelihood(fast, point) ≈ loglikelihood(deepcopy(fast), point)
         @test return_value(fast, point) == return_value(original, point)
-        other = (; y=[1.0, 2.0, 3.0])
+        other = (; y=[0.0, 1.0, 2.0])
         @test logjoint(fast | other, point) ≈ logjoint(original | other, point)
-        @test loglikelihood(optimize_model(fast | other; aggressive=true), point) ≈
-              loglikelihood(original | other, point)
+        @test loglikelihood(optimize_model(fast | other; aggressive=true), point) ≈ -1.5
         @test simulate(decondition(fast), Xoshiro(7)) == simulate(readings(3), Xoshiro(7))
 
         @wren function scales_and_counts(y, k, e, n)
@@ -294,11 +293,11 @@ end
             @iid a ~ Normal(μ, τ) size=2
             @track difference = a[1] - a[2]
             for i in eachindex(y)
-                @observe y[i] ~ Normal(a[g[i]], σ)
+                y[i] ~ Normal(a[g[i]], σ)
             end
             return a
         end
-        m = effects([0.5, 2.0, -0.5, 1.0], [1, 2, 1, 2])
+        m = effects(zeros(4), [1, 2, 1, 2]) | (; y=[0.5, 2.0, -0.5, 1.0])
         fast = optimize_model(m; aggressive=true)
         values = VarNamedTuple(μ=2.0, τ=0.25, σ=1.5, a=[1.0, 2.5])
         @test parameters(fast, Xoshiro(42)) == parameters(m, Xoshiro(42))
@@ -314,6 +313,7 @@ end
             return lp(reference, [v[1:3]; a]) + 2 * v[2]
         end
         plain = VecModel(fast, nothing; latent_source=FromValues(values))
+        @test lp(WrenCore._copy_for_thread(plain), z) ≈ target(z)
         src = WrenCore.FromVector(z, plain.vecinfo)
         @test parameters(fast, src) == values
         @test logjoint(fast, src) ≈ logjoint(m, values)
@@ -358,7 +358,7 @@ end
             end
             @track total = sum(h)
             @batch for i in eachindex(y)
-                @observe y[i] ~ Normal(h[i], 0.75)
+                y[i] ~ Normal(h[i], 0.75)
             end
             return h
         end
@@ -371,7 +371,7 @@ end
             end
         end
         y = [0.2, 0.1, -0.5, 0.4]
-        model = states(y)
+        model = states(zeros(length(y))) | (; y)
         check_model(model)
         fast = optimize_model(model; aggressive=true)
         @test parameters(fast, Xoshiro(42)) == parameters(model, Xoshiro(42))
