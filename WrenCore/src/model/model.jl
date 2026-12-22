@@ -170,17 +170,17 @@ arguments down.
 _copied_args(::Model{A,C,F,Val{CA}}) where {A,C,F,CA} = CA
 
 """
-    _with_copied_args(model::Model, copy_argnames)
+    _with_copied_args(model::Model, copy_argnames; args=model.args)
 
 Return the same model, but with `copy_argnames` (an iterable of symbols) as its
 `enzyme_copy_argnames`. This reuses the evaluation function, so no new code is generated.
 The names are sorted so that the same set of arguments always gives the same type (as in the
-`@wren` macro).
+`@wren` macro). Use `args` to replace submodels with their own copy settings.
 """
-function _with_copied_args(model::Model, copy_argnames)
+function _with_copied_args(model::Model, copy_argnames; args=model.args)
     return Model(
         model.name,
-        model.args,
+        args,
         model.stmts,
         model.mod;
         conditioned=model.conditioned,
