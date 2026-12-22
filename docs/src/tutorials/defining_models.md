@@ -178,7 +178,18 @@ The following has exactly the same semantics as the version without `@batch`, bu
 end
 ```
 
+In `@batch size=full_size for i in indices ... end`, `full_size` must be finite and positive.
+An empty observation batch skips its body. A batch that samples local latent variables must be nonempty.
+Each prior and likelihood contribution in a nonempty batch receives weight
+`full_size / length(indices)`. Explicit `@addloglikelihood` terms run once per index.
+For GPU arrays, write a manual likelihood as a weighted array reduction outside the loop to avoid scalar indexing.
+Coordinate Jacobians apply once to the weighted density on the retained variables.
+Other accumulators retain their usual behavior.
+Subsampling local latent variables does not guarantee an unbiased estimate of the full unconstrained log joint.
+For a fixed set of model parameters, a uniformly sampled nonempty observation batch estimates the full log likelihood.
+
 It's worth pointing out here that `@batch` is not 'magical': it works only with a restricted set of syntax and is not guaranteed to be faster than a naive for-loop.
+Use a plain `for` loop when its body requires assignments or `if` statements.
 It is often worth [benchmarking your model](@ref benchmarking) if you want to optimise performance.
 
 ### [`@track`](@id track)
