@@ -25,3 +25,14 @@ Plaice.scalar_to_scalar_bijector(d::Beta) =
     Plaice.Untruncate(zero(noisetype(d)), one(noisetype(d)))
 Plaice.scalar_to_scalar_bijector(d::Uniform) = Plaice.Untruncate(d.a, d.b)
 Plaice.scalar_to_scalar_bijector(d::TruncatedFlat) = Plaice.Untruncate(d.lower, d.upper)
+
+# The transform must cover every component, even if their parameter types differ.
+Plaice.scalar_to_scalar_bijector(d::Mixture) =
+    mapreduce(Plaice.scalar_to_scalar_bijector, _mixture_bijector, d.components)
+_mixture_bijector(a, b) = Plaice.TypedIdentity()
+_mixture_bijector(a::Plaice.Log, b::Plaice.Log) = Plaice.Log(min(a.bound, b.bound), 1)
+_mixture_bijector(a::Plaice.Log, b::Plaice.Untruncate) =
+    Plaice.Log(min(a.bound, b.lower), 1)
+_mixture_bijector(a::Plaice.Untruncate, b::Plaice.Log) = _mixture_bijector(b, a)
+_mixture_bijector(a::Plaice.Untruncate, b::Plaice.Untruncate) =
+    Plaice.Untruncate(min(a.lower, b.lower), max(a.upper, b.upper))
