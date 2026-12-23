@@ -550,6 +550,21 @@ Adjacent days reuse both values. WrenOpt leaves extreme tails and very narrow re
 
 These packages are optional. Reactant traces the original operators. Each [extension suite](test/extensions) runs in its own CI environment.
 
+### Hidden Markov models
+
+The [tracked quantities example](../docs/src/howtos/tracked-quantities.md) computes a likelihood and a most likely state sequence.
+Each likelihood step needs only the current state probabilities. The [HiddenMarkovModels extension](ext/WrenOptHiddenMarkovModelsExt.jl)
+keeps those probabilities in a tuple and adds one score per observation. This avoids storing two matrices with a column per time step.
+Wren still calls `viterbi` when you request the tracked path.
+
+Load HiddenMarkovModels, condition on the sequence and call `optimize_model(model)` as usual.
+The native rule handles a single nonempty `Vector{Float64}`, two to five states, dense fixed-in-time transitions and
+`WrenDists.Normal` emissions with `Float64` parameters. The transition probabilities can be sampled.
+The observation can use the HMM directly or a wrapper that delegates its entire score to `logdensityof(d.hmm, y)`.
+
+The rule uses the same scaling as HiddenMarkovModels. Extreme emissions can still underflow.
+Custom forward loops, including log-domain calculations, keep their original code. Reactant also uses the original code.
+
 ### Symmetry
 
 For logits `θ[home[i]] - θ[away[i]]`, reversing the teams swaps wins and losses. Each row keeps its binomial coefficient.

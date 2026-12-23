@@ -39,6 +39,9 @@ jobs:
           - name: WrenOptGammaExt
             suite: gamma
             packages: ComposableRecurrences CensoredDistributions Distributions EpiAwareADTools
+          - name: WrenOptHiddenMarkovModelsExt
+            suite: hmm
+            packages: HiddenMarkovModels
     env:
       JULIA_NUM_THREADS: '2'
     steps:

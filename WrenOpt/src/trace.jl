@@ -2,11 +2,19 @@
 # Rewrite the call in place. Never move work across the enclosing statement.
 function trace_blocked!(stmts, scope, original, parts)
     operators = Base.get_extension(@__MODULE__, :WrenOptRecurrencesExt) !== nothing
+    hmm = Base.get_extension(@__MODULE__, :WrenOptHiddenMarkovModelsExt)
     designs = any(x -> x isa Matrix{Float64}, values(scope.args))
     independent = nothing
     for i in eachindex(original)
         parts.blocked[i] || continue
         stmt = stmts[i] = original[i]
+        if hmm !== nothing && stmt isa Union{Sample,Observe} && stmt.lhs isa Symbol
+            reduced = hmm.trace_hmm(scope, stmt, original, parts)
+            if reduced !== stmt
+                stmts[i] = native_rewrite(scope, stmt, reduced)
+                continue
+            end
+        end
         if stmt isa Observe
             name = stmt.lhs
             name isa Symbol &&
@@ -451,6 +459,16 @@ function density_sum(rows)
     return total
 end
 
+# Substituting a distribution must preserve custom observation and submodel dispatch.
+function standard_observation(site, D, y)
+    acc = Union{WrenCore.AccumulatorTuple,StandardAccumulator}
+    types = Tuple{acc,typeof(y),Any,D,typeof(y),Val{site.name}}
+    all(m -> m.module === WrenCore, methods(WrenCore.accumulate_observe!!, types)) ||
+        return false
+    return !(site isa Sample) ||
+           all(m -> m.module === WrenCore, methods(WrenCore.is_submodel, Tuple{Type{<:D}}))
+end
+
 function trace_density(scope, site, y)
     y isa Array{Float64} && length(y) > 1 || return site
     isexpr(site.rhs, :call) && simple_argument(site.rhs) || return site
@@ -462,15 +480,7 @@ function trace_density(scope, site, y)
     parentmodule(D) === scope.mod || return site
     value = density_rows(scope, D, y)
     value isa Expr || return site
-    # The wrapper may stand in for the distribution only when Wren uses
-    # the standard observation methods. Preserve specialized dispatch.
-    types = Tuple{StandardAccumulator,typeof(y),Any,D,typeof(y),Val{site.name}}
-    all(m -> m.module === WrenCore, methods(WrenCore.accumulate_observe!!, types)) ||
-        return site
-    if site isa Sample
-        all(m -> m.module === WrenCore, methods(WrenCore.is_submodel, Tuple{Type{<:D}})) ||
-            return site
-    end
+    standard_observation(site, D, y) || return site
     valid = :($DENSITY_ARG isa $D)
     for field in fieldnames(D)
         valid = :(

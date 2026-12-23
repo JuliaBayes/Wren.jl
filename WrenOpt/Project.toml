@@ -18,6 +18,7 @@ ComposableRecurrences = "4e7e49c6-d082-4112-9a58-49588f39a74b"
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
 EpiAwareADTools = "908e2895-a690-4874-a954-ca006cb9734d"
 FlexiChains = "4a37a8b9-6e57-4b92-8664-298d46e639f7"
+HiddenMarkovModels = "84ca31d5-effc-45e0-bfda-5a68cd981f47"
 
 [sources]
 WrenCore = {path = "../WrenCore"}
@@ -27,6 +28,7 @@ WrenDists = {path = "../WrenDists"}
 WrenOptDelaysExt = ["ComposableRecurrences", "CensoredDistributions", "Distributions"]
 WrenOptFlexiChainsExt = "FlexiChains"
 WrenOptGammaExt = ["ComposableRecurrences", "Distributions", "EpiAwareADTools"]
+WrenOptHiddenMarkovModelsExt = "HiddenMarkovModels"
 WrenOptRecurrencesExt = "ComposableRecurrences"
 
 [compat]
@@ -35,6 +37,7 @@ ComposableRecurrences = "0.2, 0.3"
 Distributions = "0.25"
 EpiAwareADTools = "0.2.4"
 FlexiChains = "0.7"
+HiddenMarkovModels = "0.7.1"
 LinearAlgebra = "1"
 Plaice = "0.1.4"
 SparseArrays = "1"
