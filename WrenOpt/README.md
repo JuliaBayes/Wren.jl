@@ -153,6 +153,13 @@ Conditional on the population parameters and observations, the `z[j]` are
 independent standard Normals. The log Jacobian is `J * log(v) / 2`. The sampler
 keeps every dimension, so this needs no reconstruction step.
 
+When the largest standard error is at most twice the smallest, WrenOpt
+uses their geometric mean for `s` in the map above. This keeps the shared
+variance within a factor of two of each conditional variance. For example,
+groups with one and four readings use the scale for two readings. The
+likelihood still counts one and four. The `z[j]` can now have different
+variances. The Jacobian preserves the posterior for the original effects.
+
 For a CPU log density, the grouped likelihood can restore each effect as it
 reads it. This saves the temporary vector and its gradient. Asking for named
 draws still returns the full vector in the original units.
@@ -166,9 +173,9 @@ The rule needs a sampled population mean, an observation scale available
 before the group draw and a single grouped likelihood. For lines centered
 within groups, the intercept and slope estimates are independent. The slope
 uses the sum of squared covariates in place of `n`. WrenOpt checks the
-common standard error separately for each set of coefficients. It skips
-whitening if the estimated error is zero or too small to resolve at the
-precision of a Float32 draw.
+range of standard errors separately for each set of coefficients. It skips
+the map if the smallest estimated error is zero or too small to resolve
+at the precision of a Float32 draw.
 
 #### When to keep the original coordinates
 
@@ -182,7 +189,7 @@ group means alone, WrenOpt keeps that vector centered. Its direct score
 is cheap, and restoring each mean can cost more than whitening saves.
 
 WrenOpt uses the same variance comparison to choose between centered and
-prior-standardized effects when the standard errors differ, the population
+prior-standardized effects when the errors exceed that range, the population
 mean is fixed or the noise scale comes later in the model. It uses a fixed
 noise scale when available or estimates it from pooled residuals. It chooses
 once before sampling. This is a heuristic. Compare effective samples per

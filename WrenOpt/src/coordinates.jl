@@ -9,8 +9,8 @@ struct GroupNormal{D<:WD.Normal,C} <: WD.MultivariateDist
 end
 GroupNormal(d, n, lazy) = GroupNormal(d, n, lazy, nothing)
 
-# Each estimate y[j] has standard error s. Combine it with the group
-# prior just once per proposal. All the effects share the same width.
+# Combine the shared error with the group prior once per proposal.
+# For a balanced design this gives the exact conditional coordinates.
 function GroupNormal(d, n, σ, fit, lazy)
     s = σ * fit.scale
     r = hypot(d.σ, s)
@@ -197,8 +197,8 @@ end
 end
 
 # Prefer centered effects when the observed between-group variance
-# exceeds twice the mean sampling variance. With a balanced design, the
-# same estimates also give a conditional map with one shared scale.
+# exceeds twice the mean sampling variance. Use a shared scale
+# when the groups have similar standard errors.
 function plan_group!(scope, name, rows, σ, noise, base, estimate, weight; means=false)
     length(rows) > 1 && name isa Symbol && get(scope.uses, name, 0) == 2 || return
     parameter_shape(scope, name) == (length(rows),) || return
@@ -207,15 +207,18 @@ function plan_group!(scope, name, rows, σ, noise, base, estimate, weight; means
     spread = sum(s -> abs2(estimate(s) - center), rows) / (length(rows) - 1)
     centered = isfinite(spread) && spread > 2 * noise * mean(weight, rows)
     fit = nothing
-    v = weight(first(rows))
+    lo, hi = extrema(weight, rows)
     # A centered mean already has a cheap score. Avoid restoring it
     # for every proposal when the data dominate its prior.
-    if !(means && centered) && positive_scale(v) && all(s -> weight(s) == v, rows)
+    if !(means && centered) && positive_scale(lo) && hi / lo <= 4
         y = [base + estimate(s) for s in rows]
-        # A draw must resolve changes on the noise scale even when the
-        # caller supplies a Float32 vector. A sub-ulp residual loses its score.
-        se = sqrt(noise) * sqrt(v)
-        all(x -> eps(Float32(x)) < se, y) && (fit = (; y, scale=sqrt(v)))
+        # The geometric midpoint keeps each conditional variance within a
+        # factor of two. Only the coordinate map uses this common error.
+        scale = lo == hi ? sqrt(lo) : sqrt(sqrt(lo) * sqrt(hi))
+        # A draw must resolve changes on the smallest noise scale even
+        # when the caller supplies a Float32 vector.
+        se = sqrt(noise) * sqrt(lo)
+        all(x -> eps(Float32(x)) < se, y) && (fit = (; y, scale))
     end
     scope.groups[name] = (; centered, σ, fit)
 end

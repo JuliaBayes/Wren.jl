@@ -492,8 +492,38 @@ end
         @test lp(vm, z) - lp(vm, [z[1:2]; 1.0; -2.0]) ≈ 2.5
         @test coords(vm.model | (; y=zeros(6))).sample ≈ [1.0, 0.0, -0.5, 3.5]
         @test coords(vm.model | (; y=10.0 .* g)).sample ≈ [1.0, 0.0, 0.0, 2.0]
-        unbalanced = means([1, 2, 2, 2, 2, 1], zeros(6), 1.0) | (; y=zeros(6))
+        # One and four readings give a common scale for two readings.
+        # The likelihood must still score the actual observations.
+        groups = [2, 1, 2, 2, 2]
+        uneven = means(groups, zeros(5), 1.0) | (; y=[0.0, 1.0, 1.0, 0.0, 1.0])
+        original = VecModel(uneven, nothing; latent_source=FromValues(point))
+        function uneven_target(z)
+            precision = exp(-2 * z[2])
+            variance = inv(precision + 2)
+            center = variance .* (precision * z[1] .+ [2.0, 1.0])
+            a = center .+ sqrt(variance) .* z[3:4]
+            return lp(original, [z[1:2]; a]) + log(variance)
+        end
+        fitted = optimize_model(uneven; aggressive=true)
+        for ad in ALL_BACKENDS
+            vm = VecModel(fitted, ad; latent_source=FromValues(point))
+            z = vm.sample
+            @test z ≈ [1.0, 0.0, -sqrt(3), 4 / sqrt(3)]
+            @test parameters(WrenCore._copy_for_thread(vm), z)[@vn(a)] ≈ point[@vn(a)]
+            result = simulate(vm, z)
+            @test logprior(result) ≈ logprior(uneven, point)
+            @test loglikelihood(result) ≈ loglikelihood(fitted, point)
+            v = z .+ 0.3
+            value, grad = lp_and_grad(vm, v)
+            # Fixed noise lets the likelihood drop a constant.
+            @test value - lp(vm, z) ≈ uneven_target(v) - uneven_target(z)
+            @test grad ≈ ForwardDiff.gradient(uneven_target, v)
+        end
+        unbalanced = means([1, 2, 2, 2, 2, 2], zeros(6), 1.0) | (; y=zeros(6))
         @test coords(unbalanced).sample ≈ [1.0, 0.0, -1.0, 1.0]
+        # The shared error is resolvable, but the smaller error is not.
+        precise = means(groups, zeros(5), 2.0 * eps(1.0f0)) | (; y=ones(5))
+        @test coords(precise).sample ≈ [1.0, 0.0, -1.0, 1.0]
         narrow = means(g, zeros(6), 1e-20) | (; y=ones(6))
         @test coords(narrow).sample ≈ [1.0, 0.0, -1.0, 1.0]
 
