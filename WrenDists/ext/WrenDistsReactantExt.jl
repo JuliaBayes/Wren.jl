@@ -11,19 +11,98 @@ using Test
 
 WrenDists.basefloat(::Type{TracedRNumber{T}}) where {T} = WrenDists.basefloat(T)
 
+# Seed native RNGs once so a traced loop advances its state.
+_loop_rng(rng::Reactant.ReactantRNG) = rng
+_loop_rng(rng) = Reactant.ReactantRNG(rand(rng, UInt64, 2))
+
 function WrenDists._iid_rand_reactant(rng, d, n)
     T = eltype(d)
     x = zeros(T <: TracedRNumber ? T : TracedRNumber{T}, n)
     iszero(n) && return x
-    # A native RNG is constant during tracing. Seed once so the loop advances its state.
-    if !(rng isa Reactant.ReactantRNG)
-        rng = Reactant.ReactantRNG(rand(rng, UInt64, 2))
-    end
+    rng = _loop_rng(rng)
     # Keep fixed parameters such as a Binomial trial count static in the loop.
     Reactant.@allowscalar @trace track_numbers=false for i in 1:n
         x[i] = rand(rng, d)
     end
     return x
+end
+
+const CountDist = Union{WrenDists.Poisson,WrenDists.PoissonLog,WrenDists.NegativeBinomial}
+
+Reactant.@reactant_overlay function Base.rand(rng::WrenDists.AbstractRNG, d::CountDist)
+    return Reactant.@allowscalar only(WrenDists._iid_rand_reactant(rng, d, 1))
+end
+
+_poisson_rates(rng, d::WrenDists.Poisson, n) = fill(TracedRNumber{Float64}(d.λ), n)
+_poisson_rates(rng, d::WrenDists.PoissonLog, n) =
+    fill(exp(TracedRNumber{Float64}(d.logλ)), n)
+
+function _poisson_logmass(λ, k)
+    x = max(k, 1.0)
+    err = ifelse(x < 16, WrenDists._stirlerr(x), WrenDists._stirlerr_series(x))
+    return ifelse(k == 0, -λ, WrenDists._poissonlog_logpmf(log(λ), x, err))
+end
+
+function WrenDists._iid_rand_reactant(rng, dist::CountDist, n)
+    rng = _loop_rng(rng)
+    λ = _poisson_rates(rng, dist, n)
+    valid = (λ .>= 0) .& (WrenDists._poisson_limit.(λ) .< Float64(typemax(Int)))
+    λ = ifelse.(valid, λ, 0.0)
+    k = zeros(TracedRNumber{Int64}, n)
+    # Count arrivals for small rates. Each entry stops at its own rate.
+    t = -log1p.(-rand(rng, Float64, n))
+    active = (λ .< 10) .& (t .< λ)
+    @trace track_numbers=false while any(active)
+        k = k .+ active
+        t = t .- log1p.(-rand(rng, Float64, n))
+        active = active .& (t .< λ)
+    end
+
+    # Hörmann (1993), transformed rejection with the location from Table 1.
+    # Add the integer part separately to preserve unit steps above 2^53.
+    center = floor.(Int64, λ)
+    shift = (λ .- center) .+ 0.445
+    b = @. 0.931 + 2.53 * sqrt(max(λ, 10.0))
+    a = @. 0.02483 * b - 0.059
+    scale = @. 1.1239 + 1.1328 / (b - 3.4)
+    pending = λ .>= 10
+    @trace track_numbers=false while any(pending)
+        u = rand(rng, Float64, n) .- 0.5
+        v = rand(rng, Float64, n)
+        w = 0.5 .- abs.(u)
+        proposal = @. center + floor(Int64, u * (2 * a / w + b) + shift)
+        k = ifelse.(pending, proposal, k)
+        logheight = @. log(v * scale / (a / (w * w) + b))
+        pending = @. pending & !((w > 0) & (k >= 0) & (logheight <= _poisson_logmass(λ, k)))
+    end
+    R = eltype(dist)
+    if R <: Integer
+        # Saturate large counts and keep the invalid marker in the requested type.
+        counts = TracedRNumber{R}.(min.(k, clamp(typemax(R), Int64)))
+        return ifelse.(valid, counts, WrenDists.INVALID_INT_VALUE % R)
+    end
+    T = basefloat(R)
+    return ifelse.(valid, TracedRNumber{T}.(k), T(NaN))
+end
+
+# Draw the gamma mixing rates by rejection (Marsaglia and Tsang, 2000).
+function _poisson_rates(rng, dist::WrenDists.NegativeBinomial, n)
+    r = TracedRNumber{Float64}(dist.r)
+    p = TracedRNumber{Float64}(dist.p)
+    valid = isfinite(r) & (r > 0) & (p > 0) & (p <= 1)
+    d = ifelse(r < 1, r + 1, r) - 1 / 3
+    c = inv(sqrt(9 * d))
+    v = zeros(TracedRNumber{Float64}, n)
+    pending = fill(valid & (p < 1), n)
+    @trace track_numbers=false while any(pending)
+        x = randn(rng, Float64, n)
+        u = rand(rng, Float64, n)
+        v = @. ifelse(pending, max(1 + c * x, 0.0)^3, v)
+        pending = @. pending & !(log(u) < x^2 / 2 + d * (1 - v + log(v)))
+    end
+    # For r < 1, multiply a Gamma(r + 1) draw by U^(1/r).
+    boost = rand(rng, Float64, n) .^ inv(r)
+    return @. ifelse(valid, d * v * ifelse(r < 1, boost, 1.0) * (1 - p) / p, NaN)
 end
 
 # Draw the noise in bulk where a batched sampler already does so.
