@@ -28,6 +28,9 @@ end
             WrenDists.BernoulliLogit(),
             WrenDists.Laplace(),
             WrenDists.Beta(2.0, 3.0),
+            WrenDists.Poisson{Int}(3.0),
+            WrenDists.PoissonLog(log(40.0f0)),
+            WrenDists.NegativeBinomial(2.5, 0.3),
         )
             d = iid(dist, (2, 32))
             rng = make_rng()
@@ -52,6 +55,18 @@ end
         @test Array(draw_counts(rng, p)) == zeros(Float32, 4)
         p = Reactant.to_rarray(1.0f0; track_numbers=true)
         @test Array(draw_counts(rng, p)) == fill(3.0f0, 4)
+
+        failures(rng, p) = rand(rng, iid(WrenDists.NegativeBinomial(0.5f0, p), (4096,)))
+        draw_failures = Reactant.@compile failures(rng, p)
+        @test all(iszero, Array(draw_failures(rng, p)))
+        p = Reactant.to_rarray(0.25f0; track_numbers=true)
+        x = Array(draw_failures(rng, p))
+        # P(X = 0) = p^r = 1/2. Allow six standard deviations.
+        @test count(iszero, x) ≈ 2048 atol = 192
+
+        large = iid(WrenDists.Poisson{Int64}(1.0e17), (64,))
+        x = Array(Reactant.@jit rand(rng, large))
+        @test any(isodd, x) && any(iseven, x)
 
         empty_dist = iid(WrenDists.Laplace(), (0, 2))
         draw_empty = Reactant.@compile rand(rng, empty_dist)

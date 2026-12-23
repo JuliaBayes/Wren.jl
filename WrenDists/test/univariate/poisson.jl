@@ -127,6 +127,23 @@ test_dist(
     end
 end
 
+@static if RUN_REACTANT
+    @testset "Poisson sampling with a traced rate" begin
+        Reactant.allowscalar(false)
+        rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
+        poisson(λ) = WrenDists.Poisson{Int32}(Reactant.to_rarray(λ; track_numbers=true))
+        draw = Reactant.@compile rand(rng, poisson(0.0))
+        @test iszero(Int32(draw(rng, poisson(0.0))))
+        @test Int32(draw(rng, poisson(-1.0))) == WrenDists.INVALID_INT_VALUE
+        @test Int32(draw(rng, poisson(1.0e10))) == typemax(Int32)
+        @test isnan(Float64(Reactant.@jit rand(rng, WrenDists.Poisson(-1.0))))
+
+        # The rate exceeds the Float16 range, but the count fits in Int32.
+        d = WrenDists.PoissonLog{Int32}(Float16(12))
+        @test Int32(Reactant.@jit rand(rng, d)) ≈ exp(12) rtol = 0.05
+    end
+end
+
 @testset "Poisson sampling beyond maxintfloat" begin
     # Counts this large cannot step by one in their float type, which used to hang `rand`.
     for λ in (1.0f8, 1.0f12, 1.0e17),
