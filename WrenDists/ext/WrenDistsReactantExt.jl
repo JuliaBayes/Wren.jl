@@ -29,7 +29,10 @@ end
 
 const CountDist = Union{WrenDists.Poisson,WrenDists.PoissonLog,WrenDists.NegativeBinomial}
 
-Reactant.@reactant_overlay function Base.rand(rng::WrenDists.AbstractRNG, d::CountDist)
+Reactant.@reactant_overlay function Base.rand(
+    rng::WrenDists.AbstractRNG,
+    d::Union{CountDist,WrenDists.Mixture},
+)
     return Reactant.@allowscalar only(WrenDists._iid_rand_reactant(rng, d, 1))
 end
 
@@ -114,6 +117,36 @@ WrenDists._iid_rand_reactant(rng, d::WrenDists.Bernoulli, n) =
     rand(rng, WrenDists.BatchedBernoulli(Fill(d.p, n)))
 WrenDists._iid_rand_reactant(rng, d::WrenDists.BernoulliLogit, n) =
     rand(rng, WrenDists.BatchedBernoulliLogit(Fill(d.logitp, n)))
+
+# A traced array can hold numbers, but its elements cannot be distribution structs.
+WrenDists._mixture_params(x::AbstractVector{<:TracedRNumber}) =
+    Reactant.@allowscalar Tuple(x)
+
+function WrenDists._compiled_mixture_logdensityof(d::WrenDists.Mixture, x)
+    # One row per observation and one column per component.
+    columns = map(c -> Base.Fix1(WrenDists.logdensityof, c).(x), Tuple(d.components))
+    lps = hcat(columns...)
+    w = reshape(d.weights, 1, :)
+    m = maximum(ifelse.(iszero.(w), oftype.(lps, -Inf), lps); dims=2)
+    r = exp.(lps .- m)
+    s = sum(w .* ifelse.(isfinite.(r), r, zero.(r)); dims=2)
+    return sum(ifelse.(isfinite.(m), m .+ log.(s), m))
+end
+
+# A traced index cannot select a Julia distribution. Select between draws instead.
+function WrenDists._iid_rand_reactant(source_rng, d::WrenDists.Mixture, n)
+    rng = _loop_rng(source_rng)
+    u = rand(rng, WrenDists.rngtype(d), n)
+    sample(c) = rand(rng, WrenDists.Independent(WrenDists.Repeated(c, (n,))))
+    weights = WrenDists._mixture_params(d.weights)
+    total = first(weights)
+    x = sample(first(d.components))
+    for (w, c) in Iterators.drop(zip(weights, d.components), 1)
+        x = ifelse.(u .>= total, sample(c), x)
+        total += w
+    end
+    return x
+end
 
 function WrenDists.logdensityof(
     d::WrenDists.IndependentArray,

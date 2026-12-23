@@ -57,6 +57,7 @@ include("univariate/poisson.jl")
 include("univariate/poissonlog.jl")
 include("univariate/categorical.jl")
 include("univariate/geometric.jl")
+include("univariate/mixture.jl")
 
 # Plaice interface for univariate distributions
 include("univariate/plaice.jl")
@@ -92,6 +93,7 @@ export Bernoulli,
     Laplace,
     Logistic,
     LogNormal,
+    Mixture,
     Multinomial,
     MvNormalScale,
     NegativeBinomial,

@@ -248,6 +248,15 @@ end
         test_reactant(model)
     end
 
+    @testset "mixture draws and gradients" begin
+        @wren function mixture()
+            w ~ Uniform()
+            @iid mu ~ Normal() size=2
+            @iid y ~ Mixture([w, 1 - w], Normal, mu) size=3
+        end
+        test_reactant(mixture())
+    end
+
     @testset "traced if" begin
         @wren function traced_if(y)
             x ~ Normal()
