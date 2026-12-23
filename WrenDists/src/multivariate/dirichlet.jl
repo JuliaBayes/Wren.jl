@@ -74,8 +74,8 @@ function Base.rand(rng::AbstractRNG, d::Dirichlet)
     logs = if within_compile()
         # Reactant can evaluate a mapped function an extra time. Draw the noise first.
         u = rand(rng, F, size(d))
-        a = ifelse.(valid, float.(d.α), one(F))
-        ifelse.(valid, gammalogquantile.(a, u), F(NaN))
+        shapes = ifelse.(valid, float.(d.α), one(F))
+        ifelse.(valid, gammalogquantile.(shapes, u), F(NaN))
     else
         map(d.α) do αᵢ
             a = convert(T, αᵢ)
