@@ -539,6 +539,10 @@ With reporting probabilities `[0.2, 0.3, 0.4]` at lags zero through two, the sha
 | [CensoredDistributions and Distributions](ext/WrenOptDelaysExt.jl) | Share boundaries in `delay_masses(d, n)` for Float64 Gamma, LogNormal, Weibull and Exponential delays. Keep the uniform offset and unit bin width.                        |
 | [EpiAwareADTools](ext/WrenOptGammaExt.jl) with the delay packages  | Also share the Gamma partial first moment at each boundary.                                                                                                               |
 
+For a LogNormal delay, each boundary needs the probability and the first moment up to that time.
+The moment equals the mean times the CDF of a second LogNormal with log location `μ + σ²`.
+Adjacent days reuse both values. WrenOpt leaves extreme tails and very narrow relative windows to the censoring package.
+
 These packages are optional. Reactant traces the original operators. Each [extension suite](test/extensions) runs in its own CI environment.
 
 ### Symmetry

@@ -52,9 +52,8 @@ end
 # their argument order and side effects, stay in the model.
 native_operation(f, scope, expr) = expr
 
-# Delay laws share a fallback. The optional Gamma rule also needs an
-# AD-aware CDF, which older censoring packages do not load.
-unit_masses(f, d, n) = f(d, n)
+# Delay extensions can supply a CDF and partial first moment together.
+delay_moments(d) = nothing
 
 function positional_call(x, n)
     return isexpr(x, :call, n+1) && all(Iterators.drop(x.args, 1)) do a
