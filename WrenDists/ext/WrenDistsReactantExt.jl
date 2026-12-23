@@ -4,11 +4,37 @@ using WrenDists: WrenDists, GAMMAINC_TERMS, GAMMAQUANTILE_STEPS, TDISTQUANTILE_S
 using WrenDists: basefloat, floortiny, select
 using WrenDists: gammaquantile_start, gammaquantile_step
 using WrenDists: tdistquantile_start, tdistquantile_step
+using FillArrays: Fill
 using Reactant: Reactant, TracedRNumber, TracedRArray, @trace
 using SpecialFunctions: SpecialFunctions, loggamma
 using Test
 
 WrenDists.basefloat(::Type{TracedRNumber{T}}) where {T} = WrenDists.basefloat(T)
+
+function WrenDists._iid_rand_reactant(rng, d, n)
+    T = eltype(d)
+    x = zeros(T <: TracedRNumber ? T : TracedRNumber{T}, n)
+    iszero(n) && return x
+    # A native RNG is constant during tracing. Seed once so the loop advances its state.
+    if !(rng isa Reactant.ReactantRNG)
+        rng = Reactant.ReactantRNG(rand(rng, UInt64, 2))
+    end
+    # Keep fixed parameters such as a Binomial trial count static in the loop.
+    Reactant.@allowscalar @trace track_numbers=false for i in 1:n
+        x[i] = rand(rng, d)
+    end
+    return x
+end
+
+# Draw the noise in bulk where a batched sampler already does so.
+WrenDists._iid_rand_reactant(rng, d::WrenDists.Exponential, n) =
+    rand(rng, WrenDists.BatchedExponential(Fill(d.θ, n)))
+WrenDists._iid_rand_reactant(rng, d::WrenDists.LogNormal, n) =
+    rand(rng, WrenDists.BatchedLogNormal(Fill(d.μ, n), Fill(d.σ, n)))
+WrenDists._iid_rand_reactant(rng, d::WrenDists.Bernoulli, n) =
+    rand(rng, WrenDists.BatchedBernoulli(Fill(d.p, n)))
+WrenDists._iid_rand_reactant(rng, d::WrenDists.BernoulliLogit, n) =
+    rand(rng, WrenDists.BatchedBernoulliLogit(Fill(d.logitp, n)))
 
 function WrenDists.logdensityof(
     d::WrenDists.IndependentArray,
@@ -60,8 +86,9 @@ function WrenDists.gammaq_cf_fixed(a::T, x::T) where {T<:TracedRNumber}
     return muladd(a, log(x), -x) - loggamma(a) + log(h)
 end
 
-function WrenDists.gammalogquantile_fixed(a::T, p::T) where {T<:TracedRNumber}
-    lower = p <= one(T) / 2
+function WrenDists.gammalogquantile_fixed(a::Number, p::TracedRNumber)
+    a, p = promote(a, p)
+    lower = p <= one(p) / 2
     target = select(lower, () -> log(p), () -> log1p(-p))
     lg = loggamma(a)
     u = gammaquantile_start(a, p)
