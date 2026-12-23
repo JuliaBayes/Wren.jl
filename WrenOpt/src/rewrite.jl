@@ -33,8 +33,8 @@ function rewrite(scope, stmts; threaded=true)
     for i in eachindex(output)
         output[i] === stmts[i] || continue
         # The likelihood summaries now tell us which groups to keep centered.
-        if scope.aggressive && output[i] isa Union{IID,Sample}
-            output[i] = noncenter(scope, stmts, i)
+        if output[i] isa Union{IID,Sample}
+            output[i] = latent_coordinates(scope, stmts, i)
             output[i] === stmts[i] || continue
         elseif output[i] isa TrackedQuantity
             inputs === nothing && (inputs = effect_inputs(output))

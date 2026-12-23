@@ -1073,9 +1073,22 @@ end
         # Fewer draws than categories. Count only the observed pairs.
         check_model(mixture([1, 1], [1, 1]); backends=(DEFAULT_AD,))
         invalid = mixture([1, 4], [1, 1])
-        @test optimize_model(invalid) === invalid
+        @test loglikelihood(optimize_model(invalid), params) == -Inf
         bad_column = mixture([1, 2, 3], [1, 3, 1])
-        @test optimize_model(bad_column) === bad_column
+        @test_throws BoundsError loglikelihood(optimize_model(bad_column), params)
+
+        @wren function simplex_grid()
+            @iid α ~ Exponential() size=3
+            @iid p ~ Dirichlet(α) size=(2, 3)
+            @addloglikelihood sum(abs2, p)
+            return p
+        end
+        grid = simplex_grid()
+        reduced = check_model(grid; backends=(DEFAULT_AD, AutoMooncake()))
+        @test parameters(reduced, Xoshiro(42)) == parameters(grid, Xoshiro(42))
+        # All three sampled concentrations equal one at this point.
+        reference = VecModel(grid, AutoForwardDiff())
+        check_gradient(VecModel(reduced, DEFAULT_AD), reference, zero(reference.sample))
 
         @wren function repeated(y)
             p ~ Beta(2.0, 3.0)

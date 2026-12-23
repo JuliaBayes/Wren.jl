@@ -114,6 +114,36 @@ end
 struct Restore{D} <: Plaice.AbstractBijector
     dist::D
 end
+
+# Plaice can invert all columns at once. The general product transform
+# builds a separate vector for each simplex and then stacks the results.
+struct SimplexColumns{D,S,C}
+    prior::D
+    dims::S
+    constant::C
+end
+original_law(d::SimplexColumns) = WrenCore.iid(d.prior, d.dims)
+function WrenCore.logdensityof(d::SimplexColumns, x)
+    d.constant === nothing && return logdensityof(original_law(d), x)
+    draws = reshape(x, size(x, 1), :)
+    all(col -> WD.insupport(d.prior, col), eachcol(draws)) || return -Inf
+    return d.constant
+end
+Plaice.from_vec(d::SimplexColumns) = Plaice.from_vec(original_law(d))
+Plaice.from_unconstrained_vec(d::SimplexColumns) = Restore(d)
+Plaice.inverse(t::Restore{<:SimplexColumns}) =
+    Plaice.to_unconstrained_vec(original_law(t.dist))
+function Plaice.with_logabsdet_jacobian(t::Restore{<:SimplexColumns}, z::AbstractVector)
+    d = t.dist
+    shape = size(original_law(d))
+    f = Plaice.from_unconstrained_vec(d.prior)
+    x, jac = Plaice.with_logabsdet_jacobian(
+        f,
+        reshape(z, first(shape) - 1, prod(Base.tail(shape))),
+    )
+    return reshape(x, shape), jac
+end
+
 Plaice.from_unconstrained_vec(d::GroupNormal) = Restore(d)
 Plaice.to_unconstrained_vec(d::GroupNormal) = Standardize(d)
 Plaice.from_unconstrained_vec(d::Innovation) = Restore(d)
@@ -231,18 +261,37 @@ function available_noise(scope, scale, stmts, i)
     return earlier ? scale : nothing
 end
 
-# Select a vector of effects with a common, sampled positive scale. A vector
-# of standard Normal innovations already has the desired coordinates.
-function noncenter(scope, stmts, i)
+function latent_coordinates(scope, stmts, i)
     stmt = stmts[i]
     site = stmt isa IID ? stmt.tilde : stmt
     site isa Sample || return stmt
+    scope.aggressive ||
+        stmt isa IID ||
+        calls(scope, site.rhs, WrenCore.iid, 2) ||
+        return stmt
     site.lhs isa Symbol && !haskey(scope.conditioned, site.lhs) || return stmt
     haskey(scope.args, site.lhs) && return stmt
     get(scope.writes, site.lhs, 0) == 1 || return stmt
     info = site_call(scope, stmt)
     info === nothing && return stmt
     (; D, rhs, shape) = info
+    if D === WD.Dirichlet
+        length(rhs.args) == 2 &&
+        info.dims !== nothing &&
+        all(>(0), shape) &&
+        prod(shape) > 1 || return stmt
+        # A sampled concentration can equal one and still have a nonzero
+        # derivative. Only a fixed uniform prior has a constant log density.
+        α = last(rhs.args)
+        constant = if calls(scope, α, ones, 1)
+            k = dimensions(scope, last(α.args))
+            k isa Int && k > 1 ? prod(shape) * WD.loggamma(Float64(k)) : nothing
+        end
+        law = :($SimplexColumns($rhs, $(syntax(info.dims)), $(QuoteNode(constant))))
+        return WrenCore._with_rhs(site, law)
+    end
+    # Select a vector of effects with a common, sampled positive scale.
+    scope.aggressive || return stmt
     D === WD.Normal && shape isa Tuple{Int} && only(shape) > 0 && length(rhs.args) == 3 ||
         return stmt
     σ = last(rhs.args)

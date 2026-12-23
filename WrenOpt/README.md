@@ -498,6 +498,11 @@ can expose the rounding of the square root, so WrenOpt keeps the scale.
 For `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)`, each column is a draw. WrenOpt checks every column.
 Multinomial observations keep the original score for Float32 probabilities to preserve factorial rounding.
 
+For latent draws such as `@iid p ~ Dirichlet(α) size=n`, each column has its own simplex coordinates.
+The [native Float64 score](src/coordinates.jl) asks Plaice to restore all columns and compute their combined log Jacobian in one call.
+This avoids allocating and stacking a vector per draw. With `α` written as `ones(k)`, each valid column contributes `loggamma(k)`.
+A sampled concentration that happens to equal one still needs its derivative, so it keeps the full prior score.
+
 The [predictor rules](src/predictors.jl) group repeated pairs in `a[g] .+ b .* x` or identical rows of a fixed Float64 design.
 They need at least twice as many rows as distinct predictors. For logits and log rates the search can stop after 128 distinct inputs.
 This can miss later repeats. The ordinary row scores still work.

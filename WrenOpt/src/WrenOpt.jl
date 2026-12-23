@@ -104,6 +104,14 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         active = true
         rhs = Expr(:call, stmt.rhs.args..., :($score_only($accs)))
         stmt = WrenCore._with_rhs(stmt, rhs)
+    elseif stmt isa Sample &&
+           isexpr(stmt.rhs, :call) &&
+           first(stmt.rhs.args) === SimplexColumns
+        active = :(
+            $score_only($accs) &&
+            $source isa $(WrenCore.FromVector{Vector{Float64}}) &&
+            $space isa $(WrenCore.UnconstrainedSpace)
+        )
     elseif stmt isa NormalLoop || (
         stmt isa Sample && isexpr(stmt.rhs, :call) && first(stmt.rhs.args) === Innovation
     )
