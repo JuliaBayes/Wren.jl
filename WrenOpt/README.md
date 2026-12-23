@@ -153,6 +153,10 @@ Conditional on the population parameters and observations, the `z[j]` are
 independent standard Normals. The log Jacobian is `J * log(v) / 2`. The sampler
 keeps every dimension, so this needs no reconstruction step.
 
+For a CPU log density, the grouped likelihood can restore each effect as it
+reads it. This saves the temporary vector and its gradient. Asking for named
+draws still returns the full vector in the original units.
+
 The prior still scores the original effects. When `τ` is tiny, rounding
 can make `a[j]` equal to `μ`. WrenOpt calculates the prior residual
 `(a[j] - μ) / τ` directly from `z[j]` and the estimate. That keeps the

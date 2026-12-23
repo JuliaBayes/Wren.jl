@@ -347,6 +347,18 @@ end
         end
         m = known_width(3)
         @test optimize_model(m; aggressive=true) === m
+
+        # Rounding just the endpoints changes the middle effect by one Float32 ulp.
+        @wren function middle_effect(y)
+            τ ~ Exponential(1.0f0)
+            @iid a ~ Normal(16777216.0f0, τ) size=3
+            @observe y ~ Normal(a[2], 1.0f0)
+            return nothing
+        end
+        fast = optimize_model(middle_effect(16777218.0f0); aggressive=true)
+        vm = VecModel(fast, nothing; latent_source=FromPrior(Xoshiro(42)))
+        points = LinRange(0.0f0, 2.25f0, 4)
+        @test lp(vm, points) == lp(vm, collect(points))
     end
 
     @testset "Group coordinates use the observed contrasts" begin
@@ -429,6 +441,11 @@ end
             return lp(ref, [v[1:3]; a; b]) + log(va) + log(vb)
         end
         @test parameters(fast, Xoshiro(42)) == parameters(m, Xoshiro(42))
+        for score in (logprior, loglikelihood)
+            vm = VecModel(fast, nothing; latent_source=FromValues(p), lp_function=score)
+            @test lp(vm, vm.sample) ≈ score(m, p)
+            @test lp(vm, Real[vm.sample...]) ≈ score(m, p)
+        end
         for ad in ALL_BACKENDS
             vm = VecModel(fast, ad; latent_source=FromValues(p))
             z = vm.sample

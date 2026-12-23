@@ -43,17 +43,22 @@ Plaice.unconstrained_optic_vec(d::GroupNormal) = Plaice.optic_vec(d)
            values(accs.nt) isa Tuple{Vararg{WrenCore.LogProbAccumulator,3}} &&
            use_reduction(accs)
 end
-struct Effects{T,D,Z} <: AbstractVector{T}
-    prior::D
-    z::Z
+struct Effects{T,B} <: AbstractVector{T}
+    values::B
 end
-function Effects(d, z)
-    T = promote_type(typeof(d.μ), typeof(d.σ), eltype(z))
-    return Effects{T,typeof(d),typeof(z)}(d, z)
+function Effects(expr::Base.Broadcast.Broadcasted)
+    values = Base.Broadcast.instantiate(expr)
+    T = Base.promote_op(getindex, typeof(values), Int)
+    # Materialization can narrow an abstract element type from the actual draws.
+    isconcretetype(T) || return Base.materialize(values)
+    return Effects{T,typeof(values)}(values)
 end
-Base.size(x::Effects) = size(x.z)
+# Apply the affine map per element. Broadcasting * and + separately on a
+# range can round the endpoints before interpolation.
+Effects(d, z) = Effects(Base.broadcasted(x -> d.μ + d.σ * x, z))
+Base.size(x::Effects) = size(x.values)
 Base.IndexStyle(::Type{<:Effects}) = IndexLinear()
-@inline Base.getindex(x::Effects, i::Int) = x.prior.μ + x.prior.σ * x.z[i]
+@inline Base.getindex(x::Effects, i::Int) = x.values[i]
 
 function affine_effect(scope, expr)
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return nothing
@@ -139,11 +144,18 @@ end
 # type without stripping derivatives supplied by a different latent source.
 restore_precision(z::AbstractFloat, x::AbstractFloat) = oftype(z, x)
 restore_precision(z, x) = x
-function Plaice.with_logabsdet_jacobian(t::Restore, z::AbstractVector)
+@inline function Plaice.with_logabsdet_jacobian(t::Restore, z::AbstractVector)
     μ, σ = group_map(t.dist)
     jac = length(z) * log(σ)
-    t.dist.conditional === nothing && t.dist.lazy && return Effects(t.dist.prior, z), jac
-    x = t.dist.conditional === nothing ? μ .+ σ .* z : restore_precision.(z, μ .+ σ .* z)
+    if t.dist.conditional === nothing
+        t.dist.lazy && return Effects(t.dist.prior, z), jac
+        x = μ .+ σ .* z
+    else
+        values = Base.broadcasted(+, μ, Base.broadcasted(*, σ, z))
+        expr = Base.broadcasted(restore_precision, z, values)
+        t.dist.lazy && return Effects(expr), jac
+        x = Base.materialize(expr)
+    end
     # Wren passes a view of the vector to the model body.
     return z isa SubArray ? view(x, 1:length(x)) : x, jac
 end
