@@ -1,3 +1,9 @@
+# 0.1.9
+
+Allow `rand` on iid univariate distributions to work under Reactant when the scalar sampler can be traced.
+
+Support sampling from a `Dirichlet` with constant concentrations under Reactant.
+
 # 0.1.8
 
 Allow `rand` on iid `Flat` to work under Reactant. (#451, #469)

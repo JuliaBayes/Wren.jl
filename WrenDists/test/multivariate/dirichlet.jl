@@ -29,3 +29,17 @@ test_dist(
         end,
     ),
 )
+
+@static if RUN_REACTANT
+    @testset "Dirichlet sampling with Reactant" begin
+        Reactant.allowscalar(false)
+        rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
+        d = WrenDists.Dirichlet(ones(5))
+        draw = Reactant.@compile rand(rng, d)
+        x = Array(draw(rng, d))
+        @test all(>(0), x)
+        @test sum(x) ≈ 1
+        @test !allequal(x)
+        @test Array(draw(rng, d)) != x
+    end
+end

@@ -7,12 +7,56 @@ using ReverseDiff
 using Mooncake
 using Enzyme
 using Plaice
+using Random: Xoshiro
 using Test
 
 const RUN_REACTANT = !Sys.iswindows()
 
 if RUN_REACTANT
     using Reactant
+end
+
+@static if RUN_REACTANT
+    @testset "IID sampling with Reactant" begin
+        Reactant.allowscalar(false)
+        make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
+        iid(dist, dims) = WrenDists.Independent(WrenDists.Repeated(dist, dims))
+        for dist in (
+            WrenDists.Exponential(2.0f0),
+            WrenDists.LogNormal(),
+            WrenDists.Bernoulli(),
+            WrenDists.BernoulliLogit(),
+            WrenDists.Laplace(),
+            WrenDists.Beta(2.0, 3.0),
+        )
+            d = iid(dist, (2, 32))
+            rng = make_rng()
+            draw = Reactant.@compile rand(rng, d)
+            x = Array(draw(rng, d))
+            @test size(x) == (2, 32)
+            @test eltype(x) == eltype(dist)
+            @test !allequal(x)
+            @test Array(draw(rng, d)) != x
+            @test Array(draw(make_rng(), d)) == x
+        end
+
+        native_rng = Xoshiro(468)
+        d = iid(WrenDists.Laplace(), (8,))
+        draw_native = Reactant.@compile rand(native_rng, d)
+        @test !allequal(Array(draw_native(native_rng, d)))
+
+        rng = make_rng()
+        counts(rng, p) = rand(rng, iid(WrenDists.Binomial(3, p), (4,)))
+        p = Reactant.to_rarray(0.0f0; track_numbers=true)
+        draw_counts = Reactant.@compile counts(rng, p)
+        @test Array(draw_counts(rng, p)) == zeros(Float32, 4)
+        p = Reactant.to_rarray(1.0f0; track_numbers=true)
+        @test Array(draw_counts(rng, p)) == fill(3.0f0, 4)
+
+        empty_dist = iid(WrenDists.Laplace(), (0, 2))
+        draw_empty = Reactant.@compile rand(rng, empty_dist)
+        @test size(draw_empty(rng, empty_dist)) == (0, 2)
+    end
 end
 
 # Independent
