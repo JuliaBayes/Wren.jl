@@ -172,6 +172,28 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false
 end
 
 @testset "WrenOpt" begin
+    @testset "Event counts and risk sets" begin
+        @wren function durations(t, d)
+            r ~ Exponential()
+            @addloglikelihood sum(d .* log(r) .- r .* t)
+        end
+        @wren function piecewise(start, stop, d, g)
+            @iid a ~ Normal() size=4
+            z = a[g]
+            @addloglikelihood sum(d .* z .- (stop .- start) .* exp.(z))
+        end
+        @wren function ties(R, index)
+            @iid η ~ Normal() size=size(R, 2)
+            @addloglikelihood sum(η[index]) - sum(log.(R * exp.(η)))
+        end
+        t = collect(1.0:6.0)
+        d = [0, 0, 0, 0, 1, 1]
+        check_model(durations(t, d))
+        check_model(piecewise(t ./ 2, t, d, [1, 1, 2, 4, 4, 2]))
+        R = [1.0 1 1 1; 1 1 1 1; 0 0 1 1; 0 0 1 1]
+        check_model(ties(R, collect(1:4)))
+    end
+
     @testset "Unbalanced crossed effects" begin
         @wren function crossed_cells(y, g, h)
             @iid a ~ Normal() size=4

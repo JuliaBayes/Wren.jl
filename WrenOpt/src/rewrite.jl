@@ -23,7 +23,7 @@ function rewrite(scope, stmts; threaded=true)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
             output[i] = rewrite_loop(scope, stmt, output, previous, definitions, i)
         elseif stmt isa AddLogLikelihood
-            fuse_penalty!(scope, output, definitions, stmt, i)
+            fuse_penalty!(scope, output, definitions, stmt, i, previous)
         elseif isexpr(stmt, :if)
             output[i] = rewrite_branch(scope, stmt, i == final)
         end

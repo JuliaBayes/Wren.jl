@@ -205,6 +205,8 @@ function simplify_penalty(scope, x)
     isexpr(x, :call) || return x
     f = binding(scope, first(x.args))
     if f === sum
+        reduced = survival_sum(scope, x)
+        reduced === nothing || return reduced
         # A fixed inner map can expose the next one, then a summary of the
         # entire sum. Revisit only this reduction. Each fold removes an
         # operation, and a successful reduction is terminal.
@@ -224,6 +226,103 @@ function simplify_penalty(scope, x)
     end
     all(i -> args[i] === x.args[i], eachindex(args)) && return x
     return WrenExpr(:call, args)
+end
+
+# A row at risk contributes log(rate) only for an event, but always
+# contributes its exposure. Keep censored rows in the exposure total.
+function survival_sum(scope, x, alias=nothing)
+    length(x.args) == 2 || return nothing
+    expr = last(x.args)
+    if unary_broadcast(expr) && binding(scope, first(expr.args)) === log
+        alias === nothing || return nothing
+        return risk_sum(scope, only(expr.args[2].args))
+    end
+    isexpr(expr, :call, 3) && first(expr.args) === :.- || return nothing
+    binding(scope, :*) === (*) && binding(scope, :-) === (-) || return nothing
+    _, hit, integral = expr.args
+    all(a -> isexpr(a, :call, 3) && first(a.args) === :.*, (hit, integral)) ||
+        return nothing
+    _, event, link = hit.args
+    flags = fixed(scope, event)
+    flags isa Union{Vector{Int},Vector{Float64},BitVector,Vector{Bool}} &&
+    length(flags) > 1 &&
+    all(d -> iszero(d) || isone(d), flags) || return nothing
+    _, a, b = integral.args
+    if calls(scope, link, log, 1)
+        rate = last(link.args)
+        alias === nothing && rate isa Symbol && parameter_shape(scope, rate) == () ||
+            return nothing
+        lograte = false
+        hazard, duration = a === rate ? (a, b) : (b, a)
+        hazard === rate || return nothing
+    else
+        hazard, duration = unary_broadcast(a) ? (a, b) : (b, a)
+        unary_broadcast(hazard) &&
+        binding(scope, first(hazard.args)) === exp &&
+        isequal(syntax(only(hazard.args[2].args)), syntax(link)) || return nothing
+        lograte = true
+        alias === nothing || link === first(alias.args) || return nothing
+        rate = alias === nothing ? link : last(alias.args)
+    end
+    time = fixed(scope, duration)
+    if isexpr(duration, :call, 3) && first(duration.args) === :.-
+        stop, start = fixed(scope, duration.args[2]), fixed(scope, duration.args[3])
+        stop isa Vector{Float64} &&
+        start isa Vector{Float64} &&
+        axes(stop) == axes(start) || return nothing
+        time = stop .- start
+    end
+    time isa Vector{Float64} &&
+    length(time) == length(flags) &&
+    all(>(0), time) &&
+    isfinite(sum(time)) || return nothing
+    if rate isa Symbol && parameter_shape(scope, rate) == ()
+        alias === nothing || return nothing
+        n, t = QuoteNode(sum(flags)), QuoteNode(sum(time))
+        return lograte ? :($n * $rate - $t * $exp($rate)) : :($n * $log($rate) - $t * $rate)
+    end
+    lograte && isexpr(rate, :ref, 2) || return nothing
+    name, key = rate.args
+    group = fixed(scope, key)
+    shape = parameter_shape(scope, name)
+    shape isa Tuple{Int} &&
+    group isa Vector{Int} &&
+    length(group) == length(flags) &&
+    all(i -> 1 <= i <= only(shape), group) || return nothing
+    cells = group_statistics(group) do rows
+        (; events=sum(view(flags, rows)), exposure=sum(view(time, rows)))
+    end
+    cells === nothing && return nothing
+    stats = (; cells.labels, columns(cells.stats)...)
+    return :($exposure_score($name, $(QuoteNode(stats))))
+end
+
+function exposure_score(a, s)
+    if WD.within_compile()
+        rates = a[s.labels]
+        return sum(s.events .* rates .- s.exposure .* exp.(rates))
+    end
+    return sum(eachindex(s.labels)) do j
+        η = a[s.labels[j]]
+        s.events[j]*η - s.exposure[j]*exp(η)
+    end
+end
+
+# Tied events in a Cox likelihood can share the same risk set.
+function risk_sum(scope, product)
+    calls(scope, product, *, 2) || return nothing
+    _, data, hazard = product.args
+    unary_broadcast(hazard) && binding(scope, first(hazard.args)) === exp || return nothing
+    a = only(hazard.args[2].args)
+    R = fixed(scope, data)
+    R isa Matrix{Float64} && a isa Symbol && parameter_shape(scope, a) == (size(R, 2),) ||
+        return nothing
+    all(x -> iszero(x) || isone(x), R) || return nothing
+    sets = group_statistics(rows -> (; n=length(rows)), eachrow(R))
+    sets === nothing && return nothing
+    risk = QuoteNode(stack(sets.labels; dims=1))
+    counts = QuoteNode(getproperty.(sets.stats, :n))
+    return :($sum($counts .* $log.($risk * $exp.($a))))
 end
 
 # Follow the array operand of each affine broadcast. A scalar on the left of
@@ -487,7 +586,27 @@ function expand_inputs(x, definitions, stmts, used, before)
     return WrenExpr(x.head, args)
 end
 
-function fuse_penalty!(scope, stmts, definitions, stmt, i)
+function fuse_penalty!(scope, stmts, definitions, stmt, i, previous)
+    # A gathered log rate occurs twice in the same sum. Remove the
+    # binding only after checking both reads and all indices.
+    if previous !== nothing &&
+       isexpr(stmts[previous], :(=), 2) &&
+       calls(scope, stmt.expr, sum, 1)
+        alias = stmts[previous]
+        name = first(alias.args)
+        if name isa Symbol &&
+           get(scope.writes, name, 0) == 1 &&
+           !haskey(scope.args, name) &&
+           get(scope.uses, name, 0) == 3 &&
+           isexpr(last(alias.args), :ref, 2)
+            score = survival_sum(scope, stmt.expr, alias)
+            if score !== nothing
+                stmts[previous] = OtherStatement(nothing)
+                stmts[i] = AddLogLikelihood(stmt.name, score)
+                return
+            end
+        end
+    end
     isempty(definitions) && return
     used = Int[]
     expr = expand_inputs(stmt.expr, definitions, stmts, used, i)
