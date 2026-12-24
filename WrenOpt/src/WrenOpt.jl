@@ -13,6 +13,7 @@ using LinearAlgebra:
     diag,
     rank,
     svd,
+    svdvals,
     norm,
     dot
 using WrenCore: WrenCore, Model, logdensityof
@@ -45,6 +46,7 @@ include("designs.jl")
 include("series.jl")
 include("factors.jl")
 include("predictors.jl")
+include("glm.jl")
 include("log_scales.jl")
 include("simplify.jl")
 include("fixed_rows.jl")
@@ -108,7 +110,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         stmt = WrenCore._with_rhs(stmt, rhs)
     elseif stmt isa Sample &&
            isexpr(stmt.rhs, :call) &&
-           first(stmt.rhs.args) === RotatedNormal
+           first(stmt.rhs.args) in (RotatedNormal, Coefficient, LogitSlopes)
         active = true
     elseif stmt isa Sample &&
            isexpr(stmt.rhs, :call) &&

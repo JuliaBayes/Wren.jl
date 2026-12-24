@@ -209,6 +209,17 @@ When the noise is unknown, the residual gives a scale estimate only. A poor esti
 WrenOpt skips this rotation for nearly equal widths and severely ill-conditioned maps.
 Transfer draws by name. One sampler coordinate can now contribute to several coefficients.
 
+### Binary logistic regression
+
+In a binary logistic regression, a change to the intercept can cancel a change to a slope.
+NUTS then takes many short steps along a narrow ridge. With flat priors and a fixed design,
+[aggressive mode](src/glm.jl) can use the curvature at zero log odds to choose the units of those steps.
+
+For a single coefficient vector, write `X = Q * R`. The sampler uses `z = R * β / 2` because
+a Bernoulli observation contributes curvature `1/4` at zero. If the model draws a separate intercept first,
+WrenOpt puts its column last in the factorization. Back substitution then recovers the intercept first.
+The rule skips weak correlations and poorly resolved designs. The likelihood still uses the original log odds.
+
 ### Indexed Normal draws
 
 The same change of variables applies when the mean is the previous state.

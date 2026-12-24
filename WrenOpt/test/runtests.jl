@@ -753,6 +753,49 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
     end
 
+    @testset "Logistic coordinates" begin
+        @wren function votes(X, y)
+            a ~ Flat()
+            @iid b ~ Flat() size=size(X, 2)
+            η = a .+ X * b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BernoulliLogit(η[i])
+            end
+            return a, b
+        end
+        x = collect(1.0:12.0)
+        X = hcat(x, x .+ sin.(x))
+        y = isodd.(eachindex(x))
+        m = votes(X, y)
+        fast = optimize_model(m; aggressive=true)
+        p = FromValues(VarNamedTuple(a=0.1, b=[0.6, -0.5]))
+        ref = VecModel(m, AutoForwardDiff(); latent_source=p)
+        plain = VecModel(fast, nothing; latent_source=p)
+        z = plain.sample
+        @test typeof(return_value(plain, Float32.(z))) ===
+              typeof(return_value(ref, Float32.(ref.sample)))
+        # The map must whiten the information at zero log odds.
+        J = stack([
+            vcat(return_value(plain, u)...) for u in eachcol(Matrix{Float64}(I, 3, 3))
+        ])
+        A = hcat(ones(length(y)), X) * J
+        @test A' * A ≈ 4I
+        @test J * z ≈ ref.sample
+        jac = sum(log ∘ abs, WrenOpt.diag(J))
+        for ad in ALL_BACKENDS
+            vm = VecModel(fast, ad; latent_source=p)
+            @test vm.sample ≈ z
+            for u in (z, z .+ 0.3)
+                f, g = lp_and_grad(ref, J * u)
+                value, grad = lp_and_grad(vm, u)
+                @test value ≈ f + jac
+                @test grad ≈ J' * g
+            end
+        end
+        singular = optimize_model(votes(hcat(x, x), y); aggressive=true)
+        @test VecModel(singular, nothing; latent_source=p).sample == ref.sample
+    end
+
     include("conjugacy.jl")
 
     @testset "Likelihoods up to a constant" begin

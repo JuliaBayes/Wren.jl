@@ -34,17 +34,25 @@ struct RotatedNormal{D,M} <: WD.MultivariateDist
     n::Int
     map::M
 end
-const NormalBlock = Union{GroupNormal,RotatedNormal}
+struct LogitSlopes{D,M,A} <: WD.MultivariateDist
+    prior::D
+    n::Int
+    map::M
+    intercept::A
+end
 
-original_law(d::NormalBlock) = WrenCore.iid(d.prior, d.n)
-Base.size(d::NormalBlock) = (d.n,)
-Base.rand(rng::WrenCore.AbstractRNG, d::NormalBlock) = rand(rng, original_law(d))
-WrenCore.logdensityof(d::NormalBlock, x::AbstractVector) = logdensityof(original_law(d), x)
-Plaice.vec_length(d::NormalBlock) = d.n
-Plaice.unconstrained_vec_length(d::NormalBlock) = d.n
-Plaice.optic_vec(d::NormalBlock) = Plaice.optic_vec(original_law(d))
+const VectorBlock = Union{GroupNormal,RotatedNormal,LogitSlopes}
+
+original_law(d::VectorBlock) = WrenCore.iid(d.prior, d.n)
+Base.size(d::VectorBlock) = (d.n,)
+Base.rand(rng::WrenCore.AbstractRNG, d::VectorBlock) = rand(rng, original_law(d))
+WrenCore.logdensityof(d::VectorBlock, x::AbstractVector) = logdensityof(original_law(d), x)
+Plaice.vec_length(d::VectorBlock) = d.n
+Plaice.unconstrained_vec_length(d::VectorBlock) = d.n
+Plaice.optic_vec(d::VectorBlock) = Plaice.optic_vec(original_law(d))
 Plaice.unconstrained_optic_vec(d::GroupNormal) = Plaice.optic_vec(d)
-Plaice.unconstrained_optic_vec(d::RotatedNormal) = fill(nothing, d.n)
+Plaice.unconstrained_optic_vec(d::Union{RotatedNormal,LogitSlopes}) =
+    fill(nothing, d.n)
 
 # A score only needs one effect at a time. Avoid allocating the restored
 # vector and its adjoint. A caller collecting values gets the ordinary array.
@@ -154,8 +162,8 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:SimplexColumns}, z::Abstrac
     return reshape(x, shape), jac
 end
 
-Plaice.from_unconstrained_vec(d::NormalBlock) = Restore(d)
-Plaice.to_unconstrained_vec(d::NormalBlock) = Standardize(d)
+Plaice.from_unconstrained_vec(d::VectorBlock) = Restore(d)
+Plaice.to_unconstrained_vec(d::VectorBlock) = Standardize(d)
 Plaice.from_unconstrained_vec(d::Innovation) = Restore(d)
 Plaice.to_unconstrained_vec(d::Innovation) = Standardize(d)
 Plaice.inverse(t::Standardize) = Restore(t.dist)
@@ -175,9 +183,13 @@ end
 function Plaice.with_logabsdet_jacobian(t::Restore{<:RotatedNormal}, z::AbstractVector)
     (; V, width, jac) = t.dist.map
     b = V * (width .* z)
+    return restored_vector(z, b), jac
+end
+
+function restored_vector(z, b)
     # Multiply in the design's precision before restoring the public type.
     eltype(z) === eltype(b) || (b = restore_precision.(z, b))
-    return z isa SubArray ? view(b, 1:length(b)) : b, jac
+    return z isa SubArray ? view(b, 1:length(b)) : b
 end
 
 # Fuse the conditional centers into the forward or inverse broadcast.

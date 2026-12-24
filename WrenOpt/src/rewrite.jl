@@ -30,6 +30,15 @@ function rewrite(scope, stmts; threaded=true)
         end
         previous = i
     end
+    if scope.aggressive
+        for (i, stmt) in pairs(output)
+            if stmt isa AddLogLikelihood &&
+               isexpr(stmt.expr, :call) &&
+               first(stmt.expr.args) === logistic_score
+                logit_coordinates!(scope, output, i, stmt.expr)
+            end
+        end
+    end
     inputs = nothing
     for i in eachindex(output)
         output[i] === stmts[i] || continue
