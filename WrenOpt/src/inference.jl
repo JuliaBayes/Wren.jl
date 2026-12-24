@@ -197,8 +197,12 @@ end
 
 function (r::Reconstruction)(rng, params)
     values = WrenCore.parameters(r.reduced, params)
+    return restore(r.original, r.conditional, rng, values)
+end
+
+function restore(original, conditional, rng, values)
     source = WrenCore.FromValues(values, WrenCore.FromPrior(rng))
-    return WrenCore.parameters(r.conditional, source)
+    return WrenCore.parameters(conditional, source)
 end
 
 """
@@ -212,6 +216,8 @@ For a FlexiChains `VNChain`, `reconstruct(rng, chain)` returns a new chain with
 the original parameters, tracked quantities, return values and scores.
 """
 function marginalize(model::Model, names::Symbol...)
+    panel = panel_marginal(model, names)
+    panel === nothing || return panel
     graph = inference_sites(model)
     (; stmts, priors, data) = graph
     retained = copy(stmts)
@@ -259,6 +265,10 @@ function marginalize(model::Model, names::Symbol...)
     )
     reduced = rebuild(model, graph.scope, [retained; ReturnStatement(nothing)])
     conditional = rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+    return reconstruction(model, reduced, conditional)
+end
+
+function reconstruction(model, reduced, conditional)
     # Reuse the original evaluator even when the input drops constants.
     original =
         model.evaluation_fn.rgf isa PreparedEvaluator ? WrenCore.condition(model, (;)) :

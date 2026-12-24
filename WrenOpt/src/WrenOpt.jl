@@ -158,6 +158,7 @@ include("linear.jl")
 include("matching.jl")
 include("lines.jl")
 include("inference.jl")
+include("panels.jl")
 
 original_statements(model) = first(WrenCore._conditioning_code(model)).stmts
 

@@ -265,6 +265,13 @@ function same_kernel(scope, x, y)
     return x === y
 end
 
+function kernel_helper(scope, helper)
+    types = Tuple{Any,Any,Any}
+    body = single_body(helper, types)
+    return body !== nothing &&
+           same_kernel(scope, body, single_body(squared_exponential, types))
+end
+
 function kernel_binding(scope, parts, name)
     haskey(parts.writes, name) && return nothing
     any(i -> parts.unparsed[i], get(parts.users, name, ())) && return nothing
@@ -281,10 +288,7 @@ function kernel_args(scope, x, parts)
         Base.issingletontype(typeof(helper)) &&
         !known_function(helper) || return nothing
         matched = get!(parts.kernels, helper) do
-            types = Tuple{Any,Any,Any}
-            body = single_body(helper, types)
-            body !== nothing &&
-                same_kernel(scope, body, single_body(squared_exponential, types))
+            kernel_helper(scope, helper)
         end
         matched || return nothing
     elseif isexpr(x, :call, 3) && first(x.args) === :.*

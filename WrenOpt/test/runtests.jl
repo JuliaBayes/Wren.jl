@@ -365,6 +365,83 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         check_model(lifetimes(y, h); aggressive=true)
     end
 
+    @testset "Nested Gaussian paths" begin
+        @wren function paths(y, time, unit, group, membership, X, Z, width)
+            @iid u ~ Normal() size=(3, 3)
+            @iid b ~ Normal() size=(3, 2)
+            @iid a ~ Normal() size=3
+            @iid d ~ Normal() size=2
+            @iid e ~ Normal() size=2
+            μ ~ Normal()
+            σ ~ Exponential()
+            τ ~ Exponential()
+            @iid scales ~ Exponential() size=2
+            @track alpha = scales[membership] .* a
+            delta = width .* d
+            eta = τ .* e
+            U = X * u
+            B = Z * b
+            loc =
+                μ .+ alpha[unit] .+ B[CartesianIndex.(time, group)] .+ delta[group] .+
+                eta[time] .+ U[CartesianIndex.(time, unit)]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(loc[i], σ)
+            end
+            return alpha
+        end
+        X = [0.8 0 0; 0.3 0.6 0; 0.2 0.1 0.7]
+        Z = [0.5 0 0; -0.3 0.7 0; 0.1 0.2 0.5]
+        time = [2, 1, 1, 1, 2, 2]
+        unit = [1, 3, 1, 2, 2, 3]
+        membership = [2, 1, 2]
+        group = membership[unit]
+        y = [0.3, 1.3, 0.7, -0.5, 0.4, 1.0]
+        build(t, g=group, w=0.6) = paths(y, t, unit, g, membership, X, Z, w)
+        m = build(time)
+        reduced, reconstruct = marginalize(m)
+        μ, σ, τ = 0.2, 0.4, 0.8
+        scales = [0.4, 0.7]
+        p = VarNamedTuple(; μ, σ, τ, scales)
+        # Construct the full observation matrix independently in input order.
+        A = zeros(6, 22)
+        for (i, (t, j, g)) in enumerate(zip(time, unit, group))
+            A[i, (3j-2):(3j)] = X[t, :]
+            A[i, (7+3g):(9+3g)] = Z[t, :]
+            A[i, 15+j] = scales[g]
+            A[i, 18+g] = 0.6
+            A[i, 20+t] = τ
+        end
+        cov = A*A' + σ^2*I
+        ref = MvNormalScale(fill(μ, 6), cholesky(Symmetric(cov)).L)
+        @test loglikelihood(reduced, p) ≈ logdensityof(ref, y)
+        rng = Xoshiro(45)
+        z = vcat(
+            vec(randn(rng, 3, 3)),
+            vec(randn(rng, 3, 2)),
+            randn(rng, 3),
+            randn(rng, 2),
+            randn(rng, 2),
+        )
+        noise = randn(rng, 2, 3)
+        residual = y .- μ .- A*z .- σ .* noise[CartesianIndex.(time, unit)]
+        expected = z + A'*(cov\residual)
+        draw = reconstruct(Xoshiro(45), p)
+        actual = vcat(
+            vec(draw[@vn(u)]),
+            vec(draw[@vn(b)]),
+            draw[@vn(a)],
+            draw[@vn(d)],
+            draw[@vn(e)],
+        )
+        @test actual ≈ expected
+        @test return_value(m, draw) == scales[membership] .* draw[@vn(a)]
+        @test_throws ArgumentError marginalize(build([1, 1, 1, 1, 2, 2]))
+        @test_throws ArgumentError marginalize(build(time, ones(Int, 6)))
+        @test_throws ArgumentError marginalize(build(time, group, [0.6, 0.6]))
+        @test_throws ArgumentError marginalize(m, :a)
+        check_marginal(reduced)
+    end
+
     @testset "Gaussian walk marginal" begin
         @wren function noisy_walk(y)
             q ~ Exponential()

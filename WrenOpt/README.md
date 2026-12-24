@@ -819,6 +819,31 @@ The new chain keeps the iteration and chain labels. It contains the original
 model's parameters, tracked quantities, return values and log scores. Read
 sampler diagnostics from `chain`, since NUTS sampled the smaller model.
 
+### Integrate Gaussian paths on a common time grid
+
+Consider measurements at the same times for units nested in groups.
+A unit and its group each have a Gaussian path and a random intercept.
+A fifth effect shifts every observation at the same time. The measurement errors are independent Normals.
+
+```julia
+small, reconstruct = marginalize(model)
+chain = Wren.nuts(rng, small, 1000, 4; progress=false)
+restored = reconstruct(rng, chain)
+```
+
+[The panel rule](src/panels.jl) separates each group into a mean and differences from that mean.
+Subtracting the mean cancels the group and time effects. Only the means still depend on the shared time effect.
+WrenOpt integrates it with a Gaussian regression over the means. It keeps all density constants and the original covariance checks.
+
+The model must use five independent standard Normal arrays. Two matrix products form the paths.
+The unit intercept scale varies by group. The group, time and measurement scales are scalar.
+Each unit needs exactly one reading per observed time, with consistent group labels.
+Observation order and group sizes can vary. Request all five sites together or omit the names.
+
+Reconstruction draws the five arrays and measurement noise from their joint prior, then corrects the arrays using the observation residuals.
+This preserves dependence between the paths, including any forecast years.
+The smaller parameter vector can cost more per gradient. Compare effective draws per second on the retained parameters.
+
 ### Integrate a Gaussian random walk
 
 ```julia
