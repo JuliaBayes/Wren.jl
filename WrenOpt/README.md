@@ -583,7 +583,9 @@ This avoids allocating and stacking a vector per draw. With `α` written as `one
 A sampled concentration that happens to equal one still needs its derivative, so it keeps the full prior score.
 
 The [predictor rules](src/predictors.jl) group repeated pairs in `a[g] .+ b .* x` or identical rows of a fixed Float64 design.
-They need at least twice as many rows as distinct predictors. For logits and log rates the search can stop after 128 distinct inputs.
+For `Poisson(exp(a + b*x[i]))`, they compute the exponential once per distinct input.
+An explicit `logistic` link also stays in the score. It can round to exactly one even at a finite logit.
+The rules need at least twice as many rows as distinct predictors. The search can stop after 128 distinct inputs.
 This can miss later repeats. The ordinary row scores still work.
 
 Grouping must keep each observation's coefficient. With a shared probability, 1 success in 2 trials and 2 in 4 have mass

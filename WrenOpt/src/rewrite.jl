@@ -529,8 +529,8 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     predictor = assigned
     if term === nothing &&
        predictor === nothing &&
-       isexpr(parameter, :call, 3) &&
-       D in (WD.Normal, WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog)
+       isexpr(parameter, :call) &&
+       D in PREDICTOR_LAWS
         predictor = row_predictor(scope, parameter, idx, length(y))
     end
     if term === nothing && predictor !== nothing
@@ -543,8 +543,10 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
         end
         return Rewrite(stmt, AddLogLikelihood(site.name, term.value), scope, term.guard)
     end
-    if predictor !== nothing && (D !== WD.Normal || assigned !== nothing)
-        value = predictor_score(scope, D, predictor, rhs, idx, y)
+    if predictor !== nothing &&
+       (D !== WD.Normal || assigned !== nothing || unary_broadcast(predictor))
+        indexed_batch = stmt isa Batch && assigned !== nothing
+        value = predictor_score(scope, D, predictor, rhs, idx, y, indexed_batch)
         if value !== nothing
             assigned === nothing || (output[previous] = replacement)
             return AddLogLikelihood(site.name, value)
@@ -826,7 +828,8 @@ function group_statistics(
     # Continuous predictors rarely repeat. Avoid building a table of
     # singleton groups when the first rows already look distinct.
     if !(selector isa Array) &&
-       D in (WD.BernoulliLogit, WD.PoissonLog, WD.BinomialLogit) &&
+       D in PREDICTOR_LAWS &&
+       D !== WD.Normal &&
        length(y) > 128 &&
        allunique(Iterators.take(selector, 128))
         return nothing

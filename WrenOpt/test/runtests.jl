@@ -174,6 +174,58 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Repeated predictors with explicit links" begin
+        @wren function success(y, x, n)
+            a ~ Normal()
+            b ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ Binomial(n[i], WrenDists.logistic(a + b*x[i]))
+            end
+        end
+        x = [0.0, 1.0, 0.0, 1.0]
+        m = success([1, 1, 0, 2], x, [2, 1, 1, 4])
+        fast = check_model(m)
+        certain = VarNamedTuple(a=1000.0, b=0.0)
+        @test loglikelihood(fast, certain) == loglikelihood(m, certain) == -Inf
+
+        @wren function many_trials(y, x, n)
+            a ~ Normal()
+            p = WrenDists.logistic.(a .+ x)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Binomial(n[i], p[i])
+            end
+        end
+        m = many_trials([0, 0], zeros(2), fill(10^17, 2))
+        p = VarNamedTuple(a=-40.0)
+        @test loglikelihood(optimize_model(m), p) == loglikelihood(m, p) == 0
+
+        @wren function waits(y, x)
+            for i in eachindex(y)
+                @observe y[i] ~ Exponential(exp(x[i]))
+            end
+        end
+        m = waits(fill(2.0f38, 2), fill(87.0f0, 2))
+        @test loglikelihood(optimize_model(m), Xoshiro(1)) ≈ loglikelihood(m, Xoshiro(1))
+
+        @wren function long_runs(y, x)
+            for i in eachindex(y)
+                @observe y[i] ~ Geometric(WrenDists.logistic(x[i]))
+            end
+        end
+        m = long_runs(fill(1e308, 2), fill(-708.0, 2))
+        @test isfinite(loglikelihood(optimize_model(m), Xoshiro(1)))
+
+        @wren function arrivals(y, X)
+            @iid β ~ Normal() size=size(X, 2)
+            λ = exp.(X * β)
+            @batch for i in eachindex(y)
+                y[i] ~ Poisson(λ[i])
+            end
+        end
+        m = arrivals(zeros(Int, 4), hcat(ones(4), x)) | (; y=[0, 1, 3, 0])
+        check_model(m; aggressive=true)
+    end
+
     @testset "Separate summaries for group scales" begin
         @wren function noise(y, g, h)
             @iid μ ~ Normal() size=3

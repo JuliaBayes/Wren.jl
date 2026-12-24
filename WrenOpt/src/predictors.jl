@@ -103,10 +103,28 @@ function scaled_score(μ, y, σ, logs)
     return norm - ss / 2
 end
 
+const PREDICTOR_LAWS = (
+    WD.Normal,
+    WD.LogNormal,
+    WD.Bernoulli,
+    WD.BernoulliLogit,
+    WD.Binomial,
+    WD.BinomialLogit,
+    WD.Geometric,
+    WD.Poisson,
+    WD.PoissonLog,
+    WD.Exponential,
+)
+
 # Turn a scalar row like a[g[i]] + b*x[i] into the broadcast expression
 # a[g] .+ b .* x. Only consume this expression if it saves work.
 function row_predictor(scope, expr, idx, n)
-    if isexpr(expr, :call, 3)
+    if isexpr(expr, :call, 2)
+        f, x = expr.args
+        binding(scope, f) in (exp, WD.logistic) || return nothing
+        input = row_predictor(scope, x, idx, n)
+        return input === nothing ? nothing : Expr(:., f, Expr(:tuple, input))
+    elseif isexpr(expr, :call, 3)
         f, left, right = expr.args
         op = binding(scope, f)
         op in (+, -, *) && f === nameof(op) || return nothing
@@ -207,18 +225,30 @@ function paired_rows(scope, D, expr, rhs, idx, y)
     return (; value, guard=scope.drop_constants || :($wide_slope($a)))
 end
 
-function predictor_score(scope, D, assigned, rhs, idx, y)
-    y isa Vector && isexpr(assigned, :call) || return nothing
-    trials = nothing
-    if D === WD.BinomialLogit && length(rhs.args) == 3
-        trials = trial_counts(scope, rhs.args[2], idx, length(y))
-        trials === nothing && return nothing
-    elseif D === WD.Normal
-        length(rhs.args) in (2, 3) || return nothing
-    elseif !(D in (WD.BernoulliLogit, WD.PoissonLog) && length(rhs.args) == 2)
+function predictor_score(scope, D, assigned, rhs, idx, y, indexed_batch)
+    y isa Union{Vector,BitVector} && D in PREDICTOR_LAWS || return nothing
+    # Keep the original link. For example, logistic can round to one where
+    # a direct logit likelihood would still assign mass to a failure.
+    link = nothing
+    if unary_broadcast(assigned)
+        link = binding(scope, first(assigned.args))
+        link in (exp, WD.logistic) || return nothing
+        assigned = only(assigned.args[2].args)
+        known_gathers(scope, assigned) || return nothing
+    elseif !isexpr(assigned, :call)
         return nothing
     end
-    shared = D === WD.Normal ? rhs.args[3:end] : ()
+    trials = nothing
+    if D in (WD.Binomial, WD.BinomialLogit)
+        length(rhs.args) == 3 || return nothing
+        trials = trial_counts(scope, rhs.args[2], idx, length(y))
+        trials === nothing && return nothing
+    elseif D in (WD.Normal, WD.LogNormal)
+        length(rhs.args) in (2, 3) || return nothing
+    elseif length(rhs.args) != 2
+        return nothing
+    end
+    shared = D in (WD.Normal, WD.LogNormal) ? rhs.args[3:end] : ()
     any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return nothing
     expr, intercept = split_intercept(scope, assigned, nothing)
     product = matrix_product(scope, expr)
@@ -228,7 +258,7 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
         groups = group_statistics(scope, D, rhs, y, eachrow(X), trials)
         if groups === nothing
-            D === WD.BernoulliLogit || return nothing
+            D === WD.BernoulliLogit && link === nothing || return nothing
             return signed_logits(X, β, intercept, y)
         end
         predictor = Expr(:call, *, QuoteNode(stack(groups.labels; dims=1)), β)
@@ -240,7 +270,7 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         data = map(name -> fixed(scope, name), columns)
         # A rounded Float32 mean count can change the Poisson gradient.
         # Binomial coefficients must also use the predictor's precision.
-        D in (WD.PoissonLog, WD.BinomialLogit) &&
+        D in (WD.Poisson, WD.PoissonLog, WD.Binomial, WD.BinomialLogit) &&
             !any(x -> x isa Vector{Float64}, data) &&
             return nothing
         groups = group_statistics(scope, D, rhs, y, zip(data...), trials)
@@ -251,8 +281,16 @@ function predictor_score(scope, D, assigned, rhs, idx, y)
         )
         predictor = replace_columns(assigned, inputs)
     end
-    trials === nothing || (D = WD.BernoulliLogit)
-    ordered = (; labels=eachindex(groups.labels), groups.stats)
+    link === nothing || (predictor = :($link.($predictor)))
+    stats = groups.stats
+    if indexed_batch && D === WD.Binomial
+        # A directly indexed batch takes log(1 - p), while the scalar
+        # distribution uses log1p(-p). Retain the batch complement.
+        all(s -> (s.yes + s.no) - s.yes == s.no, stats) || return nothing
+        stats = map(s -> (; k=s.yes, trials=s.yes+s.no, s.coefficient), stats)
+    end
+    trials === nothing || (D = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit)
+    ordered = (; labels=eachindex(groups.labels), stats)
     return :($group_score($D, $predictor, $(QuoteNode(ordered)), $(shared...)))
 end
 

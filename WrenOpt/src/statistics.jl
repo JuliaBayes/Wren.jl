@@ -109,6 +109,10 @@ function negative_binomial_correction(y, r)
     return sum(i -> iszero(bins[i]) ? 0.0 : bins[i] * term(i - 1), eachindex(bins))
 end
 
+# Some scores convert the total to the observation precision before
+# scaling it. Finite rows alone do not ensure that the sum still fits.
+finite_total(x, y) = isfinite(x) && (eltype(y) === Float64 || x <= floatmax(Float32))
+
 # Summarise fixed observations once. Keep the data type for WrenDists' promotion rules.
 # Return nothing when the reduction is unsafe or cannot save work.
 function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
@@ -133,7 +137,9 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
         return (; z, yes, no, coefficient)
     elseif D <: WD.Geometric
         all(valid_count, y) || return nothing
-        return (; z, yes=n, no=sum(Float64, y), coefficient=0.0)
+        total = sum(Float64, y)
+        finite_total(total, y) || return nothing
+        return (; z, yes=n, no=total, coefficient=0.0)
     elseif D <: Union{WD.Poisson,WD.PoissonLog}
         all(valid_count, y) || return nothing
         total = sum(Float64, y)
@@ -210,7 +216,7 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
     elseif D === WD.Exponential
         any(<(0), y) && return nothing
         total = sum(Float64, y)
-        isfinite(total) || return nothing
+        finite_total(total, y) || return nothing
         return (; n, z, total)
     elseif D === WD.Gamma || D === WD.InverseGamma
         any(<=(0), y) && return nothing
