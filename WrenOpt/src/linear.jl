@@ -1,3 +1,88 @@
+# A Gaussian random walk has a dense marginal covariance. Its innovations
+# give the same determinant and quadratic form in a single forward pass.
+function walk_update(scope, prior, steps, y, r)
+    prior.D === WD.Normal &&
+    prior.shape == size(y) &&
+    y isa Vector{Float64} &&
+    all(isfinite, y) &&
+    (r isa Real || sampled_scale(scope, r)) || return nothing
+    args = prior.rhs.args
+    length(args) <= 3 || return nothing
+    length(args) > 1 && fixed(scope, args[2]) != 0 && return nothing
+    scale = length(args) == 3 ? last(args) : 1.0
+    q = scale
+    if steps !== prior.site.lhs
+        fixed(scope, scale) == 1 &&
+        isexpr(steps, :call, 3) &&
+        first(steps.args) === :.* &&
+        binding(scope, :*) === (*) || return nothing
+        _, a, b = steps.args
+        a === prior.site.lhs || b === prior.site.lhs || return nothing
+        q = a === prior.site.lhs ? b : a
+    end
+    sampled_scale(scope, q) || positive_scale(fixed(scope, q)) || return nothing
+    return (;
+        law=:($SmoothedSteps($(QuoteNode(y)), $q, $r, $scale)),
+        evidence=:($walk_evidence($(QuoteNode(y)), $q, $r)),
+    )
+end
+
+# Normalize both variances before squaring. The posterior variance after a
+# measurement is r² times the Kalman gain, so the carry is dimensionless.
+function walk_evidence(y, q, r)
+    scale = max(q, r)
+    a, b = abs2(q/scale), abs2(r/scale)
+    m, gain, total = zero(a), zero(a), zero(a)
+    for i in eachindex(y)
+        pred = a + b*gain
+        v = pred + b
+        gain = pred/v
+        x = series_entry(y, i)/scale
+        δ = x - m
+        m = ifelse(pred > b, x - (b/v)*δ, m + gain*δ)
+        total += log(v) + abs2(δ)/v
+    end
+    return -(total + length(y)*(WD.log2π + 2log(scale)))/2
+end
+
+# This conditional sampler is private to reconstruct. Save filtered means
+# and widths only when drawing a path, never during the marginal score.
+struct SmoothedSteps{Q,R,S}
+    y::Vector{Float64}
+    q::Q
+    r::R
+    scale::S
+end
+function Base.rand(rng::WrenCore.AbstractRNG, d::SmoothedSteps)
+    (; y, q, r, scale) = d
+    iszero(q) && return scale .* randn(rng, length(y))
+    unit = max(q, r)
+    q, r = q/unit, r/unit
+    steps, widths = similar(y), similar(y)
+    m, w = 0.0, 0.0
+    for i in eachindex(y)
+        pred = hypot(w, q)
+        h = hypot(pred, r)
+        widths[i] = w
+        x = y[i]/unit
+        steps[i] = (pred/h)*((x-m)/h)
+        m = pred > r ? x - (r/h)^2*(x-m) : m + (pred/h)^2 * (x - m)
+        w = r*(pred/h)
+    end
+    # Carry a standardized residual so a small draw survives even when
+    # adding it to the filtered mean would round it away.
+    t = randn(rng)
+    for i in reverse(eachindex(y))
+        w = widths[i]
+        pred = hypot(w, q)
+        z = steps[i] + (r/hypot(pred, r))*t
+        e = i == 1 ? 0.0 : randn(rng)
+        steps[i] = scale*((q/pred)*z - (w/pred)*e)
+        t = (w/pred)*z + (q/pred)*e
+    end
+    return steps
+end
+
 # For flat coefficients, integrating out p columns leaves n-p powers of σ
 # in the denominator. A flat prior on σ then gives σ² ~ IG((n-p-1)/2, RSS/2).
 # Keep σ itself as the Wren site, including the Jacobian of the square.

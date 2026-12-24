@@ -174,6 +174,54 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Gaussian walk marginal" begin
+        @wren function noisy_walk(y)
+            q ~ Exponential()
+            r ~ Exponential()
+            @iid step ~ Normal() size=length(y)
+            state = cumsum(q .* step)
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(state[i], r)
+            end
+            return state
+        end
+        y = [0.2, 0.7, -0.5, 0.4]
+        q, r = 0.3, 1.4
+        m = noisy_walk(y)
+        part = marginalize(m, :step)
+        point = VarNamedTuple(; q, r)
+        C = cumsum(Matrix{Float64}(I, 4, 4); dims=1)
+        K = q^2 * C * C'
+        L = cholesky(Symmetric(K+r^2*I)).L
+        @test loglikelihood(part.model, point) ≈ logdensityof(MvNormalScale(zeros(4), L), y)
+        check_marginal(part.model; point=log.([q, r]))
+        # In reverse time a dense Cholesky draw uses the same independent
+        # normals as backward sampling from the scalar filters.
+        A = K/(K+r^2*I)
+        F = cholesky(Symmetric(reverse(K-A*K))).L
+        rng = Xoshiro(82)
+        expected = A*y + reverse(F*[randn(rng) for _ in y])
+        restored = part.reconstruct(Xoshiro(82), point)
+        @test return_value(simulate(m, restored)) ≈ expected
+        zero_scale = VarNamedTuple(q=0.0, r=1.0)
+        draw = part.reconstruct(Xoshiro(9), zero_scale)
+        @test draw[@vn(step)] == randn(Xoshiro(9), 4)
+        @wren function direct_walk(y)
+            @iid step ~ Normal(0.0, 0.3) size=length(y)
+            state = cumsum(step)
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(state[i], 1.4)
+            end
+            return state
+        end
+        raw = direct_walk(y)
+        reduced = marginalize(raw, :step)
+        @test loglikelihood(reduced.model, VarNamedTuple()) ≈
+              logdensityof(MvNormalScale(zeros(4), L), y)
+        @test cumsum(reduced.reconstruct(Xoshiro(82), VarNamedTuple())[@vn(step)]) ≈
+              expected
+    end
+
     @testset "Repeated kernel distances" begin
         @wren function covariance(d, y)
             s ~ Exponential()

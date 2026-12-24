@@ -240,6 +240,9 @@ function vector_update(scope, prior, obs, assigned)
     else
         all(positive_scale, σ) || return nothing
     end
+    if calls(scope, assigned, cumsum, 1)
+        return walk_update(scope, prior, last(assigned.args), y, σ)
+    end
     if calls(scope, assigned, *, 2) && last(assigned.args) === x
         X = fixed(scope, assigned.args[2])
         X isa Matrix{Float64} && prior.shape == (size(X, 2),) && !(σ isa Vector) ||
