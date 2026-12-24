@@ -68,6 +68,16 @@ WrenCore.logdensityof(d::Parameters, y) = logdensityof(as_hmm(d), y)
     return y
 end
 
+@wren function histories(lengths, init, trans)
+    p ~ Beta()
+    h = HMM(init, trans, [Categorical([p, 1-p]), Categorical([0.3, 0.7])])
+    y = Vector{Vector{Int}}(undef, length(lengths))
+    for i in eachindex(lengths)
+        y[i] ~ h
+    end
+    return y
+end
+
 @testset "Hidden Markov likelihoods" begin
     init = [0.6, 0.4]
     trans = [0.7 0.3; 0.2 0.8]
@@ -152,6 +162,27 @@ end
     ref = VecModel(repeated, AutoForwardDiff(); latent_source=FromValues(point))
     vm = VecModel(optimized, DEFAULT_AD; latent_source=FromValues(point))
     @test last(lp_and_grad(vm, ref.sample)) ≈ last(lp_and_grad(ref, ref.sample))
+
+    # A history can end at an internal node or appear more than once.
+    panel = [[1], [1, 2], [1, 2, 1], [1, 2, 2], [1, 2, 1], [2, 1], [2, 1, 1], [2, 1]]
+    data = histories(length.(panel), init, trans) | (; y=panel)
+    fast = optimize_model(data)
+    @test fast !== data
+    @test return_value(simulate(fast, point)) == panel
+    @test loglikelihood(fast, point) ≈ sum(y -> logdensityof(expected, y), panel)
+    reference = VecModel(data, AutoForwardDiff(); latent_source=FromValues(point))
+    reduced = WrenCore._copy_for_thread(
+        VecModel(fast, DEFAULT_AD; latent_source=FromValues(point)),
+    )
+    for z in (reference.sample, reference.sample .- 0.3)
+        @test all(isapprox.(lp_and_grad(reference, z), lp_and_grad(reduced, z)))
+    end
+    changed = [reverse(v) for v in panel]
+    again = optimize_model(data | (; y=changed))
+    @test again.evaluation_fn.rgf.evaluate === fast.evaluation_fn.rgf.evaluate
+    @test loglikelihood(again, point) ≈ sum(y -> logdensityof(expected, y), changed)
+    @test loglikelihood(fast | (; y=changed), point) ≈
+          sum(y -> logdensityof(expected, y), changed)
 
     # A missing symbol may have zero probability in every state.
     sparse = HMM(init, trans, [Categorical([1.0, 0.0]), Categorical([1.0, 0.0])])
