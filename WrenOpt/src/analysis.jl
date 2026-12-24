@@ -270,7 +270,19 @@ end
 
 # Check identity, including for user functions with a custom == method.
 const KNOWN_CALLS = let calls = Base.IdSet{Any}()
-    union!(calls, (WrenCore.iid, WrenCore.independent, Symmetric, cholesky, issuccess, dot, !))
+    union!(
+        calls,
+        (
+            WrenCore.iid,
+            WrenCore.independent,
+            Diagonal,
+            Symmetric,
+            cholesky,
+            issuccess,
+            dot,
+            !,
+        ),
+    )
     union!(calls, (vcat, transpose, adjoint, <, <=, >, >=, ==, !=, iszero, isfinite))
     union!(
         calls,

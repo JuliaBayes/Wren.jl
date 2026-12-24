@@ -15,6 +15,10 @@ function parameter_shape(scope, name)
     end
     info = site_call(scope, sample)
     info === nothing && return nothing
+    if info.D === WD.MvNormalScale
+        prior = diagonal_prior(scope, info)
+        return prior === nothing ? nothing : size(prior.σ)
+    end
     return native_family(info.D) <: WD.UnivariateDist ? info.shape : nothing
 end
 

@@ -541,6 +541,23 @@ Writing `a + b*x[i] + c*z[i]` in a loop can give the same reduction as `a .+ X *
 WrenOpt collects the fixed `Float64` columns at setup and reads the coefficients in expression order.
 It can also sign the columns of a binary logistic regression using the observed outcomes.
 
+A slope can occur in more than one product. For example, a change in slope `d[j]` at time `c[j]`
+adds `(t[i] - c[j]) * d[j]` to the trend after that time. A model can write this as
+
+```julia
+trend = t .* (k .+ A*d) .+ A*(-c .* d)
+loc = trend .+ X*b
+```
+
+Here `A[i,j]` indicates whether time `i` has reached change point `j`.
+[WrenOpt collects the columns](src/designs.jl) for each coefficient before QR.
+Both occurrences of `d` share the columns of `A .* (t .- c')`.
+The reduced likelihood multiplies one small factor by the coefficients and a final `-1` for the response.
+All coefficients keep their priors and sampler coordinates in default mode.
+
+The rule needs fixed `Float64` matrices and readings, a common Normal noise scale and single-use predictors.
+A fixed zero mask can disable a multiplicative term. An active product of two unknowns is nonlinear and keeps the original calculation.
+
 When the noise scale varies by instrument, a single residual norm no longer determines the score.
 For `Normal(a + b*x[i], σ[g[i]])`, WrenOpt factors the design and response once for each observed label.
 It stacks the small factors for one matrix product. Each group keeps its scale and its original count in the Normal normalizer.

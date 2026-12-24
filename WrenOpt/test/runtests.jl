@@ -5,7 +5,7 @@ using Random: Xoshiro
 using WrenCore
 using WrenDists
 using WrenOpt
-using WrenOpt: mean, cholesky, Symmetric, I
+using WrenOpt: mean, cholesky, Symmetric, I, Diagonal
 import Enzyme, ForwardDiff, Mooncake, Reactant
 
 const IntegerPoisson = Poisson{Int}
@@ -313,6 +313,51 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
         m = arrivals(zeros(Int, 4), hcat(ones(4), x)) | (; y=[0, 1, 3, 0])
         check_model(m; aggressive=true)
+    end
+
+    @testset "Shared coefficients in a fixed design" begin
+        @wren function trend(y, t, A, knots, X, mask, widths)
+            k ~ Normal(0.2, 0.6)
+            @iid d ~ Laplace(0.0, 0.4) size=length(knots)
+            σ ~ Exponential()
+            b ~ MvNormalScale(zeros(length(widths)), Diagonal(widths))
+            base = (k .+ A*d) .* t .+ A*(-knots .* d)
+            loc = base .* (1 .+ X*(b .* mask)) .+ X*b
+            @batch for j in eachindex(y)
+                @observe y[j] ~ Normal(loc[j], σ)
+            end
+            return k, b
+        end
+        t = collect(0.05:0.05:1)
+        knots = [0.2, 0.5]
+        A = Float64.(t .>= knots')
+        X = hcat(t, sin.(t))
+        y = cos.(t)
+        widths = [0.3, 0.8]
+        build(mask) = trend(y, t, A, knots, X, mask, widths)
+        m = build(zeros(Int, 2))
+        fast = check_model(m)
+        @test return_value(simulate(fast, Xoshiro(2))) ==
+              return_value(simulate(m, Xoshiro(2)))
+        sites(m) = recorded(m, LogLikelihoodAccumulator(), Sites(Any[]))[:Sites].entries
+        @test sites(fast) == sites(m)
+        live = build([0.0, 1.0])
+        p = parameters(live, Xoshiro(2))
+        @test logjoint(optimize_model(live), p) ≈ logjoint(live, p)
+
+        @wren function cancellation(X, y)
+            a ~ Normal()
+            @iid b ~ Normal() size=1
+            loc = (a .+ X*b) .- X*b
+            @batch for j in eachindex(y)
+                @observe y[j] ~ Normal(loc[j], 0.0625)
+            end
+        end
+        for (x, slope) in ((2.0^54, 1.0), (2.0^24, 2.0^25))
+            original = cancellation(fill(x, 10, 1), fill(0.0625, 10))
+            p = VarNamedTuple(a=0.0625, b=[slope])
+            @test loglikelihood(optimize_model(original), p) == loglikelihood(original, p)
+        end
     end
 
     @testset "Separate summaries for group scales" begin

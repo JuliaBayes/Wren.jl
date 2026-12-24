@@ -609,7 +609,10 @@ function numeric_shape(scope, shapes, expr)
         f in (+, -) && return nothing
         return isempty(a) ? b : isempty(b) ? a : nothing
     end
-    if length(expr.args) == 2 && f in (abs, abs2, exp, expm1, tanh, -)
+    if length(expr.args) == 2 && f === (-)
+        return numeric_shape(scope, shapes, last(expr.args))
+    end
+    if length(expr.args) == 2 && f in (abs, abs2, exp, expm1, tanh)
         return numeric_shape(scope, shapes, last(expr.args)) == () ? () : nothing
     end
     if (f === sum && length(expr.args) in (2, 3)) ||

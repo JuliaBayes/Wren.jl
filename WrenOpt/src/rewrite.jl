@@ -563,11 +563,19 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
             expanded = expand_inputs(assigned, definitions, output, used, producer)
             if !isempty(used)
                 plan = regression(scope, D, expanded, rhs, idx, y)
-                if plan !== nothing && plan.guard === true
-                    term = plan
-                    for j in used
-                        output[j] = OtherStatement(nothing)
-                    end
+                plan !== nothing && plan.guard === true && (term = plan)
+            end
+            if term === nothing && D === WD.Normal && length(rhs.args) in (2, 3)
+                σ = length(rhs.args) == 2 ? 1.0 : last(rhs.args)
+                if σ !== idx && parameter_shape(scope, σ) == ()
+                    first_use = minimum(used; init=producer)
+                    term = block_regression(scope, expanded, y, σ, output, first_use)
+                end
+            end
+            if term !== nothing
+                for j in used
+                    output[j] =
+                        Rewrite(output[j], OtherStatement(nothing), scope, term.guard)
                 end
             end
         end

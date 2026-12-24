@@ -2,6 +2,7 @@ module WrenOpt
 
 using LinearAlgebra:
     Adjoint,
+    Diagonal,
     Transpose,
     qr!,
     cholesky,
@@ -40,6 +41,7 @@ include("coordinates.jl")
 include("transitions.jl")
 include("statistics.jl")
 include("regression.jl")
+include("designs.jl")
 include("series.jl")
 include("factors.jl")
 include("predictors.jl")
