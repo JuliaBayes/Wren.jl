@@ -233,23 +233,30 @@ end
 function shared_shape(scope, args, idx, y, assigned)
     _, r, p = args
     r === idx && return nothing
-    if assigned === nothing
-        x = indexed(p, idx)
-        parameter_shape(scope, x) == size(y) || return nothing
+    x = indexed(p, idx)
+    inline = assigned === nothing && x === nothing
+    if assigned === nothing && x isa Symbol
         probabilities = x
     else
         binding(scope, :/) === (/) && binding(scope, :+) === (+) || return nothing
-        isexpr(assigned, :call, 3) &&
-        first(assigned.args) === :./ &&
-        assigned.args[2] === r || return nothing
-        denom = last(assigned.args)
-        isexpr(denom, :call, 3) && first(denom.args) === :.+ && denom.args[2] === r ||
+        expr = inline ? p : assigned
+        divide, add = inline ? (:/, :+) : (:./, :.+)
+        isexpr(expr, :call, 3) && first(expr.args) === divide && expr.args[2] === r ||
             return nothing
-        x = last(denom.args)
-        parameter_shape(scope, x) == size(y) || return nothing
+        denom = last(expr.args)
+        isexpr(denom, :call, 3) && first(denom.args) === add && denom.args[2] === r ||
+            return nothing
+        x = inline ? indexed(last(denom.args), idx) : last(denom.args)
         probabilities = :($(Base.broadcasted)($(/), $r, $(Base.broadcasted)($(+), $r, $x)))
     end
-    return count_plan(y, r, x, probabilities)
+    parameter_shape(scope, x) == size(y) || return nothing
+    plan = count_plan(y, r, x, probabilities)
+    inline && plan !== nothing || return plan
+    # The original inline batch builds a type-unstable comprehension. Use the
+    # scalar density over the same lazy probabilities outside the fast range.
+    fallback =
+        :($row_score($(WD.NegativeBinomial), $(QuoteNode(y)), $(Ref)($r), $probabilities))
+    return (; value=:($(plan.guard) ? $(plan.value) : $fallback), guard=true)
 end
 
 # independent(NegativeBinomial.(r, p)) places the entire array at one

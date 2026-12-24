@@ -2021,6 +2021,12 @@ end
     end
 
     @testset "Shared negative binomial shape" begin
+        @wren function inline_means(y, μ, prior)
+            r ~ prior
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, r / (r + μ[i]))
+            end
+        end
         @wren function varying_means(y)
             r ~ Exponential()
             @iid μ ~ LogNormal() size=size(y)
@@ -2046,6 +2052,13 @@ end
             return cases
         end
         cases = Float64[0 1 4; 3 2 0]
+        prior = HalfNormal(0.0, 20.0)
+        inline = inline_means(vec(cases), [0.0, 4.0, 1.0, 2.5, 5.0, 3.0], prior)
+        reduced = check_model(inline)
+        wide = VarNamedTuple(r=1.0e6)
+        @test loglikelihood(reduced, wide) == loglikelihood(inline, wide)
+        mismatched = inline_means(vec(cases), [1.0], prior)
+        @test optimize_model(mismatched) === mismatched
         check_model(varying_means(cases))
         check_model(varying_probability(vec(cases)))
         model = independent_means(cases .+ 1) | (; cases)

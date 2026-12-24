@@ -465,7 +465,8 @@ The original batch stays available for accumulators that need each observation.
 
 For `NegativeBinomial(r, p[i])`, [WrenOpt](src/fixed_rows.jl) stores log factorials and computes `loggamma(r)` once per proposal.
 A zero count needs only `r * log(p[i])`, even at `p[i] == 1`. Large counts or shapes keep WrenDists' log-beta calculation.
-The rule also recognizes `p = r ./ (r .+ μ)` and conditioned `independent(NegativeBinomial.(r, p))`.
+The rule recognizes both `NegativeBinomial(r, r / (r + μ[i]))` inside the loop and `p = r ./ (r .+ μ)` before it.
+The inline form reads the means directly and avoids an array of probabilities. A conditioned `independent(NegativeBinomial.(r, p))` also qualifies.
 Prefer `@batch` on Reactant to avoid an array of distributions.
 
 ### Gaussian regression and groups
