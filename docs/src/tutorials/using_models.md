@@ -182,7 +182,7 @@ end
 What happens here is that when a sampling statement is encountered, the resulting value is stored back into `x[1]`.
 So the second time the model is evaluated, `x[1]` will have taken on the value that it was assigned in the first evaluation.
 
-By default, Wren copies arguments *at model construction time* to protect the caller's data.
+By default, Wren copies arguments *at model construction time* so that evaluating the model leaves your original data unchanged.
 
 In the following example, we do the same as above, but we give the argument a name so that we can check whether it has been modified:
 
