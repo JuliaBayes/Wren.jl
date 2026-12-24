@@ -9,7 +9,8 @@ import WrenDists as WD
 const Gaussian = Union{D.Normal,D.LogNormal}
 const LocationScale = Union{Gaussian,D.Cauchy,D.Laplace}
 const Continuous = Union{LocationScale,D.Exponential,D.Gamma,D.Beta}
-const Supported = Union{Continuous,D.Bernoulli,D.Poisson,D.Categorical}
+const Counts = Union{D.Binomial,D.Geometric,D.NegativeBinomial}
+const Supported = Union{Continuous,Counts,D.Bernoulli,D.Poisson,D.Categorical}
 
 WrenOpt.scalar_prior(d::D.UnivariateDistribution) =
     parentmodule(typeof(d)) === D &&
@@ -26,6 +27,9 @@ WrenOpt.native_family(::Type{<:D.Exponential}) = WD.Exponential
 WrenOpt.native_family(::Type{<:D.Gamma}) = WD.Gamma
 WrenOpt.native_family(::Type{<:D.Beta}) = WD.Beta
 WrenOpt.native_family(::Type{<:D.Poisson}) = WD.Poisson
+WrenOpt.native_family(::Type{<:D.Binomial}) = WD.Binomial
+WrenOpt.native_family(::Type{<:D.Geometric}) = WD.Geometric
+WrenOpt.native_family(::Type{<:D.NegativeBinomial}) = WD.NegativeBinomial
 WrenOpt.native_family(::Type{<:D.Bernoulli}) = WD.Bernoulli
 WrenOpt.native_family(::Type{<:D.Categorical}) = WD.Categorical
 
@@ -47,6 +51,28 @@ convertible(d::D.Gamma{Float64}) =
 convertible(d::D.Beta{Float64}) = 0 < d.α <= 10_000 && 0 < d.β <= 10_000
 convertible(d::D.Categorical{Float64}) = D.probs(d) isa Union{Vector,WrenOpt.SVector}
 convertible(d::D.Poisson{Float64}) = isfinite(d.λ) && d.λ > 0
+
+# At a boundary, keep the source package's conventions for zero counts.
+convertible(d::Union{D.Binomial{Float64},D.Geometric{Float64}}) = 0 < d.p < 1
+convertible(d::D.NegativeBinomial{Float64}) = 0 < d.p < 1 && 0 < d.r <= 10_000
+
+function WrenOpt.summarize(T::Type{<:Counts}, y, parameter; aggressive=false)
+    y isa Array{Int} && all(WrenOpt.valid_count, y) || return nothing
+    if T <: D.Binomial
+        # The log-gamma difference loses precision at very large trial counts.
+        parameter isa Int && 0 <= parameter <= 10_000 || return nothing
+    elseif T <: D.NegativeBinomial
+        parameter isa Real && !(0 < parameter <= 10_000) && return nothing
+        # The source logbeta uses k + 1 in integer arithmetic.
+        typemax(Int) in y && return nothing
+    end
+    stats = WrenOpt.summarize(WrenOpt.native_family(T), y, parameter)
+    if T <: D.Geometric && stats !== nothing
+        # Versions differ in their definition of zero failures at p = 1.
+        return (; stats..., singular=any(iszero, y) && isnan(D.logpdf(D.Geometric(1.0), 0)))
+    end
+    return stats
+end
 
 # Only whole arrays reach the guarded shared-parameter score. Grouped views
 # must keep their original elementwise methods.
@@ -99,11 +125,22 @@ end
 
 function can_trace(scope, T, rhs)
     T isa UnionAll && !(T <: D.Categorical) || return false
+    if T <: Counts
+        length(rhs.args) == (T === D.Geometric ? 2 : 3) || return false
+        p = last(rhs.args)
+        p isa Symbol || return false
+        prior = get(scope.samples, p, nothing)
+        prior isa WrenOpt.Sample &&
+        !haskey(scope.conditioned, p) &&
+        WrenOpt.parameter_shape(scope, p) == () &&
+        WrenOpt.distribution(scope, prior.rhs) === WD.Beta || return false
+        return T !== D.NegativeBinomial || positive(scope, rhs.args[2])
+    end
     params = Iterators.drop(rhs.args, T <: LocationScale ? 2 : 1)
     return all(x -> positive(scope, x), params)
 end
 
-function WrenOpt.native_distribution(d::Union{Continuous,D.Poisson})
+function WrenOpt.native_distribution(d::Union{Continuous,Counts,D.Poisson})
     return WrenOpt.native_family(typeof(d))(D.params(d)...)
 end
 WrenOpt.native_distribution(d::D.Categorical{Float64}) = WD.Categorical(D.probs(d))
@@ -138,6 +175,10 @@ function converted_score(d, s)
         if d isa Union{WD.Normal,WD.LogNormal}
             exact = iszero(s.residual) & (d.μ == s.origin)
             return point_mass(value, d.σ, exact)
+        elseif d isa WD.Geometric
+            return ifelse(isone(d.p) & s.singular, NaN, value)
+        elseif d isa WD.NegativeBinomial
+            return ifelse((d.r > 0) & (d.p > 0), value, -Inf)
         elseif d isa WD.Gamma
             # The smallest observation is the first ratio to underflow.
             lost = iszero(s.smallest / d.θ) & (d.α != 1)

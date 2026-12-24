@@ -25,6 +25,20 @@ end
     @observe @iid y ~ D.Poisson(r)
 end
 
+@wren function failures(y)
+    p ~ Beta(2.0, 3.0)
+    r ~ Exponential()
+    @observe @iid y ~ D.Binomial(8, p)
+    @observe @iid y ~ D.Geometric(p)
+    @observe @iid y ~ D.NegativeBinomial(1.5, p)
+    @observe @iid y ~ D.NegativeBinomial(r, p)
+end
+
+@wren function overdispersed(y, r)
+    p ~ Beta()
+    @observe @iid y ~ D.NegativeBinomial(r, p)
+end
+
 @wren function readings(y)
     m ~ Normal()
     s ~ Exponential()
@@ -76,6 +90,7 @@ end
 end
 
 @testset "Distributions likelihoods" begin
+    discrete = failures([0, 1, 2, 0, 0, 1])
     normal = measurements([1.0, 1.5, 2.0])
     flips = coins(D.Beta(2.0, 3.0)) | (; y=trues(3))
     events = counts([0, 2, 4])
@@ -84,6 +99,7 @@ end
     durations = duration(0.75)
     bounded = positive([0.1, 0.3, 0.8])
     for (m, point) in (
+        (discrete, VarNamedTuple(p=0.25, r=2.3)),
         (normal, VarNamedTuple(m=0.2, s=1.5)),
         (flips, VarNamedTuple(p=0.3)),
         (events, VarNamedTuple(r=2.5)),
@@ -97,7 +113,7 @@ end
         fast = optimize_model(m)
         @test fast !== m
         ref = VecModel(m, AutoForwardDiff(); latent_source=FromValues(point))
-        devices = m === data || m === bounded || m === durations
+        devices = m === data || m === bounded || m === durations || m === discrete
         for ad in (devices ? (DEFAULT_AD, REACTANT_AD) : (DEFAULT_AD,))
             vm = VecModel(fast, ad; latent_source=FromValues(point))
             for z in (ref.sample, ref.sample .+ 0.4)
@@ -109,6 +125,16 @@ end
             end
         end
     end
+    point = VarNamedTuple(p=1.0, r=2.3)
+    @test isequal(
+        loglikelihood(optimize_model(discrete), point),
+        loglikelihood(discrete, point),
+    )
+    for m in (overdispersed([0, 0], 1e308), overdispersed(fill(typemax(Int), 2), 1.5))
+        @test optimize_model(m) === m
+    end
+    invalid_counts = failures([-1, 2])
+    @test optimize_model(invalid_counts) === invalid_counts
     fast = optimize_model(data)
     @test any(stmt -> Meta.isexpr(stmt, :for), WrenOpt.explain(fast).rewritten)
     @test length(WrenOpt.explain(bounded).rewritten) == 4

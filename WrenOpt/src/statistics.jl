@@ -381,7 +381,7 @@ end
 function score(d::WD.NegativeBinomial, s::CountTail)
     T = WD.masstype(d, s.z)
     r, p = convert(T, d.r), convert(T, d.p)
-    value = s.n * r * log(p) + convert(T, s.total) * log1p(-p)
+    value = s.n * (r * log(p)) + convert(T, s.total) * log1p(-p)
     # The first factor is r. Subtracting one first can lose small r entirely.
     value += first(s.weights) * log(r)
     length(s.weights) == 1 && return value
@@ -399,7 +399,7 @@ end
     T = WD.masstype(d, s.z)
     k, r, p = convert(T, s.total), convert(T, d.r), convert(T, d.p)
     failures = WD.select(iszero(k), () -> zero(T), () -> k * log1p(-p))
-    return s.n * r * log(p) + failures - convert(T, s.correction)
+    return s.n * (r * log(p)) + failures - convert(T, s.correction)
 end
 
 @inline function score(d::WD.Weibull, s::NamedTuple)
