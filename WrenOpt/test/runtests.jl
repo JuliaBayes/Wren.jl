@@ -397,20 +397,21 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @wren function separate(t, X, y, response)
             p ~ Beta(2.0, 3.0)
             @observe response ~ Bernoulli(p)
+            σ ~ Exponential()
             a ~ Normal(0.0, 0.6)
             @iid b ~ Normal() size=2
             loc = a .* t .+ X*b
             @batch for j in eachindex(y)
-                @observe y[j] ~ Normal(loc[j])
+                @observe y[j] ~ Normal(loc[j], σ)
             end
         end
-        all_sites = separate(t, X, y, 1)
-        small, restore_all = marginalize(all_sites)
+        small, restore_all = marginalize(separate(t, X, y, 1))
         K = 0.6^2 * (t*t') + X*X' + I
         ref = MvNormalScale(zero(y), cholesky(Symmetric(K)).L)
-        empty = VarNamedTuple()
-        @test loglikelihood(small, empty) ≈ log(2/5) + logdensityof(ref, y)
-        draw = restore_all(Xoshiro(2), empty)
+        noise = VarNamedTuple(σ=1.0)
+        @test loglikelihood(small, noise) ≈ log(2/5) + logdensityof(ref, y)
+        check_marginal(small)
+        draw = restore_all(Xoshiro(2), noise)
         @test 0 < draw[@vn(p)] < 1 && length(draw[@vn(b)]) == 2
 
         @wren function cancellation(X, y)

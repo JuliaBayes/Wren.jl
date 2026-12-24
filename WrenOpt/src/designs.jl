@@ -191,9 +191,15 @@ function mixed_design(design, take, keep, μ, τ, y)
 end
 
 function mixed_evidence(s, σ, xs...)
-    v = augmented_slopes(xs...)
-    z = s.B*v
-    total = s.n*WD.log2π + 2*(s.n-length(s.d))*log(σ) + sum(x -> abs2(x/σ), s.tail*v)
+    # With no live slopes the only column is the projected response.
+    # Its sign drops out of both squared norms.
+    z, residual = if isempty(xs)
+        s.B, s.tail
+    else
+        v = augmented_slopes(xs...)
+        s.B*v, s.tail*v
+    end
+    total = s.n*WD.log2π + 2*(s.n-length(s.d))*log(σ) + sum(x -> abs2(x/σ), residual)
     function term(x, d)
         sd = hypot(d, σ)
         return 2log(sd) + abs2(x/sd)
