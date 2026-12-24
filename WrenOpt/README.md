@@ -220,25 +220,43 @@ a Bernoulli observation contributes curvature `1/4` at zero. If the model draws 
 WrenOpt puts its column last in the factorization. Back substitution then recovers the intercept first.
 The rule skips weak correlations and poorly resolved designs. The likelihood still uses the original log odds.
 
-### Poisson log rates with random effects
+### Count regressions with random effects
 
-For a Poisson regression with one Normal effect per count, the data can suggest how far each effect can move.
-Suppose `y[i]` has log rate `m[i] + e[i]`, where `e[i] ~ Normal(0, σ)`.
-Write `k = y[i] + 0.5` and `v = 1 + k * σ^2`. The sampler uses
+Suppose a Poisson regression has one Normal effect per count.
+The log rate is `m[i] + e[i]`, where `m` is the linear predictor and `e[i] ~ Normal(0, σ)`.
+A large count can pin the log rate down much more tightly than the prior does.
+
+[Aggressive mode](src/glm.jl) gives the sampler a coordinate `z[i]` for each effect.
+It uses a location `a` and an approximate precision `k` for the log rate.
+With `v = 1 + k * σ^2`, the change of variables is
 
 ```math
-e_i = (1-1/v)(\log k-m_i) + \frac{\sigma}{\sqrt{v}} z_i.
+e_i = (1-1/v)(a-m_i) + \frac{\sigma}{\sqrt{v}} z_i.
 ```
 
-For small `σ`, the effect follows its prior. Large counts anchor the log rate near `log(k)`.
-The half count keeps the map finite at zero. It never enters the Poisson score.
-The map contributes `log(σ) - log(v)/2` per effect.
+For small `σ`, the effect follows its prior. For large `k`, the log rate stays near `a`.
+The log Jacobian is `log(σ) - log(v)/2` per effect.
+With `u = y[i] + 0.5`, the same map works for three families.
 
-This rule matches fixed columns with scalar Uniform coefficients drawn before the effects.
-A count-weighted QR can also rescale the coefficients in unconstrained space.
-The original bounds and their Jacobians still apply.
+| Likelihood | Location `a` | Precision `k` |
+| --- | --- | --- |
+| Poisson with log rate | `log(u)` | `u` |
+| Binomial with log odds and `N` trials, `w = N - y[i] + 0.5` | `log(u/w)` | `u*w/(u+w)` |
+| Negative binomial with fixed shape `r` and log mean | `log(u)` | `r*u/(r+u)` |
+| Negative binomial with fixed shape `r` and log odds of success | `log(r/u)` | `r*u/(r+u)` |
+
+The half count keeps the coordinates finite at zero. Each likelihood still scores the actual count.
+The negative binomial counts failures before `r` successes. Increasing the odds of success **reduces** the expected count.
+
+A weighted QR can also rescale scalar Normal, Uniform or flat coefficients drawn before the effects.
+Fixed Normal priors contribute their own precision. Uniform bounds and their Jacobians still apply.
 If a model draws flat effects immediately before the scale and scores their Normal prior later,
-WrenOpt reads both sites in order and decodes the scale first. Draws retain their original names and order.
+WrenOpt reads both sites in order and decodes the scale first.
+
+For a native `Float64` sampler vector, WrenOpt can restore each effect and score its prior,
+Jacobian and observation in one loop. This saves the effect and predictor arrays during differentiation.
+A model that subtracts the mean effect needs a second pass. Another consumer can prevent fusion
+while leaving the coordinate change available. Draws, tracked quantities and Reactant use the array calculation.
 
 ### Indexed Normal draws
 

@@ -62,6 +62,14 @@ function template!(data, x::TrackedQuantity)
     )
 end
 template!(data, p::JointEffects) = JointEffects(template!(data, p.effects), p.scale)
+function template!(data, p::CountBlock)
+    return CountBlock(
+        template!(data, p.ordinary),
+        p.effects,
+        p.scale,
+        template!(data, p.kernel),
+    )
+end
 function template!(data, r::Rewrite)
     return Rewrite(
         r.original,
@@ -82,6 +90,7 @@ function same_code(a, b)
     elseif a isa Union{
         Rewrite,
         JointEffects,
+        CountBlock,
         AddLogLikelihood,
         OtherStatement,
         ReturnStatement,

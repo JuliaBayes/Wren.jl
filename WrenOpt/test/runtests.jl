@@ -116,6 +116,13 @@ function WrenCore.accumulate_observe!!(acc::Sites, value, vn, dist, template, na
     return acc
 end
 
+function fused_counts(m)
+    return any(
+        s -> s isa WrenOpt.Rewrite && s.reduced isa WrenOpt.CountBlock,
+        WrenCore._model_stmts(m),
+    )
+end
+
 function recorded(model, accumulators...)
     source = FromPrior(Xoshiro(42))
     accs = AccumulatorTuple(accumulators...)
@@ -807,19 +814,21 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
                 @observe y[i] ~ PoissonLog(η[i])
             end
             @observe @iid e ~ Normal(0.0, σ) size=length(y)
-            return e
+            return σ
         end
         x = collect(0.1:0.1:1.0)
         y = [0, 1, 0, 6, 2, 1, 5, 1, 0, 2]
         m = rates(x, y)
         fast = optimize_model(m; aggressive=true)
+        @test fused_counts(fast)
         e = sin.(x)
         p = FromValues(VarNamedTuple(a=0.3, b=0.1, e=e, σ=0.4))
         ref = VecModel(m, AutoForwardDiff(); latent_source=p)
         plain = VecModel(fast, nothing; latent_source=p)
         z = plain.sample
         @test z != ref.sample
-        @test return_value(plain, z) ≈ e
+        @test return_value(plain, z) ≈ 0.4
+        @test parameters(plain, z)[@vn(e)] ≈ e
         @test tracked_quantities(simulate(plain, z))[@vn(η)] ≈ 0.3 .+ 0.1 .* x .+ e
         # Work in the original unconstrained coordinates. The two box
         # transforms have derivatives 1 and 1/2 at their midpoints.
@@ -855,6 +864,23 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
     end
 
+    @testset "Implicit return from an effect prior" begin
+        @wren function effects(x, y)
+            b ~ Normal()
+            @iid e ~ Flat() size=length(y)
+            σ ~ Exponential()
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+            @observe @iid e ~ Normal(0.0, σ) size=length(y)
+        end
+        x = collect(1.0:8.0)
+        m = optimize_model(effects(x, ones(Int, 8)); aggressive=true)
+        p = VarNamedTuple(b=0.1, e=sin.(x), σ=0.5)
+        @test return_value(m, p) == sin.(x)
+    end
+
     @testset "Poisson effects with a preceding scale" begin
         @wren function rates(x, y)
             b ~ Uniform(0.1, 0.10000000001)
@@ -877,6 +903,127 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
             @test isfinite(lp(vm, z))
             @test !all(iszero, parameters(vm, z)[@vn(e)])
         end
+    end
+
+    @testset "Count predictors and partial noncentering" begin
+        @wren function votes(y, trials, x, w)
+            a ~ Normal()
+            b ~ Normal()
+            τ ~ Gamma(2.0, 1.0)
+            @track σ = 1 / sqrt(τ)
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            @track η = a .+ b .* x .* w .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(trials[i], η[i])
+            end
+            return σ
+        end
+        x = repeat([0, 1], 4)
+        w = repeat([1, 0], inner=4)
+        y = [0, 3, 0, 2, 1, 3, 4, 0]
+        trials = [0, 3, 1, 4, 5, 6, 8, 2]
+        model = votes(y, trials, x, w)
+        fast = optimize_model(model; aggressive=true)
+        @test fused_counts(fast)
+        p = FromValues(VarNamedTuple(a=0.25, b=-0.5, τ=4.0, e=sin.(y)))
+        plain = VecModel(fast, nothing; latent_source=p)
+        z = plain.sample
+        @test return_value(plain, z) ≈ 0.5
+        @test tracked_quantities(simulate(plain, z))[@vn(η)] ≈
+              0.25 .- 0.5 .* x .* w .+ sin.(y)
+        # Compare with the original joint density after the triangular map.
+        # The coefficient Jacobian and binomial coefficients are constant.
+        k = (y .+ 0.5) .* (trials .- y .+ 0.5) ./ (trials .+ 1)
+        ref = VecModel(model, nothing; latent_source=p)
+        X = hcat(ones(length(k)), x .* w)
+        L = reverse(
+            WrenOpt.qr!([sqrt.(k) .* reverse(X; dims=2); 1.0 0.0; 0.0 1.0]).R;
+            dims=(1, 2),
+        )
+        anchor = log.((y .+ 0.5) ./ (trials .- y .+ 0.5))
+        function target(u)
+            β = L \ u[1:2]
+            precision = exp(u[3]) .+ k
+            e = k .* (anchor .- X * β) ./ precision .+ u[4:end] ./ sqrt.(precision)
+            return lp(ref, [β; u[3]; e]) - sum(log, precision)/2
+        end
+        @test vector_parameters(ref, parameters(plain, z)) ≈ ref.sample
+        offset = lp(plain, z) - target(z)
+        for ad in ALL_BACKENDS
+            vm = WrenCore._copy_for_thread(VecModel(fast, ad; latent_source=p))
+            for u in (z, z .+ 0.25)
+                value, grad = lp_and_grad(vm, u)
+                @test value ≈ target(u) + offset
+                @test grad ≈ ForwardDiff.gradient(target, u)
+            end
+        end
+
+        @wren function centered(y, n, x)
+            a ~ Normal()
+            σ ~ Exponential()
+            @iid c ~ Normal(0.0, σ) size=length(y)
+            @track b = c .- mean(c)
+            η = a .* x .+ b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ BinomialLogit(n, η[i])
+            end
+            return b
+        end
+        m = centered(y, 8, x)
+        fast = optimize_model(m; aggressive=true)
+        @test !fused_counts(fast)
+        p = FromValues(VarNamedTuple(a=0.25, σ=0.5, c=sin.(y)))
+        plain = VecModel(fast, nothing; latent_source=p)
+        @test return_value(plain, plain.sample) ≈ sin.(y) .- mean(sin.(y))
+        @test plain.sample != VecModel(m, nothing; latent_source=p).sample
+    end
+
+    @testset "Negative binomial links" begin
+        @wren function failures(y, x, r)
+            b ~ Normal()
+            σ ~ Exponential()
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, WrenDists.logistic(η[i]))
+            end
+            return σ
+        end
+        @wren function counts(y, x, r)
+            b ~ Normal()
+            σ ~ Exponential()
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, r / (r + exp(η[i])))
+            end
+            return σ
+        end
+        x = collect(0.1:0.1:0.8)
+        y = [0, 1, 2, 3, 1, 2, 0, 4]
+        r = 2.5
+        k = r .* (y .+ 0.5) ./ (r .+ y .+ 0.5)
+        for (f, anchor) in ((failures, log.(r ./ (y .+ 0.5))), (counts, log.(y .+ 0.5)))
+            m = f(y, x, r)
+            fast = optimize_model(m; aggressive=true)
+            p = FromValues(VarNamedTuple(b=0.3, σ=0.5, e=sin.(x)))
+            vm = VecModel(fast, DEFAULT_AD; latent_source=p)
+            z = vm.sample
+            v = 1 .+ k .* 0.25
+            center = (1 .- inv.(v)) .* (anchor .- 0.3 .* x)
+            @test z[3:end] ≈ (sin.(x) .- center) .* sqrt.(v) ./ 0.5
+            @test fused_counts(fast)
+            @test parameters(vm, z)[@vn(e)] ≈ sin.(x)
+            ref = VecModel(fast, AutoForwardDiff(); latent_source=p)
+            check_gradient(vm, ref, z .+ 0.1)
+            @test logjoint(fast, p) ≈ logjoint(m, p)
+        end
+        # The ratio of the prior width to the noise can round to zero
+        # even though the conditional width is representable.
+        tiny = optimize_model(failures(zeros(Int, 8), x, 1e-300); aggressive=true)
+        p = FromValues(VarNamedTuple(b=0.0, σ=1e-200, e=fill(1e-200, 8)))
+        vm = VecModel(tiny, nothing; latent_source=p)
+        @test vm.sample[3:end] ≈ ones(8)
     end
 
     include("conjugacy.jl")

@@ -91,11 +91,21 @@ function logit_coordinates!(scope, output, i, expr)
 end
 
 # The counts set the location and scale of each proposal coordinate.
-# Keep the original Poisson score and Normal prior at the restored effects.
+# Keep the original count score and Normal prior at the restored effects.
+@inline function count_width(σ, noise)
+    # Use the simple norm in the normal range. Keep hypot for tails where
+    # either square can overflow or their sum can underflow.
+    q = abs2(σ) + abs2(noise)
+    h = floatmin(Float64) <= q < Inf ? sqrt(q) : hypot(σ, noise)
+    r = σ / h
+    return r, ifelse(σ <= noise, σ * (noise / h), noise * r)
+end
+
 function count_location(d)
     (; σ, mean, data) = d
-    r = σ ./ hypot.(σ, data.noise)
-    width = r .* data.noise
+    h = hypot.(σ, data.noise)
+    r = σ ./ h
+    width = ifelse.(σ .<= data.noise, σ .* (data.noise ./ h), r .* data.noise)
     return abs2.(r) .* (data.anchor .- mean), width
 end
 function Plaice.with_logabsdet_jacobian(t::Standardize{<:CountEffects}, x::AbstractVector)
@@ -112,8 +122,7 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:CountEffects}, z::AbstractV
         e = similar(mean)
         jac = 0.0
         for i in eachindex(e, z, data.noise, data.anchor)
-            r = σ / hypot(σ, data.noise[i])
-            width = r * data.noise[i]
+            r, width = count_width(σ, data.noise[i])
             e[i] = abs2(r) * (data.anchor[i] - mean[i]) + width * z[i]
             jac += log(width)
         end
@@ -166,17 +175,105 @@ function effect_scale(scope, stmts, effects, i, n)
         rhs = obs.rhs
     end
     length(rhs.args) == 3 && fixed(scope, rhs.args[2]) in (0, 0.0) || return nothing
-    σ = last(rhs.args)
-    return sampled_scale(scope, σ) ? σ : nothing
+    return last(rhs.args)
+end
+
+function count_link(scope, loop)
+    (; site, idx, y) = loop
+    y isa Vector && !isempty(y) || return nothing
+    D = distribution(scope, site.rhs)
+    D in (WD.PoissonLog, WD.BinomialLogit, WD.NegativeBinomial) || return nothing
+    args = site.rhs.args
+    length(args) == (D === WD.PoissonLog ? 2 : 3) || return nothing
+    η = last(args)
+    r, logit = nothing, false
+    if D === WD.NegativeBinomial
+        r = fixed(scope, args[2])
+        positive_scale(r) || return nothing
+        logit = calls(scope, η, WD.logistic, 1)
+        if logit
+            η = last(η.args)
+        else
+            # Mean parameterization p = r / (r + exp(η)).
+            calls(scope, η, /, 2) && η.args[2] == args[2] || return nothing
+            denom = last(η.args)
+            calls(scope, denom, +, 2) && denom.args[2] == args[2] || return nothing
+            calls(scope, last(denom.args), exp, 1) || return nothing
+            η = last(last(denom.args).args)
+        end
+    end
+    name = indexed(η, idx)
+    name isa Symbol && name !== idx && get(scope.writes, name, 0) == 1 || return nothing
+    return (; name, D, r, logit, y)
+end
+
+# Curvature at a smoothed count sets the sampler units. These approximations
+# never replace a distribution or its support in the log density.
+function count_metric(scope, loop, link)
+    (; D, r, logit) = link
+    (; site, idx, y) = loop
+    all(c -> isfinite(c) && c >= 0 && isinteger(c), y) || return nothing
+    a = Float64.(y) .+ 0.5
+    k, anchor = if D === WD.BinomialLogit
+        trials = trial_counts(scope, site.rhs.args[2], idx, length(y))
+        trials === nothing && return nothing
+        all(i -> y[i] <= group_value(trials, i), eachindex(y)) || return nothing
+        b = Float64.(trials) .- Float64.(y) .+ 0.5
+        a .* (b ./ (a .+ b)), log.(a ./ b)
+    elseif D === WD.NegativeBinomial
+        t = Float64(r)
+        a .* (t ./ (a .+ t)), logit ? log.(t ./ a) : log.(a)
+    else
+        a, log.(a)
+    end
+    all(positive_scale, k) && all(isfinite, anchor) || return nothing
+    return (; k, data=(; noise=inv.(sqrt.(k)), anchor))
+end
+
+# Follow the predictor from right to left so the score can add columns
+# in source order. Products of indicator columns are interaction terms.
+function count_design(scope, μ, n)
+    binding(scope, :+) === (+) && binding(scope, :*) === (*) || return nothing
+    names = Symbol[]
+    columns = Vector{Float64}[]
+    while true
+        plus = isexpr(μ, :call, 3) && first(μ.args) === :.+
+        term = plus ? last(μ.args) : μ
+        col = nothing
+        while isexpr(term, :call, 3) && first(term.args) === :.*
+            _, a, b = term.args
+            x = design_column(scope, b, nothing)
+            if x === nothing
+                a, b = b, a
+                x = design_column(scope, b, nothing)
+            end
+            x isa Vector && length(x) == n || return nothing
+            if x isa Vector{Float64} && col === nothing
+                col = x
+            elseif x isa Vector{Int} && all(v -> v == 0 || v == 1, x)
+                col = col === nothing ? Float64.(x) : col .* x
+            else
+                return nothing
+            end
+            term = a
+        end
+        term isa Symbol && parameter_shape(scope, term) == () || return nothing
+        push!(names, term)
+        push!(columns, col === nothing ? ones(n) : col)
+        plus || break
+        μ = μ.args[2]
+    end
+    allunique(names) && n > 2 * length(names) && all(c -> all(isfinite, c), columns) ||
+        return nothing
+    return (; X=stack(reverse!(columns)), names=reverse!(names))
 end
 
 function count_coordinates!(scope, stmts, output, i)
     loop = observation_loop(scope, stmts[i])
     loop === nothing && return
-    (; site, idx, y) = loop
-    distribution(scope, site.rhs) === WD.PoissonLog && length(site.rhs.args) == 2 || return
-    name = indexed(last(site.rhs.args), idx)
-    name isa Symbol && get(scope.writes, name, 0) == 1 || return
+    link = count_link(scope, loop)
+    link === nothing && return
+    name = link.name
     j = previous_statement(stmts, i)
     j === nothing && return
     pred = stmts[j]
@@ -189,34 +286,54 @@ function count_coordinates!(scope, stmts, output, i)
     end
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return
     _, μ, e = expr.args
-    haskey(scope.samples, e) || ((μ, e) = (e, μ))
-    n = length(y)
+    e isa Symbol || ((μ, e) = (e, μ))
+    n = length(loop.y)
+    preceding = previous_statement(stmts, j)
+    preceding === nothing && return
+    alias = stmts[preceding]
+    centered = alias isa TrackedQuantity && alias.name === e
+    if centered
+        x = alias.expr
+        isexpr(x, :call, 3) &&
+        first(x.args) === :.- &&
+        calls_on(scope, last(x.args), mean, x.args[2]) || return
+        e = x.args[2]
+    end
     effects = free_site(scope, output, e, j, (WD.Normal, WD.Flat), (n,))
     effects === nothing && return
     σ = effect_scale(scope, stmts, effects, i, n)
-    σ === nothing && return
-    scale = findfirst(x -> x === scope.samples[σ], output)
-    scale === nothing && return
-    output[scale] isa Sample && output[scale].lhs === σ || return
-    if scale > effects.i
-        effects.D === WD.Flat && previous_statement(stmts, scale) == effects.i || return
-        isexpr(scope.samples[σ].rhs, :call) || return
-        all(a -> fixed(scope, a) isa Real, scope.samples[σ].rhs.args[2:end]) || return
+    σ isa Symbol || return
+    if sampled_scale(scope, σ)
+        scale = findfirst(x -> x === scope.samples[σ], output)
+        scale === nothing && return
+        output[scale] isa Sample && output[scale].lhs === σ || return
+        if scale > effects.i
+            effects.D === WD.Flat && previous_statement(stmts, scale) == effects.i || return
+            isexpr(scope.samples[σ].rhs, :call) || return
+            all(a -> fixed(scope, a) isa Real, scope.samples[σ].rhs.args[2:end]) || return
+        end
+    else
+        # The scale may be a tracked transform of a sampled precision.
+        scale = previous_statement(stmts, effects.i)
+        scale === nothing && return
+        s = stmts[scale]
+        s isa TrackedQuantity &&
+        s.name === σ &&
+        s.always_evaluated &&
+        get(scope.writes, σ, 0) == 1 || return
+        calls(scope, s.expr, /, 2) && fixed(scope, s.expr.args[2]) == 1 || return
+        root = last(s.expr.args)
+        calls(scope, root, sqrt, 1) && sampled_scale(scope, last(root.args)) || return
     end
-    design = formula_design(scope, μ, nothing, n)
+    design = count_design(scope, μ, n)
     design === nothing && return
-    X, slopes, intercept = design
-    names = slopes.args[2:end]
-    if intercept !== nothing
-        pushfirst!(names, intercept)
-        X = hcat(ones(n), X)
-    end
-    allunique(names) && all(isfinite, X) || return
-    columns = map(a -> free_site(scope, output, a, effects.i, (WD.Uniform,), ()), names)
+    (; X, names) = design
+    laws = (WD.Uniform, WD.Normal, WD.Flat)
+    columns = map(a -> free_site(scope, output, a, effects.i, laws, ()), names)
     any(isnothing, columns) && return
-    y isa Vector && all(c -> isfinite(c) && c >= 0 && isinteger(c), y) || return
-    k = Float64.(y) .+ 0.5
-    data = (; noise=inv.(sqrt.(k)), anchor=log.(k))
+    metric = count_metric(scope, loop, link)
+    metric === nothing && return
+    (; k, data) = metric
     law = :($CountEffects($(effects.rhs), $n, $σ, $(syntax(μ)), $(QuoteNode(data))))
     mapped = WrenCore._with_rhs(effects.site, law)
     if scale < effects.i
@@ -226,6 +343,10 @@ function count_coordinates!(scope, stmts, output, i)
         output[scale] = JointEffects(mapped, output[scale])
     end
     count_coefficients!(scope, output, X, k, columns)
+    first_use = centered ? preceding : j
+    previous_statement(stmts, first_use) == max(effects.i, scale) || return
+    plan = (; effects, scale, σ, design, data, link, centered, alias)
+    fuse_counts!(scope, stmts, output, i, plan)
 end
 
 # Reverse the design for QR. The triangular solve for each coefficient
@@ -235,7 +356,18 @@ function count_coefficients!(scope, output, X, k, columns)
     order = sortperm(columns; by=c->c.i)
     sites = columns[order]
     widths, centers = Float64[], Float64[]
-    for c in sites
+    penalties = zeros(length(sites))
+    for (i, c) in pairs(sites)
+        if c.D !== WD.Uniform
+            if c.D === WD.Normal
+                d = prior_law(scope, c)
+                d isa WD.Normal || return
+                penalties[i] = inv(d.σ)
+            end
+            push!(widths, 1.0)
+            push!(centers, 0.0)
+            continue
+        end
         args = c.rhs.args[2:end]
         length(args) == 2 || return
         a, b = map(v -> fixed(scope, v), args)
@@ -243,7 +375,9 @@ function count_coefficients!(scope, output, X, k, columns)
         push!(widths, (Float64(b)-Float64(a))/4)
         push!(centers, (Float64(b)+Float64(a))/2)
     end
-    R = resolved_qr!(sqrt.(k) .* X[:, reverse(order)] .* reverse(widths)')
+    A = sqrt.(k) .* X[:, reverse(order)] .* reverse(widths)'
+    any(!iszero, penalties) && (A = [A; Diagonal(reverse(penalties))])
+    R = resolved_qr!(A)
     R === nothing && return
     L = reverse(R; dims=(1, 2))
     scale = inv.(diag(L))
@@ -269,4 +403,151 @@ function Coefficient(prior, fit::NamedTuple, earlier...)
         shift -= fit.weights[j] * (earlier[j] - fit.centers[j])
     end
     return Coefficient(prior, fit.scale, shift)
+end
+
+# A score-only call needs neither the restored vector nor the predictor.
+# Keep the ordinary block for draws, tracked values and array backends.
+struct CountBlock <: AbstractWrenExpr
+    ordinary::WrenExpr
+    effects::Sample
+    scale::Union{Nothing,Sample}
+    kernel::Expr
+end
+
+function WrenCore.emit_model_expr(p::CountBlock, accs, conditioned, source, space, ctx)
+    args = (accs, conditioned, source, space, ctx)
+    ordinary = WrenCore.emit_statements(p.ordinary.args, args...)
+    scale = p.scale === nothing ? nothing : WrenCore.emit_model_expr(p.scale, args...)
+    vn = WrenCore.VarName{p.effects.lhs}()
+    name = Val(p.effects.name)
+    @gensym raw
+    kernel = Expr(:call, count_score, accs, :($raw.value), p.kernel.args...)
+    return quote
+        if $score_only($accs) &&
+           $source isa $(WrenCore.FromVector{Vector{Float64}}) &&
+           $space isa $(WrenCore.UnconstrainedSpace) &&
+           (
+               $raw=$(WrenCore.get_latent)($source, $vn, nothing, $name);
+               $raw.transform isa $(WrenCore.AsUnconstrainedVec)
+           )
+            $scale
+            $accs = $kernel
+        else
+            $ordinary
+        end
+    end
+end
+
+@inline count_term(D, η, stats) = score(D(η), stats)
+@inline function count_term(::Type{WD.NegativeBinomial}, η, stats)
+    r = stats.r
+    p = stats.logit ? WD.logistic(η) : r / (r + exp(η))
+    return score(WD.NegativeBinomial(r, p), stats)
+end
+
+function count_score(
+    accs,
+    z,
+    ::Type{D},
+    σ,
+    rows,
+    ::Val{flat},
+    ::Val{centered},
+    β::Vararg{Any,N},
+) where {D,flat,centered,N}
+    ll = prior = jac = 0.0
+    effects = centered ? similar(z) : nothing
+    for i in eachindex(z, rows)
+        row = rows[i]
+        μ = foldl(+, map(*, row.x, β))
+        r, width = count_width(σ, row.noise)
+        e = abs2(r) * (row.anchor - μ) + width * z[i]
+        if centered
+            effects[i] = e
+        else
+            ll += count_term(D, μ + e, row.stats)
+        end
+        prior -= abs2(e / σ) / 2
+        jac -= log(width)
+    end
+    if centered
+        # Centering introduces one dependency across rows. Subtract the
+        # mean before adding the predictor, just as in the original model.
+        offset = mean(effects)
+        for i in eachindex(rows, effects)
+            μ = foldl(+, map(*, rows[i].x, β))
+            ll += count_term(D, μ + (effects[i] - offset), rows[i].stats)
+        end
+    end
+    prior -= length(z) * (log(σ) + WD.log2π / 2)
+    # A Flat site has a separate Normal observation in the likelihood.
+    lp = WrenCore.getacc(accs, Val(:LogPrior))
+    lk = WrenCore.getacc(accs, Val(:LogLikelihood))
+    lj = WrenCore.getacc(accs, Val(:LogJacobian))
+    accs = WrenCore.setacc!!(accs, WrenCore.acclogp(lp, flat ? 0.0 : prior))
+    accs = WrenCore.setacc!!(accs, WrenCore.acclogp(lk, flat ? ll + prior : ll))
+    return WrenCore.setacc!!(accs, WrenCore.acclogp(lj, jac))
+end
+
+function fuse_counts!(scope, stmts, output, i, plan)
+    scope.drop_constants || return
+    (; effects, scale, σ, design, data, link, centered, alias) = plan
+    (; X, names) = design
+    hidden =
+        centered ? (effects.site.lhs, alias.name, link.name) : (effects.site.lhs, link.name)
+    obs = output[i]
+    if link.D === WD.NegativeBinomial
+        # These links occur inside the probability argument. Keep the same
+        # normalization as the original row density, including at zero.
+        link.y isa Vector{Int} || return
+        stmts[i] isa Batch && stmts[i].force && return
+        obs === stmts[i] ||
+            (
+                obs isa AddLogLikelihood &&
+                isexpr(obs.expr, :call) &&
+                first(obs.expr.args) === row_score
+            ) ||
+            return
+        D = link.D
+        r = Float64(link.r)
+        correction = .-failure_coefficient.(Float64.(link.y), r)
+        all(isfinite, correction) || return
+        stats = (; z=0, n=1, total=link.y, correction, r, link.logit)
+    else
+        obs isa AddLogLikelihood && isexpr(obs.expr, :call, 4) || return
+        f, D, predictor, groups = obs.expr.args
+        f === group_score && predictor === link.name && groups isa QuoteNode || return
+        (; labels, stats) = groups.value
+        labels isa Base.OneTo && length(labels) == size(X, 1) && stats isa NamedTuple ||
+            return
+    end
+    flat = effects.D === WD.Flat
+    stop = flat ? findnext(is_statement, stmts, i + 1) : i
+    # A final Normal observation implicitly returns the effect vector.
+    flat && stop == findlast(is_statement, stmts) && return
+    for k in (stop+1):length(stmts)
+        stmt = stmts[k]
+        stmt isa LineNumberNode && continue
+        stmt isa TrackedQuantity && !stmt.always_evaluated && continue
+        ex = syntax(stmt)
+        any(x -> WrenCore.occurs_in_expr(ex, x), hidden) && return
+    end
+    later = scale > effects.i ? stmts[scale] : nothing
+    body = map(effects.i:stop) do k
+        stmt = output[k]
+        stmt === stmts[k] || stmt isa Rewrite ? stmt : Rewrite(stmts[k], stmt, scope)
+    end
+    summary = pack_count_rows(X, stats, data, Val(length(names)))
+    kernel = Expr(:tuple, D, σ, QuoteNode(summary), Val(flat), Val(centered), names...)
+    output[effects.i] = CountBlock(WrenExpr(:block, body), effects.site, later, kernel)
+    for k in (effects.i+1):stop
+        is_statement(stmts[k]) && (output[k] = DeferredEffects())
+    end
+end
+
+function pack_count_rows(X, stats, data, ::Val{N}) where {N}
+    return map(eachindex(data.anchor)) do i
+        x = ntuple(j -> X[i, j], Val(N))
+        (; x, noise=data.noise[i], anchor=data.anchor[i], stats=stat_row(stats, i))
+    end
 end
