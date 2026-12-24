@@ -578,10 +578,20 @@ Each likelihood step needs only the current state probabilities. The [HiddenMark
 keeps those probabilities in a tuple and adds one score per observation. This avoids storing two matrices with a column per time step.
 Wren still calls `viterbi` when you request the tracked path.
 
-Load HiddenMarkovModels, condition on the sequence and call `optimize_model(model)` as usual.
-The native rule handles a single nonempty `Vector{Float64}`, two to five states, dense fixed-in-time transitions and
-`WrenDists.Normal` emissions with `Float64` parameters. The transition probabilities can be sampled.
-The observation can use the HMM directly or a wrapper that delegates its entire score to `logdensityof(d.hmm, y)`.
+Load HiddenMarkovModels, condition on the observations and call `optimize_model(model)` as usual.
+The native rule handles two to five states with dense, time-independent transitions and Float64 parameters.
+The initial probabilities, transition matrix and emission vector can use ordinary arrays or static arrays.
+The emissions can be `WrenDists.Normal` or `WrenDists.Categorical`. The transition probabilities can be sampled.
+For repeated categorical labels with positive probabilities, WrenOpt can compute the emission weights once per label per proposal.
+The filter still applies those weights in observation order.
+
+Each observation site can score a `Vector{Float64}` or `Vector{Int}`.
+For independent sequences, use a loop such as `for i in eachindex(lengths)` with a conditioned site `y[i] ~ ...`.
+The filter restarts from the initial probabilities for each sequence. Concatenating the data would instead add a transition between sequences.
+
+The site can use the HMM directly. A wrapper can also delegate its entire score to `logdensityof(d.hmm, y)`
+or `logdensityof(make_hmm(d), y)` when the helper constructs the HMM. WrenOpt preserves the helper call and the wrapper's sampling law.
+The concrete HMM type and state count determine which score runs. A changed model alone does not establish a speedup.
 
 The rule uses the same scaling as HiddenMarkovModels. Extreme emissions can still underflow.
 Custom forward loops, including log-domain calculations, keep their original code. Reactant also uses the original code.

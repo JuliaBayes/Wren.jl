@@ -8,7 +8,7 @@ function trace_blocked!(stmts, scope, original, parts)
     for i in eachindex(original)
         parts.blocked[i] || continue
         stmt = stmts[i] = original[i]
-        if hmm !== nothing && stmt isa Union{Sample,Observe} && stmt.lhs isa Symbol
+        if hmm !== nothing
             reduced = hmm.trace_hmm(scope, stmt, original, parts)
             if reduced !== stmt
                 stmts[i] = native_rewrite(scope, stmt, reduced)
@@ -460,9 +460,10 @@ function density_sum(rows)
 end
 
 # Substituting a distribution must preserve custom observation and submodel dispatch.
-function standard_observation(site, D, y)
+function standard_observation(site, D, Y::Type)
     acc = Union{WrenCore.AccumulatorTuple,StandardAccumulator}
-    types = Tuple{acc,typeof(y),Any,D,typeof(y),Val{site.name}}
+    template = site.lhs isa Symbol ? Y : Any
+    types = Tuple{acc,Y,Any,D,template,Val{site.name}}
     all(m -> m.module === WrenCore, methods(WrenCore.accumulate_observe!!, types)) ||
         return false
     return !(site isa Sample) ||
@@ -480,7 +481,7 @@ function trace_density(scope, site, y)
     parentmodule(D) === scope.mod || return site
     value = density_rows(scope, D, y)
     value isa Expr || return site
-    standard_observation(site, D, y) || return site
+    standard_observation(site, D, typeof(y)) || return site
     valid = :($DENSITY_ARG isa $D)
     for field in fieldnames(D)
         valid = :(

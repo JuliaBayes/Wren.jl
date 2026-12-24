@@ -3,6 +3,7 @@ module WrenOptHMMTests
 using Test
 using WrenCore, WrenDists, WrenOpt
 using HiddenMarkovModels: AbstractHMM, HMM, viterbi
+using StaticArrays: SMatrix, SVector
 import Enzyme, ForwardDiff
 
 struct Sequence{H<:AbstractHMM}
@@ -42,6 +43,24 @@ end
     @observe y ~ h
 end
 
+struct Parameters{I,T,D}
+    init::I
+    trans::T
+    dists::D
+end
+as_hmm(d::Parameters) = HMM(d.init, d.trans, d.dists)
+WrenCore.logdensityof(d::Parameters, y) = logdensityof(as_hmm(d), y)
+
+@wren function trials(lengths, init, trans)
+    p ~ Beta()
+    dists = SVector(Categorical([p, 1-p]), Categorical([0.3, 0.7]))
+    y = Vector{Vector{Int}}(undef, length(lengths))
+    for i in eachindex(lengths)
+        y[i] ~ Parameters(init, trans, dists)
+    end
+    return y
+end
+
 @testset "Hidden Markov likelihoods" begin
     init = [0.6, 0.4]
     trans = [0.7 0.3; 0.2 0.8]
@@ -60,7 +79,7 @@ end
     @test return_value(sim) == y
     ref = VecModel(model, AutoForwardDiff(); latent_source=FromValues(p))
     vm = WrenCore._copy_for_thread(VecModel(fast, DEFAULT_AD; latent_source=FromValues(p)))
-    for v in (ref.sample, -ref.sample)
+    for v in (ref.sample, -ref.sample, zero(ref.sample))
         s, g = lp_and_grad(ref, v)
         t, h = lp_and_grad(vm, v)
         @test t ≈ s
@@ -96,6 +115,24 @@ end
     positive = abs.(y)
     @test loglikelihood(simulate(optimize_model(fixed(positive, h)))) ≈
           logdensityof(h, positive)
+
+    # Restart at the initial probabilities, even for a one-observation sequence.
+    labels = [[1], [2, 1, 2, 1, 2]]
+    repeated = trials(length.(labels), SVector{2}(init), SMatrix{2,2}(trans)) | (; y=labels)
+    optimized = optimize_model(repeated)
+    @test optimized !== repeated
+    @test conditioned(optimized).y[1] !== first(labels)
+    point = VarNamedTuple(p=0.8)
+    @test return_value(simulate(optimized, point)) == labels
+    expected = HMM(init, trans, [Categorical([0.8, 0.2]), Categorical([0.3, 0.7])])
+    @test loglikelihood(optimized, point) ≈ sum(y -> logdensityof(expected, y), labels)
+    ref = VecModel(repeated, AutoForwardDiff(); latent_source=FromValues(point))
+    vm = VecModel(optimized, DEFAULT_AD; latent_source=FromValues(point))
+    @test last(lp_and_grad(vm, ref.sample)) ≈ last(lp_and_grad(ref, ref.sample))
+
+    # A missing symbol may have zero probability in every state.
+    sparse = HMM(init, trans, [Categorical([1.0, 0.0]), Categorical([1.0, 0.0])])
+    @test loglikelihood(simulate(optimize_model(fixed(ones(6), sparse)))) ≈ 0.0 atol=1e-14
 end
 
 end

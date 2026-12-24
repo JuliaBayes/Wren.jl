@@ -2,29 +2,53 @@ module WrenOptHiddenMarkovModelsExt
 
 using HiddenMarkovModels: HiddenMarkovModels, AbstractHMM, HMM
 using WrenCore: WrenCore, logdensityof
-using WrenDists: Normal
-using WrenOpt: WrenOpt, Sample, TrackedQuantity, WrenExpr, binding, isexpr
+using WrenDists: Normal, Categorical
+using StaticArrays: SVector, SMatrix
+using WrenOpt: WrenOpt, Sample, Observe, TrackedQuantity, WrenExpr, binding, isexpr
 
-const GaussianHMM = HMM{Vector{Float64},Matrix{Float64},Vector{Normal{Float64,Float64}}}
+const Sequence = Union{Vector{Float64},Vector{Int}}
+const Dense{T} = Union{Vector{T},SVector{N,T} where N}
+const Emission = Union{Normal{Float64,Float64},Categorical{<:Dense{Float64}}}
+const SmallHMM = HMM{
+    <:Dense{Float64},
+    <:Union{Matrix{Float64},SMatrix{M,N,Float64} where {M,N}},
+    <:Dense{<:Emission},
+}
 
-# A length-aware wrapper can define its own simulation law. Only follow a
-# score that does exactly logdensityof(d.field, y), with no other operations.
-function forwarded_field(scope, D, y)
+# The wrapper may define its own simulation law. Its score must be exactly
+# logdensityof(d.field, y) or logdensityof(make_hmm(d), y). Keep the actual
+# helper call, including its constructor checks, at the point of scoring.
+function forwarded_source(scope, D, Y)
     D isa Type && isstructtype(D) && parentmodule(D) === scope.mod || return nothing
-    any(t -> t <: AbstractHMM, fieldtypes(D)) || return nothing
-    fields = methods(getproperty, Tuple{D,Symbol})
-    length(fields) == 1 && first(fields).module === Base || return nothing
-    code = WrenOpt.single_body(logdensityof, Tuple{D,typeof(y)})
-    code !== nothing && length(code) in (3, 4) || return nothing
-    # Julia 1.10 puts the function reference directly in the call.
+    code = WrenOpt.single_body(logdensityof, Tuple{D,Y})
+    code !== nothing && length(code) in 3:5 || return nothing
+    # Julia 1.10 puts function references directly in the call.
     i = length(code) - 2
     read, call, ret = code[i], code[i+1], code[i+2]
+    ret isa Core.ReturnNode && isdefined(ret, :val) && ret.val === Core.SSAValue(i+1) ||
+        return nothing
     isexpr(call, :call, 3) &&
     call.args[2] === Core.SSAValue(i) &&
     call.args[3] === Core.SlotNumber(3) || return nothing
     i == 1 || first(call.args) === Core.SSAValue(1) || return nothing
     f = i == 1 ? first(call.args) : first(code)
     f isa GlobalRef && binding(scope, f) === logdensityof || return nothing
+    if isexpr(read, :call, 2) && last(read.args) === Core.SlotNumber(2)
+        i == 1 || (i == 3 && first(read.args) === Core.SSAValue(2)) || return nothing
+        g = i == 1 ? first(read.args) : code[2]
+        g isa GlobalRef || return nothing
+        helper = binding(scope, g)
+        helper isa Function && Base.issingletontype(typeof(helper)) || return nothing
+        body = WrenOpt.single_body(helper, Tuple{D})
+        body !== nothing && any(
+            x ->
+                x isa GlobalRef && binding(scope, x) === HMM ||
+                WrenOpt.calls(scope, x, HMM, 3),
+            body,
+        ) || return nothing
+        return helper
+    end
+    i <= 2 &&
     isexpr(read, :call, 3) &&
     binding(scope, read.args[1]) === getproperty &&
     read.args[2] === Core.SlotNumber(2) || return nothing
@@ -33,8 +57,6 @@ function forwarded_field(scope, D, y)
     field.value isa Symbol &&
     hasfield(D, field.value) &&
     fieldtype(D, field.value) <: AbstractHMM || return nothing
-    ret isa Core.ReturnNode && isdefined(ret, :val) && ret.val === Core.SSAValue(i+1) ||
-        return nothing
     return field
 end
 
@@ -53,48 +75,68 @@ function hmm_source(scope, rhs, original, parts)
     return false
 end
 
-function trace_hmm(scope, site, original, parts)
-    name = site.lhs
-    if site isa Sample
-        get(parts.writes, name, 0) == 1 || return site
+# Change just the distribution at each observed site. Wren still binds each
+# sequence, in order, and the forward filter starts afresh for every call.
+function trace_hmm(scope, stmt, original, parts)
+    if isexpr(stmt, :for, 2)
+        header, body = stmt.args
+        isexpr(header, :(=), 2) && isexpr(body, :block) || return stmt
+        site = WrenOpt.only_statement(body)
+        site isa Sample || return stmt
+        name = WrenOpt.indexed(site.lhs, first(header.args))
+        name isa Symbol || return stmt
+        data = get(scope.conditioned, name, nothing)
+        data isa Vector{<:Sequence} && isconcretetype(eltype(data)) && !isempty(data) ||
+            return stmt
+        WrenOpt.full_range(scope, last(header.args), data) || return stmt
+        reduced = trace_site(scope, site, original, parts, eltype(data))
+        reduced === site && return stmt
+        return WrenExpr(:for, Any[header, WrenExpr(:block, Any[reduced])])
+    end
+    stmt isa Union{Observe,Sample} && stmt.lhs isa Symbol || return stmt
+    name = stmt.lhs
+    if stmt isa Sample
+        get(parts.writes, name, 0) == 1 || return stmt
         y = get(scope.conditioned, name, nothing)
     else
-        length(get(parts.users, name, ())) == 1 || return site
-        haskey(scope.conditioned, name) && return site
+        length(get(parts.users, name, ())) == 1 || return stmt
+        haskey(scope.conditioned, name) && return stmt
         y = get(scope.args, name, nothing)
     end
-    y isa Vector{Float64} && !isempty(y) || return site
+    y isa Sequence && !isempty(y) || return stmt
+    return trace_site(scope, stmt, original, parts, typeof(y))
+end
+
+function trace_site(scope, site, original, parts, Y)
     rhs = site.rhs
     if hmm_source(scope, rhs, original, parts)
-        D = GaussianHMM
+        D = SmallHMM
         expr = WrenExpr(:call, Any[streamed, rhs])
     else
         isexpr(rhs, :call) && WrenOpt.simple_argument(rhs) || return site
         D = binding(scope, first(rhs.args))
-        field = forwarded_field(scope, D, y)
-        field === nothing && return site
-        expr = WrenExpr(:call, Any[streamed, rhs, D, field])
+        source = forwarded_source(scope, D, Y)
+        source === nothing && return site
+        expr = WrenExpr(:call, Any[streamed, rhs, D, source])
     end
-    ms = methods(logdensityof, Tuple{GaussianHMM,typeof(y)})
+    ms = methods(logdensityof, Tuple{SmallHMM,Y})
     length(ms) == 1 && first(ms).module === HiddenMarkovModels || return site
-    WrenOpt.standard_observation(site, D, y) || return site
+    WrenOpt.standard_observation(site, D, Y) || return site
     return WrenCore._with_rhs(site, expr)
 end
 
-struct ForwardScore{H}
-    hmm::H
+struct ForwardScore{D,F}
+    dist::D
+    source::F
 end
 
 streamed(d) = d
-streamed(h::GaussianHMM) = ForwardScore(h)
-function streamed(d, D, field)
-    d isa D && isdefined(d, field) || return d
-    h = getfield(d, field)
-    return h isa GaussianHMM ? ForwardScore(h) : d
-end
+streamed(h::SmallHMM) = ForwardScore(h, identity)
+streamed(d, D, source) = d isa D ? ForwardScore(d, source) : d
 
-function WrenCore.logdensityof(d::ForwardScore, y::Vector{Float64})
-    h = d.hmm
+function WrenCore.logdensityof(d::ForwardScore, y::Sequence)
+    h = d.source isa Symbol ? getproperty(d.dist, d.source) : d.source(d.dist)
+    h isa SmallHMM && !isempty(y) || return logdensityof(h, y)
     n = length(h.init)
     n == 2 && return forward_score(h, y, Val(2))
     n == 3 && return forward_score(h, y, Val(3))
@@ -105,10 +147,19 @@ end
 
 # Preserve the package's per-observation scaling, including zero transition
 # probabilities. The likelihood needs only the current filtered probabilities.
-@inline function update(predicted, dists, y, n)
+@inline function weights(dists, y, n)
     scores = ntuple(i -> logdensityof(dists[i], y), n)
     shift = maximum(scores)
-    mass = ntuple(i -> predicted[i] * exp(scores[i] - shift), n)
+    return ntuple(i -> exp(scores[i] - shift), n), shift
+end
+
+@inline function weights(table::Vector, y, n)
+    return table[Int(y)]
+end
+
+@inline function update(predicted, emissions, y, n)
+    factors, shift = weights(emissions, y, n)
+    mass = ntuple(i -> predicted[i] * factors[i], n)
     scale = inv(sum(mass))
     return ntuple(i -> mass[i] * scale, n), shift - log(scale)
 end
@@ -117,6 +168,21 @@ function forward_score(h, y, n)
     init = ntuple(i -> h.init[i], n)
     columns = ntuple(i -> ntuple(j -> h.trans[j, i], n), n)
     dists = ntuple(i -> h.dists[i], n)
+    # Repeated labels have the same normalized emissions within a proposal.
+    # Avoid differentiating log(0) for unobserved, impossible labels.
+    if dists isa Tuple{Vararg{Categorical}}
+        k = length(first(dists).p)
+        if k <= length(y) ÷ 2 &&
+           all(d -> length(d.p) == k && all(>(0), d.p), dists) &&
+           all(v -> isinteger(v) && 1 <= v <= k, y)
+            table = [weights(dists, i, n) for i in 1:k]
+            return filter_score(init, columns, table, y, n)
+        end
+    end
+    return filter_score(init, columns, dists, y, n)
+end
+
+function filter_score(init, columns, dists, y, n)
     current, score = update(init, dists, first(y), n)
     for t in 2:length(y)
         previous = current

@@ -31,6 +31,7 @@ scalar_prior(x::WD.UnivariateDist) =
     all(t -> t <: DataNumber, fieldtypes(typeof(x)))
 plain_argument(x) = plain_data(x) || scalar_prior(x)
 plain_observations(x) = plain_data(x)
+plain_observations(::Vector{Vector{T}}) where {T<:DataNumber} = isconcretetype(T)
 plain_observations(x::NamedTuple) = all(plain_observations, values(x))
 
 # A return in a branch can make even a literal likelihood term depend on

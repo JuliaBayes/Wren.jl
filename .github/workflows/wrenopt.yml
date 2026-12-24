@@ -41,7 +41,7 @@ jobs:
             packages: ComposableRecurrences CensoredDistributions Distributions EpiAwareADTools
           - name: WrenOptHiddenMarkovModelsExt
             suite: hmm
-            packages: HiddenMarkovModels
+            packages: HiddenMarkovModels StaticArrays
           - name: WrenOptDistributionsExt
             suite: distributions
             packages: Distributions
