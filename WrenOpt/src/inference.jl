@@ -93,11 +93,60 @@ function uses_of(graph, name, definition)
     return filter(!=(definition), graph.uses[name])
 end
 
-function match_block(graph, name)
+# Eliminate each mean before its common variance. A leaf then contributes
+# just three scalars, and the variance can be drawn first on reconstruction.
+function block_order(priors, names=())
+    candidates = isempty(names) ? collect(keys(priors)) : unique(names)
+    return sort!(candidates; by=x -> !haskey(priors, x) || priors[x].D !== WD.InverseGamma)
+end
+
+function variance_block(graph, name, uses, names)
+    (; scope, priors, stmts, data) = graph
+    parent = priors[name]
+    d = prior_law(scope, parent)
+    d isa WD.InverseGamma || return nothing
+    children = Sample[]
+    factors = Int[]
+    evidence = 0.0
+    for i in uses
+        i > parent.i || return nothing
+        haskey(data, i) && continue
+        stmt = stmts[i]
+        stmt isa Sample && haskey(priors, stmt.lhs) || return nothing
+        isempty(names) || stmt.lhs in names || return nothing
+        prior = priors[stmt.lhs]
+        prior.D === WD.Normal && prior.shape == () || return nothing
+        leaf = match_block(graph, stmt.lhs)
+        leaf !== nothing && get(leaf, :variance, nothing) === name || return nothing
+        push!(children, WrenCore._with_rhs(stmt, leaf.law))
+        push!(factors, only(leaf.uses))
+        d, term = update(d, leaf.summary)
+        evidence += term
+    end
+    isempty(children) && return nothing
+    # Account for any direct observations too. An unmatched reader leaves
+    # the variance in the sampler and still permits each leaf reduction.
+    covered = Set(factors)
+    for i in uses
+        haskey(data, i) && !(i in covered) || continue
+        summary = scalar_statistics(scope, parent, data[i], nothing)
+        summary isa NamedTuple || return nothing
+        push!(factors, i)
+        d, term = update(d, summary)
+        evidence += term
+    end
+    isfinite(evidence) || return nothing
+    return (; law=QuoteNode(d), evidence, uses=factors, children, predictor=nothing)
+end
+
+function match_block(graph, name, names=())
     (; scope, stmts, priors, data) = graph
     prior = priors[name]
     uses = uses_of(graph, name, prior.i)
     isempty(uses) && return nothing
+    if prior.D === WD.InverseGamma && prior.shape == () && any(i -> !haskey(data, i), uses)
+        return variance_block(graph, name, uses, names)
+    end
     predictor = nothing
     assigned = nothing
     if length(uses) == 1 && !haskey(data, only(uses))
@@ -161,22 +210,19 @@ function posterior(model::Model)
         throw(ArgumentError("unmatched likelihood term"))
     result = copy(stmts)
     remaining = Set(keys(data))
-    for (name, prior) in pairs(priors)
+    for name in block_order(priors)
+        prior = priors[name]
+        result[prior.i] === stmts[prior.i] || continue
         block = match_block(graph, name)
         if block === nothing
             continue
         elseif haskey(block, :variance)
-            parent = get(priors, block.variance, nothing)
-            parent !== nothing &&
-            parent.D === WD.InverseGamma &&
-            uses_of(graph, block.variance, parent.i) == [prior.i; block.uses] ||
-                throw(ArgumentError("no exact variance posterior for $(block.variance)"))
-            d = prior_law(graph.scope, parent)
-            d isa WD.InverseGamma ||
-                throw(ArgumentError("expected a fixed inverse gamma prior"))
-            law, _ = update(d, block.summary)
-            result[parent.i] = WrenCore._with_rhs(parent.site, QuoteNode(law))
+            throw(ArgumentError("no exact variance posterior for $(block.variance)"))
+        elseif haskey(block, :children)
             result[prior.i] = WrenCore._with_rhs(prior.site, block.law)
+            for child in block.children
+                result[priors[child.lhs].i] = child
+            end
         elseif haskey(block, :fit)
             scale = get(priors, block.scale, nothing)
             scale !== nothing &&
@@ -265,17 +311,22 @@ function marginalize(model::Model, names::Symbol...)
             push!(consumed, i)
         end
     end
-    for name in (isempty(names) ? keys(priors) : unique(names))
+    for name in block_order(priors, names)
         name in eliminated && continue
         haskey(priors, name) || throw(ArgumentError("unknown latent site $name"))
         prior = priors[name]
-        block = match_block(graph, name)
+        block = match_block(graph, name, names)
         if block === nothing || !isdisjoint(block.uses, consumed)
             isempty(names) && continue
             throw(ArgumentError("cannot integrate out $name"))
         end
         push!(draws, WrenCore._with_rhs(prior.site, block.law))
         retained[prior.i] = OtherStatement(nothing)
+        for child in get(block, :children, ())
+            push!(draws, child)
+            push!(eliminated, child.lhs)
+            retained[priors[child.lhs].i] = OtherStatement(nothing)
+        end
         block.predictor === nothing || (retained[block.predictor] = OtherStatement(nothing))
         for i in block.uses
             push!(consumed, i)

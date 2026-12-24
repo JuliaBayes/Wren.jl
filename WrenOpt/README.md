@@ -914,6 +914,23 @@ In the PosteriorDB Diamonds model this removes 24 Gaussian slopes. NUTS samples 
 Reconstruction recovers the slopes and the intercept on the original predictor scale.
 A switch that depends on a sampled value cannot select a fixed likelihood.
 
+### Integrate means that share a variance
+
+Suppose `v ~ InverseGamma(α, θ)`, `μ ~ Normal(m, sqrt(v/k))` and `y[i] ~ Normal(μ, sqrt(v))`.
+Integrating `μ` first leaves a likelihood for `v` that updates the inverse gamma prior.
+For `n` readings, the shape increases by `n/2`. The scale increases by
+
+```math
+\frac12\left[\sum_i (y_i-\bar y)^2 + \frac{kn}{k+n}(\bar y-m)^2\right].
+```
+
+Several means can share `v`. Each contributes its own update, including the normalization for integrating the mean.
+For LogNormal observations the calculation uses log readings and retains the change of variables.
+
+`marginalize(model)` can remove the variance once every use has a matching update.
+Reconstruction draws the variance first, then each mean given that variance.
+Use `marginalize(model, :μ)` to retain `v`. WrenOpt can still remove the mean if another term needs the variance.
+
 ### Integrate population means in a grouped regression
 
 Suppose group intercepts and slopes follow Normal distributions with separate population means.
@@ -991,7 +1008,7 @@ Use `optimize_model` to retain the original parameter sites. Only `marginalize` 
 | Gamma or Exponential                           | Poisson with optional fixed exposures, a precision, or a reciprocal scale                  |
 | InverseGamma                                   | A Normal or LogNormal variance, or an Exponential or Gamma scale                           |
 | Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
-| Normal conditional on an InverseGamma variance | A shared unknown mean and variance with prior variance `v / k` on the mean                 |
+| Normal conditional on an InverseGamma variance | One or more unknown means with prior variance `v / k` and a shared variance `v`                 |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
 | Independent Beta or Uniform(0, 1) draws        | Bernoulli, Binomial, Geometric or NegativeBinomial with known dispersion per group         |
 | Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                               |

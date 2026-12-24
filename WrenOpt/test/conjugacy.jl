@@ -343,6 +343,54 @@ end
     @test_throws ArgumentError marginalize(rebound(y, true))
 end
 
+@testset "Eliminate means before their shared variance" begin
+    @wren function shared(y, w, z)
+        v ~ InverseGamma(3.0, 1.0)
+        a ~ Normal(1.0, sqrt(v/2))
+        b ~ Normal(0.0, sqrt(v))
+        @observe @iid y ~ Normal(a, sqrt(v))
+        @observe @iid w ~ LogNormal(b, sqrt(v))
+        @observe @iid z ~ Normal(0.0, sqrt(v))
+    end
+    m = shared([2.0, 4.0], exp.([0.0, 2.0]), [-1.0, 1.0])
+    # The three residual rates are 3, 4/3 and 1, respectively.
+    law = InverseGamma(6.0, 19/3)
+    v = VarNamedTuple(v=2.0, a=0.25, b=-1.0)
+    post =
+        logdensityof(law, 2.0) +
+        logdensityof(Normal(2.0, sqrt(0.5)), 0.25) +
+        logdensityof(Normal(2/3, sqrt(2/3)), -1.0)
+    @test logjoint(posterior(m), v) ≈ post
+    for names in ((), (:b, :v, :a))
+        small, draw = marginalize(m, names...)
+        @test isempty(parameters(small, Xoshiro(1)))
+        @test logjoint(small, Xoshiro(1)) ≈ logjoint(m, v) - post
+        full = draw(Xoshiro(3), VarNamedTuple())
+        rng = Xoshiro(3)
+        s = rand(rng, law)
+        @test full[@vn(v)] ≈ s
+        @test full[@vn(a)] ≈ rand(rng, Normal(2.0, sqrt(s/4)))
+        @test full[@vn(b)] ≈ rand(rng, Normal(2/3, sqrt(s/3)))
+    end
+    refit = marginalize(shared([1.0, 3.0], exp.([0.0, 2.0]), [-1.0, 1.0]))
+    @test typeof(refit) === typeof(marginalize(m))
+    @test logjoint(refit.model, Xoshiro(1)) != logjoint(marginalize(m).model, Xoshiro(1))
+    @test_throws ArgumentError marginalize(m, :v, :b)
+    @test logjoint(marginalize(m, :a, :b).model, v) ≈
+          logjoint(m, v) - post + logdensityof(law, 2.0)
+
+    @wren function extra(y)
+        v ~ InverseGamma(3.0, 1.0)
+        a ~ Normal(1.0, sqrt(v/2))
+        @observe @iid y ~ Normal(a, sqrt(v))
+        @addloglikelihood -v
+    end
+    m = extra([2.0, 4.0])
+    @test logjoint(marginalize(m).model, v) ≈
+          logjoint(m, v) - logdensityof(Normal(2.0, sqrt(0.5)), 0.25)
+    @test_throws ArgumentError marginalize(m, :v, :a)
+end
+
 @testset "Gaussian regression with flat priors" begin
     @wren function regression(y, X)
         @iid β ~ Flat() size=size(X, 2)

@@ -224,7 +224,7 @@ function mean_variance(scope, prior, obs)
     constant = (log(k) - log(weight) - s.n * WD.log2π) / 2 - s.jac
     isfinite(rate) && isfinite(constant) || return nothing
     summary = (; shape=s.n/2, rate, constant)
-    law = :($(WD.Normal)($center, $(sqrt)($v / $weight)))
+    law = :($(WD.Normal)($(QuoteNode(center)), $(sqrt)($(/)($v, $(QuoteNode(weight))))))
     evidence = :($gamma_scale_kernel($v, $(QuoteNode(summary))))
     return (; law, evidence, variance=v, summary)
 end
