@@ -694,13 +694,16 @@ function group_observations(scope, D, idx, rhs, y, assigned)
     D in (WD.Binomial, WD.BinomialLogit) && return nothing
     D === WD.NegativeBinomial && assigned !== nothing && return nothing
     parameter = assigned === nothing ? rhs.args[2] : assigned
+    shared = rhs.args[3:end]
+    if any(arg -> WrenCore.occurs_in_expr(arg, idx), shared)
+        length(shared) == 1 || return nothing
+        return varying_groups(scope, D, idx, rhs, y, assigned)
+    end
     isexpr(parameter, :ref, 2) || return nothing
     source, key = parameter.args
     source isa Symbol && source !== idx || return nothing
     assigned !== nothing && parameter_shape(scope, source) == () && return nothing
     assigned === nothing && (key = indexed(key, idx))
-    shared = rhs.args[3:end]
-    any(arg -> WrenCore.occurs_in_expr(arg, idx), shared) && return nothing
     selector = fixed(scope, key)
     selector isa Array{<:Base.BitInteger} && length(selector) == length(y) || return nothing
     groups = group_statistics(scope, D, rhs, y, selector)
@@ -735,6 +738,69 @@ function group_observations(scope, D, idx, rhs, y, assigned)
             return :($group_normal_score($source, $(QuoteNode(summary)), $(only(shared))))
     end
     return :($group_score($D, $source, $(QuoteNode(groups)), $(shared...)))
+end
+
+# If the scale varies too, pooling residuals across scales would change
+# the likelihood. Keep a summary for each occupied pair of labels.
+function varying_groups(scope, D, idx, rhs, y, assigned)
+    D in (
+        WD.Normal,
+        WD.LogNormal,
+        WD.HalfNormal,
+        WD.Gamma,
+        WD.InverseGamma,
+        WD.Beta,
+        WD.Weibull,
+        WD.Laplace,
+        WD.Uniform,
+        WD.TruncatedFlat,
+    ) || return nothing
+    y isa Vector{Float64} || return nothing
+    _, a, b = rhs.args
+    second = grouped_parameter(scope, b, idx, length(y))
+    second === nothing && return nothing
+    b, h = second
+    if assigned === nothing && !WrenCore.occurs_in_expr(a, idx) && scalar_input(scope, a)
+        g = nothing
+    else
+        first_arg =
+            assigned === nothing ? grouped_parameter(scope, a, idx, length(y)) :
+            grouped_parameter(scope, assigned, nothing, length(y))
+        first_arg === nothing && return nothing
+        a, g = first_arg
+    end
+    parameter = fixed_parameter(scope, D, rhs)
+    D in (WD.Weibull, WD.Laplace) && !(parameter isa Real) && return nothing
+    paired = g !== nothing && g !== h
+    groups = group_statistics(paired ? zip(g, h) : h) do rows
+        summarize(D, view(y, rows), parameter; aggressive=scope.drop_constants)
+    end
+    groups === nothing && return nothing
+    j = paired ? last.(groups.labels) : groups.labels
+    i = paired ? first.(groups.labels) : g === nothing ? nothing : j
+    cells = (; i, j, groups.stats)
+    return :($cell_likelihood($D, $a, $b, $(QuoteNode(cells))))
+end
+
+select_groups(x, labels) =
+    labels === nothing || (labels isa Base.OneTo && axes(x) == (labels,)) ? x : x[labels]
+
+function cell_likelihood(::Type{D}, a, b, s) where {D}
+    if WD.within_compile()
+        cols = columns(s.stats)
+        cells = broadcast(
+            select_groups(a, s.i),
+            select_groups(b, s.j),
+            values(cols)...,
+        ) do x, y, fields...
+            score(D(x, y), NamedTuple{keys(cols)}(fields))
+        end
+        return sum(cells)
+    end
+    return sum(eachindex(s.stats)) do k
+        x = s.i === nothing ? a : a[s.i[k]]
+        score(D(x, b[s.j[k]]), s.stats[k])
+    end
 end
 
 function partition_rows(selector)
@@ -827,8 +893,7 @@ function group_score(::Type{D}, params, groups, shared...) where {D}
     labels, stats = groups.labels, groups.stats
     if WD.within_compile()
         cols = columns(stats)
-        selected =
-            labels isa Base.OneTo && axes(params) == (labels,) ? params : params[labels]
+        selected = select_groups(params, labels)
         cells = broadcast(selected, values(cols)...) do x, fields...
             score(D(x, shared...), NamedTuple{keys(cols)}(fields))
         end

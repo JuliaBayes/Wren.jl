@@ -174,6 +174,56 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Separate summaries for group scales" begin
+        @wren function noise(y, g, h)
+            @iid μ ~ Normal() size=3
+            @iid σ ~ Exponential() size=2
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[g[i]], σ[h[i]])
+            end
+        end
+        y = [0.1, 0.6, 0.3, 0.8, 0.9, 0.4, 0.2, 0.5]
+        g = [1, 3, 3, 1, 3, 1, 1, 3]
+        h = [2, 2, 1, 1, 2, 1, 2, 1]
+        check_model(noise(y, g, h); backends=ALL_BACKENDS)
+        @wren function proportions(y, g)
+            @iid a ~ Exponential() size=2
+            @iid b ~ Exponential() size=2
+            for i in eachindex(y)
+                @observe y[i] ~ Beta(a[g[i]], b[g[i]])
+            end
+        end
+        check_model(proportions(y, h); aggressive=true)
+
+        @wren function inverse_mean(y, h)
+            t ~ Normal()
+            @iid σ ~ Exponential() size=2
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(1.0 / t, σ[h[i]])
+            end
+        end
+        m = inverse_mean(y, h)
+        p = VarNamedTuple(t=0.0, σ=ones(2))
+        @test loglikelihood(optimize_model(m), p) == loglikelihood(m, p) == -Inf
+
+        @wren function waiting(y, g)
+            α ~ Exponential()
+            @iid θ ~ Exponential() size=3
+            for i in eachindex(y)
+                @observe y[i] ~ Gamma(α, θ[g[i]])
+            end
+        end
+        check_model(waiting(y, g))
+
+        @wren function lifetimes(y, g)
+            @iid θ ~ Exponential() size=2
+            for i in eachindex(y)
+                @observe y[i] ~ Weibull(1.7, θ[g[i]])
+            end
+        end
+        check_model(lifetimes(y, h); aggressive=true)
+    end
+
     @testset "Gaussian walk marginal" begin
         @wren function noisy_walk(y)
             q ~ Exponential()

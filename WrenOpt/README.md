@@ -533,6 +533,12 @@ Writing `a + b*x[i] + c*z[i]` in a loop can give the same reduction as `a .+ X *
 WrenOpt collects the fixed `Float64` columns at setup and reads the coefficients in expression order.
 It can also sign the columns of a binary logistic regression using the observed outcomes.
 
+Consider `Normal(μ[clinic[i]], σ[instrument[i]])` with fixed labels and Float64 readings.
+Two readings can share a summary when both labels agree. WrenOpt stores a count, mean and centered sum of squares for each observed pair.
+Pooling all instruments within a clinic would lose the residual sum that each scale divides.
+The same rule covers a single label vector and a shared mean with group-specific scales.
+Other families use their own summaries, including log sums for Beta observations and scaled powers for fixed-shape Weibull observations.
+
 | Model expression                            | What the rule needs                                                                                                                                                                    |
 |:------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Normal(a + b*x[i], σ)` or `μ = a .+ X * β` | A fixed design and shared scale. Fixed columns can include `log.(x)` or `sqrt.(x)`. Float32 designs keep the original product. Integer covariates need a precision check on the slope. |

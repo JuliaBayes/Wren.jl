@@ -221,12 +221,12 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
     elseif D === WD.Beta
         all(x -> 0 < x < 1, y) || return nothing
         return (; n, z, a=sum(x -> log(Float64(x)), y), b=sum(x -> log1p(-Float64(x)), y))
-    elseif D === WD.Laplace && y isa Array{Float64}
+    elseif D === WD.Laplace && eltype(y) === Float64
         if parameter isa Real && isfinite(parameter)
             distance = sum(x -> abs(x - parameter), y)
             isfinite(distance) && return (; n, distance)
         end
-        return absolute_summary(y)
+        y isa Array && return absolute_summary(y)
     elseif D <: Union{WD.Uniform,WD.TruncatedFlat,WD.PositiveFlat,WD.Flat}
         lo, hi = extrema(y)
         return (; n, lo, hi)
@@ -430,7 +430,7 @@ end
     T = WD.masstype(d, s.z)
     μ, σ = convert(T, d.μ), convert(T, d.σ)
     delta = (μ - convert(T, s.origin)) - convert(T, s.offset)
-    norm = d isa WD.HalfNormal ? -d.lognorm : logdensityof(WD.Normal(μ, σ), μ)
+    norm = d isa WD.HalfNormal ? -d.lognorm : logdensityof(WD.Normal(zero(μ), σ), zero(μ))
     return s.n * (norm - abs2(delta / σ) / 2) - abs2(convert(T, s.residual) / σ) / 2 -
            convert(T, s.jac)
 end
