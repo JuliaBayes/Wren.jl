@@ -1,3 +1,7 @@
+# Unreleased
+
+Compute the Dirichlet normalizer once for a batch of independent draws and check each draw's support separately. (#458)
+
 # 0.1.8
 
 Allow `rand` on iid `Flat` to work under Reactant. (#451, #469)

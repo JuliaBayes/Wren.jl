@@ -1,0 +1,183 @@
+# A Gaussian random walk has a dense marginal covariance. Its innovations
+# give the same determinant and quadratic form in a single forward pass.
+function walk_update(scope, prior, steps, y, r)
+    prior.D === WD.Normal &&
+    prior.shape == size(y) &&
+    y isa Vector{Float64} &&
+    all(isfinite, y) &&
+    (r isa Real || sampled_scale(scope, r)) || return nothing
+    args = prior.rhs.args
+    length(args) <= 3 || return nothing
+    length(args) > 1 && fixed(scope, args[2]) != 0 && return nothing
+    scale = length(args) == 3 ? last(args) : 1.0
+    q = scale
+    if steps !== prior.site.lhs
+        fixed(scope, scale) == 1 &&
+        isexpr(steps, :call, 3) &&
+        first(steps.args) === :.* &&
+        binding(scope, :*) === (*) || return nothing
+        _, a, b = steps.args
+        a === prior.site.lhs || b === prior.site.lhs || return nothing
+        q = a === prior.site.lhs ? b : a
+    end
+    sampled_scale(scope, q) || positive_scale(fixed(scope, q)) || return nothing
+    return (;
+        law=:($SmoothedSteps($(QuoteNode(y)), $q, $r, $scale)),
+        evidence=:($walk_evidence($(QuoteNode(y)), $q, $r)),
+    )
+end
+
+# Normalize both variances before squaring. The posterior variance after a
+# measurement is r² times the Kalman gain, so the carry is dimensionless.
+function walk_evidence(y, q, r)
+    scale = max(q, r)
+    a, b = abs2(q/scale), abs2(r/scale)
+    m, gain, total = zero(a), zero(a), zero(a)
+    for i in eachindex(y)
+        pred = a + b*gain
+        v = pred + b
+        gain = pred/v
+        x = series_entry(y, i)/scale
+        δ = x - m
+        m = ifelse(pred > b, x - (b/v)*δ, m + gain*δ)
+        total += log(v) + abs2(δ)/v
+    end
+    return -(total + length(y)*(WD.log2π + 2log(scale)))/2
+end
+
+# This conditional sampler is private to reconstruct. Save filtered means
+# and widths only when drawing a path, never during the marginal score.
+struct SmoothedSteps{Q,R,S}
+    y::Vector{Float64}
+    q::Q
+    r::R
+    scale::S
+end
+function Base.rand(rng::WrenCore.AbstractRNG, d::SmoothedSteps)
+    (; y, q, r, scale) = d
+    iszero(q) && return scale .* randn(rng, length(y))
+    unit = max(q, r)
+    q, r = q/unit, r/unit
+    steps, widths = similar(y), similar(y)
+    m, w = 0.0, 0.0
+    for i in eachindex(y)
+        pred = hypot(w, q)
+        h = hypot(pred, r)
+        widths[i] = w
+        x = y[i]/unit
+        steps[i] = (pred/h)*((x-m)/h)
+        m = pred > r ? x - (r/h)^2*(x-m) : m + (pred/h)^2 * (x - m)
+        w = r*(pred/h)
+    end
+    # Carry a standardized residual so a small draw survives even when
+    # adding it to the filtered mean would round it away.
+    t = randn(rng)
+    for i in reverse(eachindex(y))
+        w = widths[i]
+        pred = hypot(w, q)
+        z = steps[i] + (r/hypot(pred, r))*t
+        e = i == 1 ? 0.0 : randn(rng)
+        steps[i] = scale*((q/pred)*z - (w/pred)*e)
+        t = (w/pred)*z + (q/pred)*e
+    end
+    return steps
+end
+
+# For flat coefficients, integrating out p columns leaves n-p powers of σ
+# in the denominator. A flat prior on σ then gives σ² ~ IG((n-p-1)/2, RSS/2).
+# Keep σ itself as the Wren site, including the Jacobian of the square.
+struct ResidualScale <: WD.PositiveUnivariateDist
+    shape::Float64
+    scale::Float64
+end
+
+function Base.rand(rng::WrenCore.AbstractRNG, d::ResidualScale)
+    return sqrt(rand(rng, WD.InverseGamma(d.shape, d.scale)))
+end
+
+function WrenCore.logdensityof(d::ResidualScale, σ::Number)
+    return WD.select(
+        σ > 0,
+        () -> logdensityof(WD.InverseGamma(d.shape, d.scale), σ^2) + log(σ) + WD.logtwo,
+        () -> oftype(float(σ), -Inf),
+    )
+end
+
+function linear_fit(X, y)
+    n, p = size(X)
+    n == length(y) && n > p > 0 && all(isfinite, X) && all(isfinite, y) || return nothing
+    A = Matrix{Float64}(undef, n, p + 1)
+    # Reverse the coefficient order so the inverse triangular factor, restored
+    # to parameter order, is a lower triangular scale for MvNormalScale.
+    A[:, 1:p] .= view(X, :, p:-1:1)
+    A[:, end] .= y
+    R = qr!(A).R
+    all(isfinite, R) && rank(R[:, 1:p]; rtol=n*eps()) == p || return nothing
+    U = UpperTriangular(R[1:p, 1:p])
+    μ = reverse(U \ R[1:p, end])
+    L = reverse(Matrix(inv(U)); dims=(1, 2))
+    L .*= transpose(sign.(diag(L)))
+    all(isfinite, L) && all(isfinite, μ) || return nothing
+    return (; μ, L, df=n-p, residual=abs(R[end, end]), logdet=sum(log, diag(L)))
+end
+
+function linear_evidence(σ, s)
+    return s.logdet - s.df * (log(σ) + WD.log2π / 2) - abs2(s.residual / σ) / 2
+end
+
+function linear_conditional(σ, s)
+    return WD.MvNormalScale(s.μ, σ .* s.L)
+end
+
+function residual_scale(s, y)
+    # If y lies in the column space, the apparent residual can be QR roundoff.
+    s.df > 1 && s.residual > length(y) * eps() * sqrt(sum(x -> abs2(Float64(x)), y)) ||
+        return nothing
+    scale = abs2(s.residual) / 2
+    isfinite(scale) && scale > 0 || return nothing
+    return ResidualScale((s.df - 1) / 2, scale)
+end
+
+# An iid Normal prior stays independent under the right singular vectors.
+# Rotate once. Only the singular values and projected data enter the score.
+function normal_design(X, y, d, σ)
+    n, p = size(X)
+    n == length(y) && n >= p > 0 && all(isfinite, X) && all(isfinite, y) || return nothing
+    U, scales, V = svd(X)
+    data = U' * y
+    residual = n == p ? 0.0 : sqrt(sum(abs2, y - U * data))
+    weights = vec(sum(V; dims=1))
+    s = (; scales, weights, data, residual, df=n-p)
+    if d isa WD.Normal && σ isa Real
+        law = design_conditional(d, σ, s, V)
+        return (; law=QuoteNode(law), evidence=design_evidence(d, σ, s))
+    end
+    prior = d isa Expr ? d : QuoteNode(d)
+    return (;
+        law=:($design_conditional($prior, $σ, $(QuoteNode(s)), $(QuoteNode(V)))),
+        evidence=:($design_evidence($prior, $σ, $(QuoteNode(s)))),
+    )
+end
+
+function design_evidence(d, σ, s)
+    value = -s.df * (log(σ) + WD.log2π / 2) - abs2(s.residual / σ) / 2
+    term(y, w, a) = logdensityof(WD.Normal(d.μ * w * a, hypot(d.σ * a, σ)), y)
+    if WD.within_compile()
+        return value + sum(term.(s.data, s.weights, s.scales))
+    end
+    for i in eachindex(s.data)
+        value += term(s.data[i], s.weights[i], s.scales[i])
+    end
+    return value
+end
+
+function design_conditional(d, σ, s, V)
+    laws = map(eachindex(s.data)) do i
+        prior = WD.Normal(d.μ * s.weights[i], d.σ)
+        normal_step(prior, s.data[i], σ, s.scales[i], 0.0)
+    end
+    # Retrangularize the rotated scale without forming the covariance.
+    R = qr!(getproperty.(laws, :σ) .* transpose(V)).R
+    L = permutedims(R) .* transpose(sign.(diag(R)))
+    return WD.MvNormalScale(V * getproperty.(laws, :μ), L)
+end

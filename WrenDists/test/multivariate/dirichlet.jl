@@ -29,3 +29,30 @@ test_dist(
         end,
     ),
 )
+
+@testset "Repeated Dirichlet draws" begin
+    product(a, dims) =
+        WrenDists.Independent(WrenDists.Repeated(WrenDists.Dirichlet(a), dims))
+    for T in (Float32, Float64)
+        a = T[2, 1, 3]
+        x = T[0.2 0.3; 0.3 0.4; 0.5 0.3]
+        expected = sum(c -> logdensityof(WrenDists.Dirichlet(a), c), eachcol(x))
+        actual = logdensityof(product(a, (2,)), x)
+        @test actual isa T
+        @test actual ≈ expected
+        @test logdensityof(product(a, (1, 2)), reshape(x, 3, 1, 2)) ≈ expected
+        @test logdensityof(product(a, (0,)), x[:, 1:0]) === zero(T)
+        @test logdensityof(product(a, ()), x[:, 1]) ≈
+              logdensityof(WrenDists.Dirichlet(a), x[:, 1])
+        @test logdensityof(product(-a, (2,)), x) == -Inf
+        @test isfinite(logdensityof(product(a, (2,)), T[0.5 0.5; 0 0; 0.5 0.5]))
+        @test logdensityof(product(a, (2,)), x ./ 2) == -Inf
+        @test_throws DimensionMismatch logdensityof(product(a, (3,)), x)
+    end
+    x = [0.2 0.3; 0.3 0.4; 0.5 0.3]
+    f(a) = logdensityof(product(a, (2,)), x)
+    a = [2.0, 1.0, 3.0]
+    expected =
+        vec(sum(log, x; dims=2)) - 2 .* (WrenDists.digamma.(a) .- WrenDists.digamma(sum(a)))
+    @test ForwardDiff.gradient(f, a) ≈ expected
+end

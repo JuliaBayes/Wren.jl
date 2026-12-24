@@ -1,0 +1,49 @@
+name = "WrenOpt"
+uuid = "31588de9-5ba0-4f75-8ae2-f785ac004c79"
+version = "0.1.0"
+authors = ["Jessica Cox <bcox@mpp.mpg.de>"]
+
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Plaice = "55802ec2-189d-45e6-a786-b4d97e4775f1"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+WrenCore = "008b59e7-bbda-4991-901b-b08f5cfc584d"
+WrenDists = "2ad4af40-d7c9-42b2-92b0-e09d37d1e75a"
+
+[weakdeps]
+CensoredDistributions = "b2eeebe4-5992-4301-9193-7ebc9f62c855"
+ComposableRecurrences = "4e7e49c6-d082-4112-9a58-49588f39a74b"
+Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+EpiAwareADTools = "908e2895-a690-4874-a954-ca006cb9734d"
+FlexiChains = "4a37a8b9-6e57-4b92-8664-298d46e639f7"
+HiddenMarkovModels = "84ca31d5-effc-45e0-bfda-5a68cd981f47"
+
+[sources]
+WrenCore = {path = "../WrenCore"}
+WrenDists = {path = "../WrenDists"}
+
+[extensions]
+WrenOptDelaysExt = ["ComposableRecurrences", "CensoredDistributions", "Distributions"]
+WrenOptDistributionsExt = "Distributions"
+WrenOptFlexiChainsExt = "FlexiChains"
+WrenOptGammaExt = ["ComposableRecurrences", "Distributions", "EpiAwareADTools"]
+WrenOptHiddenMarkovModelsExt = "HiddenMarkovModels"
+WrenOptRecurrencesExt = "ComposableRecurrences"
+
+[compat]
+CensoredDistributions = "0.2.22, 0.3"
+ComposableRecurrences = "0.2, 0.3"
+Distributions = "0.25"
+EpiAwareADTools = "0.2.4"
+FlexiChains = "0.7"
+HiddenMarkovModels = "0.7.1"
+LinearAlgebra = "1"
+Plaice = "0.1.4"
+SparseArrays = "1"
+StaticArrays = "1"
+Statistics = "1"
+WrenCore = "0.3.1"
+WrenDists = "0.1.7"
+julia = "1.10"
