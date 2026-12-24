@@ -73,30 +73,45 @@ function panel_whiten(A, Y)
     return Z, det
 end
 
+# Assemble the contrasts and the normalized group mean together. The
+# final column holds the centered observations, the others load the
+# shared time effect. Native loops avoid temporary broadcast arrays.
+function panel_system(::Type{T}, C, R, s, g, μ, τ, variance) where {T}
+    n = s.counts[g]
+    scale = sqrt(n)
+    if WD.within_compile()
+        V = C .+ variance
+        m = s.origins[:, g:g] .- μ .+ s.offsets[:, g:g]
+        return V, V .+ n .* R, scale .* hcat(τ .* s.eye, m)
+    end
+    t = size(C, 1)
+    V, F = similar(C, T), similar(C, T)
+    for i in eachindex(C)
+        V[i] = C[i]+variance
+        F[i] = V[i]+n*R[i]
+    end
+    Y = zeros(T, t, t+1)
+    for j in 1:t
+        Y[j, j] = τ*scale
+        Y[j, t+1] = ((s.origins[j, g]-μ)+s.offsets[j, g])*scale
+    end
+    return V, F, Y
+end
+
 function panel_score(s, μ, σ, τ, unit, group, U, B)
     C, R = panel_covariances(s, σ, group, U, B)
     t, k = size(s.origins)
-    # Each unit has covariance V. The normalized mean adds n times the
-    # group covariance. Build all right hand sides before the solves so
-    # reverse mode need not differentiate broadcasts inside the loop.
-    counts = reshape(s.counts, 1, 1, k)
-    V = C .+ reshape(abs2.(unit), 1, 1, k)
-    F = V .+ counts .* R
-    m = s.origins .- μ .+ s.offsets
-    scales = sqrt.(counts)
-    response = reshape(m, t, 1, k) .* scales
-    design = s.eye .* (τ .* scales)
-    rhs = cat(design, response; dims=2)
-    T = promote_type(eltype(F), eltype(rhs))
+    T = promote_type(eltype(C), eltype(R), eltype(unit), typeof(μ), typeof(τ))
     Z = zeros(T, t*k, t+1)
     cost = zero(T)
     for g in 1:k
         n = s.counts[g]
+        V, F, Y = panel_system(T, C, R, s, g, μ, τ, abs2(series_entry(unit, g)))
         if n>1
-            contrasts, det = panel_whiten(V[:, :, g], s.contrasts[:, :, g])
+            contrasts, det = panel_whiten(V, s.contrasts[:, :, g])
             cost += (n-1)*(t*WD.log2π + det) + sum(abs2, contrasts)
         end
-        solved, det = panel_whiten(F[:, :, g], rhs[:, :, g])
+        solved, det = panel_whiten(F, Y)
         cost += det
         Z[((g-1)*t+1):(g*t), :] = solved
     end
