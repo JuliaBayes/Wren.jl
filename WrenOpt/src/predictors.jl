@@ -471,14 +471,44 @@ function matrix_shape(scope, name)
     return rows isa Int && cols isa Int ? (rows, cols) : nothing
 end
 
-# A categorical observation selects one entry of a matrix product. Compute
-# just the required dot products, counting repeated (outcome, column) pairs.
-function categorical_product(scope, name, product, parameter, idx, y)
-    isexpr(parameter, :ref, 3) && first(parameter.args) === name || return nothing
+function category_columns(scope, parameter, idx, y)
+    isexpr(parameter, :ref, 3) || return nothing
     parameter.args[2] === :(:) || return nothing
     key = last(parameter.args)
     cols = fixed(scope, indexed(key, idx))
     y isa Vector{Int} && cols isa Vector{Int} && length(cols) == length(y) || return nothing
+    return cols
+end
+
+# Draws from a bank of categorical distributions need only one log mass
+# per observed (outcome, column) pair. Never take the log of an unused cell.
+function categorical_table(scope, parameter, idx, y)
+    cols = category_columns(scope, parameter, idx, y)
+    cols === nothing && return nothing
+    p = first(parameter.args)
+    p isa Symbol && p !== idx || return nothing
+    dims = matrix_shape(scope, p)
+    dims === nothing && return nothing
+    rows = LinearIndices(dims)
+    all(i -> checkbounds(Bool, rows, y[i], cols[i]), eachindex(y)) || return nothing
+    counts = summarize(WD.Categorical, getindex.(Ref(rows), y, cols))
+    counts === nothing && return nothing
+    value =
+        :($category_score($p, $(QuoteNode(first.(counts))), $(QuoteNode(last.(counts)))))
+    return (; value, guard=:($(size)($p) === $(QuoteNode(dims))))
+end
+
+function category_score(p, indices, counts)
+    WD.within_compile() && return sum(counts .* log.(vec(p)[indices]))
+    return sum(i -> counts[i] * log(p[indices[i]]), eachindex(indices))
+end
+
+# A categorical observation selects one entry of a matrix product. Compute
+# just the required dot products, counting repeated (outcome, column) pairs.
+function categorical_product(scope, name, product, parameter, idx, y)
+    cols = category_columns(scope, parameter, idx, y)
+    cols === nothing && return nothing
+    first(parameter.args) === name || return nothing
     isexpr(product, :call, 3) || return nothing
     op, a, b = product.args
     binding(scope, op) === (*) && a isa Symbol && b isa Symbol || return nothing

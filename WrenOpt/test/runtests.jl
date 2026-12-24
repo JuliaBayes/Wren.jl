@@ -174,6 +174,25 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Categorical tables" begin
+        @wren function categories(y, g)
+            @iid p ~ Dirichlet(ones(3)) size=2
+            for i in eachindex(y)
+                @observe y[i] ~ Categorical(p[:, g[i]])
+            end
+        end
+        m = categories([2, 1, 2, 2, 1, 2], [1, 2, 2, 1, 2, 2])
+        fast = check_model(m; backends=(DEFAULT_AD,))
+        p = VarNamedTuple(p=[0.0 0.3; 1.0 0.7; 0.0 0.0])
+        expected = 2 * log(0.3) + 2 * log(0.7)
+        @test loglikelihood(fast, p) ≈ expected
+        device = Reactant.to_rarray(fast)
+        compiled = Reactant.@compile loglikelihood(device, p)
+        @test Float64(compiled(device, p)) ≈ expected
+        invalid = categories([4, 4], [1, 1])
+        @test loglikelihood(optimize_model(invalid), p) == -Inf
+    end
+
     @testset "Negative binomial coefficients shared across probabilities" begin
         @wren function failures(y, g)
             r ~ Exponential()

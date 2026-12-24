@@ -597,7 +597,9 @@ This can miss later repeats. The ordinary row scores still work.
 Grouping must keep each observation's coefficient. With a shared probability, 1 success in 2 trials and 2 in 4 have mass
 `12p³(1-p)³`. Pooling the trials would give `20p³(1-p)³`.
 
-For `P = A * B` followed by `Categorical(P[:, group[i]])`, known dimensions and valid indices allow one dot product per observed pair.
+For `Categorical(P[:, group[i]])`, a table of counts needs one log probability per observed outcome and group.
+Unused entries contribute nothing, even when their probability is zero.
+For `P = A * B`, known dimensions and valid indices allow one dot product per observed pair.
 A topic model can share repeated word and document pairs. For a growing partition, `Categorical(vcat(counts[1:k], α) ./ total)`
 can read the chosen weight directly from local counts. Draws still visit the categories and subsequent observations see updated counts.
 

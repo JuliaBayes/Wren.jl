@@ -500,7 +500,9 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
             end
         end
     end
-    term = if D === WD.Normal && y isa Matrix{Float64} && assigned !== nothing
+    term = if D === WD.Categorical && length(rhs.args) == 2 && assigned === nothing
+        categorical_table(scope, parameter, idx, y)
+    elseif D === WD.Normal && y isa Matrix{Float64} && assigned !== nothing
         factor_rows(scope, assigned, rhs, first(site.lhs.args), y)
     elseif D === WD.NegativeBinomial &&
            length(rhs.args) == 3 &&
