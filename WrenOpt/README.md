@@ -541,6 +541,12 @@ Writing `a + b*x[i] + c*z[i]` in a loop can give the same reduction as `a .+ X *
 WrenOpt collects the fixed `Float64` columns at setup and reads the coefficients in expression order.
 It can also sign the columns of a binary logistic regression using the observed outcomes.
 
+When the noise scale varies by instrument, a single residual norm no longer determines the score.
+For `Normal(a + b*x[i], σ[g[i]])`, WrenOpt factors the design and response once for each observed label.
+It stacks the small factors for one matrix product. Each group keeps its scale and its original count in the Normal normalizer.
+The same calculation works on log readings for `LogNormal`, including the change of variables.
+This helps even when every predictor row differs. Short designs and large offsets keep the row calculation.
+
 Consider `Normal(μ[clinic[i]], σ[instrument[i]])` with fixed labels and Float64 readings.
 Two readings can share a summary when both labels agree. WrenOpt stores a count, mean and centered sum of squares for each observed pair.
 Pooling all instruments within a clinic would lose the residual sum that each scale divides.

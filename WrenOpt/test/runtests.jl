@@ -2548,6 +2548,50 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
     end
 
+    @testset "Regression with a separate noise scale per group" begin
+        @wren function groups(y, X, g)
+            @iid s ~ Exponential() size=3
+            @iid b ~ Normal() size=size(X, 2)
+            a ~ Normal()
+            μ = a .+ X * b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], s[g[i]])
+            end
+        end
+        @wren function lines(y, x, g)
+            @iid s ~ Exponential() size=3
+            a ~ Normal()
+            b ~ Normal()
+            for i in eachindex(y)
+                @observe y[i] ~ LogNormal(a+b*x[i], s[g[i]])
+            end
+        end
+        x = collect(range(-1.0, 1.0; length=60))
+        y = sin.(x)
+        g = [3; repeat([1, 2, 1], 19); 2; 1]
+        # One group has a single reading. The design is rank deficient.
+        check_model(groups(y, hcat(x, x), g); backends=ALL_BACKENDS)
+        check_model(lines(exp.(y), x, g))
+        large = groups(fill(1e16, 60), hcat(x, x), g)
+        p = VarNamedTuple(s=ones(3), a=1e16, b=[1.0, 0.0])
+        @test loglikelihood(optimize_model(large), p) == loglikelihood(large, p)
+
+        @wren function slopes(y, x, g)
+            b ~ Normal()
+            @iid s ~ Exponential() size=3
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(b*x[i], s[g[i]])
+            end
+        end
+        m = slopes(zeros(60), ones(60), g)
+        fast = optimize_model(m)
+        @test fast !== m
+        for b in (1.0, 1e308)
+            p = VarNamedTuple(; b, s=fill(b, 3))
+            @test loglikelihood(fast, p) ≈ loglikelihood(m, p)
+        end
+    end
+
     @testset "Gaussian regression" begin
         @wren function regression(y, X)
             @iid β ~ Normal() size=size(X, 2)

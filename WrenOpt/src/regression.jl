@@ -26,13 +26,6 @@ function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
     σ = length(rhs.args) == 3 ? rhs.args[3] : 1
     widths = nothing
     jac = 0.0
-    if WrenCore.occurs_in_expr(σ, idx)
-        scales = row_scales(scope, σ, idx, length(y))
-        scales === nothing && return nothing
-        σ = common_scale(scales)
-        widths = scales.divide ? inv.(scales.e) : scales.e
-        all(isfinite, widths) || return nothing
-    end
     if D === WD.LogNormal
         y isa Vector{Float64} && all(>(0), y) || return nothing
         y = log.(y)
@@ -40,6 +33,17 @@ function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
     end
     expr = assigned === nothing ? rhs.args[2] : assigned
     row = assigned === nothing ? idx : nothing
+    if WrenCore.occurs_in_expr(σ, idx)
+        scales = row_scales(scope, σ, idx, length(y))
+        if scales === nothing
+            groups = grouped_parameter(scope, σ, idx, length(y))
+            groups === nothing && return nothing
+            return scale_regression(scope, expr, row, y, groups, jac)
+        end
+        σ = common_scale(scales)
+        widths = scales.divide ? inv.(scales.e) : scales.e
+        all(isfinite, widths) || return nothing
+    end
     if widths !== nothing
         value = weighted_mean_score(scope, expr, row, y, widths, σ)
         if value !== nothing
@@ -219,6 +223,13 @@ function design_column(scope, expr, idx)
 end
 
 function regression_terms(scope, expr, y, idx, widths=nothing)
+    design = regression_inputs(scope, expr, y, idx)
+    design === nothing && return nothing
+    X, β, intercept = design
+    return factor_design(X, y, β, intercept, widths, !isexpr(β, :tuple))
+end
+
+function regression_inputs(scope, expr, y, idx)
     expr, intercept = split_intercept(scope, expr, idx)
     intercept === nothing || parameter_shape(scope, intercept) == () || return nothing
     product = idx === nothing ? matrix_product(scope, expr) : nothing
@@ -240,7 +251,71 @@ function regression_terms(scope, expr, y, idx, widths=nothing)
         X = reshape(x, :, 1)
         β = Expr(:tuple, slope)
     end
-    return factor_design(X, y, β, intercept, widths, product !== nothing)
+    return X, β, intercept
+end
+
+# Each sampled scale weights a different residual norm. Factor the fixed
+# rows within each label, even when no two predictor rows coincide.
+function scale_regression(scope, expr, idx, y, groups, jac)
+    y isa Vector{Float64} || return nothing
+    σ, labels = groups
+    design = regression_inputs(scope, expr, y, idx)
+    design === nothing && (design = formula_design(scope, expr, idx, length(y)))
+    design === nothing && return nothing
+    X, β, intercept = design
+    size(X, 1) == length(y) && eltype(X) === Float64 || return nothing
+    p = size(X, 2)
+    p > 0 && !isempty(y) || return nothing
+    # Large offsets can round away variations in the original fitted value
+    # that a centered factor would retain. Keep such data on the row path.
+    bound = max(maximum(abs, y), p*maximum(abs, X))
+    bound * sqrt(eps(Float64)) < 1 || return nothing
+    rows = partition_rows(labels)
+    rows === nothing && return nothing
+    length(y) > 2 * length(rows) * (size(X, 2) + 2) || return nothing
+    selected = collect(keys(rows))
+    k = only(parameter_shape(scope, σ))
+    all(g -> 1 <= g <= k, selected) || return nothing
+    stats = map(selected) do g
+        ix = rows[g]
+        regression_factor(view(X, ix, :), view(y, ix), intercept, nothing, false)
+    end
+    any(isnothing, stats) && return nothing
+    # Stack the short, possibly rectangular factors for one matrix product.
+    R = reduce(vcat, [s.R for s in stats])
+    rows = reduce(vcat, [fill(i, size(s.R, 1)) for (i, s) in pairs(stats)])
+    means = if intercept !== nothing
+        (;
+            x=stack([s.centers.x for s in stats]; dims=1),
+            y=[s.centers.y for s in stats],
+            column=R[:, end-1],
+        )
+    end
+    data = (; selected, rows, counts=[s.n for s in stats], X=R[:, 1:p], y=R[:, end], means)
+    isexpr(β, :tuple) && (β = :($formula_slopes($(β.args...))))
+    value = :($scale_regression_score($(QuoteNode(data)), $β, $intercept, $σ))
+    iszero(jac) || (value = :($(-)($value, $jac)))
+    guard = :($safe_group_scale($bound, $β, $intercept))
+    return (; value, guard)
+end
+
+function safe_group_scale(bound, β, intercept)
+    WD.within_compile() && return true
+    a = intercept === nothing ? 0.0 : abs(intercept)
+    return a + bound * maximum(abs, β) < sqrt(floatmax(Float64))
+end
+
+group_normalizer(σ) = logdensityof(WD.Normal(0.0, σ), 0.0)
+
+function scale_regression_score(s, β, intercept, σ)
+    scales = σ[s.selected]
+    residual = s.X * β .- s.y
+    if intercept !== nothing
+        offset = intercept .+ s.means.x * β .- s.means.y
+        residual = residual .+ s.means.column .* offset[s.rows]
+    end
+    normalizers = group_normalizer.(scales)
+    return sum(s.counts .* normalizers) - sum(x -> abs2(x)/2, residual ./ scales[s.rows])
 end
 
 function factor_design(X, y, β, intercept, widths=nothing, vector=true)
@@ -248,6 +323,13 @@ function factor_design(X, y, β, intercept, widths=nothing, vector=true)
     n == length(y) && n > 2 * (p + 2) || return nothing
     all(isfinite, X) && all(isfinite, y) || return nothing
 
+    stats = regression_factor(X, y, intercept, widths, vector)
+    stats === nothing && return nothing
+    return (; args=(QuoteNode(stats), β, intercept), guard=precision_guard(X, β))
+end
+
+function regression_factor(X, y, intercept, widths, vector)
+    n, p = size(X)
     # Center before QR so large offsets do not swamp a small residual.
     # Keep the intercept column because rounded means need not give zero sums.
     A = Matrix{Float64}(undef, n, p + 1 + (intercept !== nothing))
@@ -274,7 +356,7 @@ function factor_design(X, y, β, intercept, widths=nothing, vector=true)
     if intercept !== nothing && vector && 0 < p <= 8
         stats = (; stats..., width=Val(p))
     end
-    return (; args=(QuoteNode(stats), β, intercept), guard=precision_guard(X, β))
+    return stats
 end
 
 # Integer covariates inherit the precision of the slope. Inspect its actual
