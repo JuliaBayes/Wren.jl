@@ -475,15 +475,21 @@ function panel_marginal(model, names)
     all(i -> i in omit, (prefix+1):(length(stmts)-1)) || return nothing
     data = panel_data(obs.y, p.indices..., p.t, p.k)
     data === nothing && return nothing
-    kept = Any[stmts[i] for i in 1:(length(stmts)-1) if !(i in omit)]
+    kept = AbstractWrenExpr[stmts[i] for i in 1:(length(stmts)-1) if !(i in omit)]
     inputs = (p.μ, last(obs.args), p.args...)
     term =
         AddLogLikelihood(obs.site.name, :($panel_score($(QuoteNode(data)), $(inputs...))))
     score =
         guard === nothing ? term :
         WrenExpr(:if, Any[first(guard.args), WrenExpr(:block, Any[term]), last(guard.args)])
-    reduced = rebuild(model, scope, [kept; score; ReturnStatement(nothing)])
-    hyper = rebuild(model, scope, [kept; ReturnStatement(Expr(:tuple, inputs...))])
+    reduced =
+        inference_model(model, scope, [kept; score; ReturnStatement(nothing)], :marginal)
+    hyper = inference_model(
+        model,
+        scope,
+        [kept; ReturnStatement(Expr(:tuple, inputs...))],
+        :conditional,
+    )
     sizes = (p.effects[1].dims[1], p.effects[2].dims[1])
     conditional = PanelConditional(hyper, data, sites, sizes)
     return reconstruction(model, reduced, conditional)

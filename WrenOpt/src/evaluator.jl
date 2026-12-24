@@ -11,6 +11,13 @@ struct PreparedEvaluator{F,T,O}
     aggressive::Bool
 end
 
+# A marginal or conditional is a new model. Its statements remain the
+# source of truth when it is conditioned or optimized again.
+struct InferenceEvaluator{F,T}
+    evaluate::F
+    data::T
+end
+
 # Chain and device copies still represent the same observations. Only a
 # conditioning operation needs the code from before we summarized them.
 function WrenCore._conditioning_code(
@@ -19,7 +26,15 @@ function WrenCore._conditioning_code(
     return model.evaluation_fn.rgf.original
 end
 
-@inline function (f::PreparedEvaluator)(source, space, accs, args, conditioned, copies, ctx)
+@inline function (f::Union{PreparedEvaluator,InferenceEvaluator})(
+    source,
+    space,
+    accs,
+    args,
+    conditioned,
+    copies,
+    ctx,
+)
     inputs = merge(args, NamedTuple{(SUMMARY_ARG,)}((f.data,)))
     return f.evaluate(source, space, accs, inputs, conditioned, copies, ctx)
 end
@@ -94,32 +109,46 @@ end
 
 struct EvaluatorCache
     lock::ReentrantLock
-    modes::Dict{Bool,EvaluatorTemplate}
+    modes::Dict{Symbol,EvaluatorTemplate}
 end
 const TEMPLATES = WeakKeyDict{Vector,EvaluatorCache}()
 
-function prepare_evaluator(model, original, stmts, scope)
+function prepare_evaluator(model, original, stmts, scope::Scope)
+    mode = scope.aggressive ? :aggressive : :default
+    return prepare_evaluator(model, original, stmts, mode)
+end
+
+function prepare_evaluator(model, original, stmts, mode::Symbol)
     data = Any[]
     code = copy(stmts)
     for (i, stmt) in pairs(code)
-        stmt isa Rewrite && (code[i] = template!(data, stmt))
+        if stmt isa Rewrite || mode in (:marginal, :conditional)
+            code[i] = template!(data, stmt)
+        end
     end
     names = (keys(model.args)..., SUMMARY_ARG)
     # Only callers preparing the same definition need to wait for code generation.
     cache = get!(TEMPLATES, original) do
-        EvaluatorCache(ReentrantLock(), Dict{Bool,EvaluatorTemplate}())
+        EvaluatorCache(ReentrantLock(), Dict{Symbol,EvaluatorTemplate}())
     end
     evaluate = Base.@lock cache.lock begin
-        last = get(cache.modes, scope.aggressive, nothing)
+        last = get(cache.modes, mode, nothing)
         if last === nothing ||
            last.mod !== model.mod ||
            last.names !== names ||
            !same_statements(last.code, code)
             fn = WrenCore.make_evaluation_fn(names, code, model.mod)
             last = EvaluatorTemplate(model.mod, names, code, fn)
-            cache.modes[scope.aggressive] = last
+            cache.modes[mode] = last
         end
         last.evaluate
     end
     return (; evaluate, data=Tuple(data))
+end
+
+function inference_model(model, scope, stmts, mode)
+    original = original_statements(model)
+    (; evaluate, data) = prepare_evaluator(model, original, stmts, mode)
+    evaluator = WrenCore.EvaluationFn(InferenceEvaluator(evaluate, data))
+    return rebuild(model, scope, stmts; evaluator)
 end

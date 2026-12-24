@@ -261,7 +261,8 @@ function marginalize(model::Model, names::Symbol...)
                 obs.site isa Observe ? OtherStatement(nothing) : observed_value(obs)
         end
         lastsite = last(block.uses)
-        term = AddLogLikelihood(data[lastsite].site.name, block.evidence)
+        evidence = block.evidence isa Number ? QuoteNode(block.evidence) : block.evidence
+        term = AddLogLikelihood(data[lastsite].site.name, evidence)
         retained[lastsite] = WrenExpr(:block, Any[retained[lastsite], term])
     end
     isempty(draws) &&
@@ -278,10 +279,16 @@ function marginalize(model::Model, names::Symbol...)
         s -> !(s isa ReturnStatement || (s isa TrackedQuantity && !s.always_evaluated)),
         retained,
     )
-    reduced = rebuild(model, graph.scope, [retained; ReturnStatement(nothing)])
+    reduced =
+        inference_model(model, graph.scope, [retained; ReturnStatement(nothing)], :marginal)
     conditional =
         isempty(draws) ? nothing :
-        rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+        inference_model(
+            model,
+            graph.scope,
+            [retained; draws; ReturnStatement(nothing)],
+            :conditional,
+        )
     isempty(blocks) || (conditional = RegressionConditional(conditional, Tuple(blocks)))
     return reconstruction(model, reduced, conditional)
 end

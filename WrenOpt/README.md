@@ -351,7 +351,9 @@ Independent large summaries can use several Julia threads without changing reduc
 Use `optimize_model(model; threaded=false)` for serial setup. Neither choice adds threads to evaluation.
 
 Each live model definition caches its last [native evaluator](src/evaluator.jl) per mode.
-Matching statements reuse the code with fresh summaries. A different rewrite can require compilation.
+`marginalize` caches the marginal score and conditional reconstruction separately.
+When you fit the same model to new observations, WrenOpt computes fresh summaries and compares the generated statements.
+A match reuses the compiled code. Each fit retains its own data. Changing which sites you integrate can require compilation.
 **Treat input data as read-only.** Optimize the original model again after changing data, conditioning or a conversion.
 Chain copies, deep copies and device transfers keep the summaries and sampler coordinates.
 Calling `condition` or `decondition` restores the original statements and evaluator together.

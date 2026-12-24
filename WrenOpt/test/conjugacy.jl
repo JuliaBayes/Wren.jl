@@ -71,8 +71,12 @@ import FlexiChains
     @test return_value(fast, v) == 7
     @test logjoint(posterior(fast), VarNamedTuple(p=0.6)) ≈
           logdensityof(Beta(13.0, 9.0), 0.6)
-    @test logjoint(marginalize(m).model, Xoshiro(2)) ≈
+    fit = marginalize(m)
+    other = marginalize(shared(1, 2, 10))
+    @test typeof(fit) === typeof(other)
+    @test logjoint(fit.model, Xoshiro(2)) ≈
           log(binomial(10, 5)*binomial(10, 7)/(21*binomial(20, 12)))
+    @test logjoint(other.model, Xoshiro(2)) ≈ log(10*45/(21*binomial(20, 3)))
 end
 
 @testset "Posterior laws and normalizers" begin
@@ -224,8 +228,17 @@ end
     small, draw = marginalize(m)
     v = VarNamedTuple(a=3.0)
     @test loglikelihood(small, v) ≈ log(3*4*2/(5*6*7))
-    @test draw(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(5.0, 3.0))
     @test_throws ArgumentError posterior(m)
+
+    # Refit the same model with different observations. The sampler can
+    # reuse compiled methods while each fit owns both of its summaries.
+    other, restore = marginalize(hierarchical([0, 0]))
+    @test typeof(other) === typeof(small)
+    @test typeof(restore) === typeof(draw)
+    @test loglikelihood(other, v) ≈ log(2*3/(5*6))
+    @test restore(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(3.0, 4.0))
+    @test loglikelihood(deepcopy(small), v) ≈ log(3*4*2/(5*6*7))
+    @test draw(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(5.0, 3.0))
 
     @wren function lines(y, g, x)
         t ~ Exponential()
