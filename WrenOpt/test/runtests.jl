@@ -437,6 +437,28 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test optimize_model(unsafe) === unsafe
     end
 
+    @testset "Nested risk sets" begin
+        @wren function risks(R)
+            @iid η ~ Normal() size=size(R, 2)
+            @addloglikelihood -sum(log.(R * exp.(η)))
+        end
+        R = [0.0 1 1 0; 1 1 1 1; 0 0 1 0; 0 1 1 0]
+        m = risks(R)
+        fast = check_model(m; backends=ALL_BACKENDS)
+        @test_throws DimensionMismatch loglikelihood(fast, VarNamedTuple(η=zeros(5)))
+        for i in (1, 3)
+            η = zeros(4)
+            η[i] = 1000
+            p = VarNamedTuple(; η)
+            @test isequal(loglikelihood(fast, p), loglikelihood(m, p))
+        end
+        R[4, :] = [1, 0, 1, 0]
+        @test WrenOpt.nested_risks(R) === nothing
+        m = risks(R)
+        p = VarNamedTuple(η=[-2.0, 1.0, -0.5, 0.4])
+        @test logjoint(optimize_model(m), p) ≈ logjoint(m, p)
+    end
+
     @testset "Event counts and risk sets" begin
         @wren function durations(t, d)
             r ~ Exponential()

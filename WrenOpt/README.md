@@ -727,6 +727,12 @@ In a Cox model with a fixed risk matrix `R`, tied events can repeat rows of `R`.
 The term `sum(log.(R * exp.(η)))` can use one row per distinct risk set and weight each log denominator by its multiplicity.
 This preserves the model's treatment of ties.
 
+If the sets are nested, the same term can use a running sum even when every event time differs.
+WrenOpt orders subjects by the number of sets that contain them. It verifies that every row selects a prefix of that order.
+Each new subject then contributes one hazard to the sum. Tied events share a denominator.
+The scan preserves the overflow behavior of the original matrix product, including zero times an infinite hazard.
+A few distinct sets can cost less as a short matrix product. Nonnested rows still qualify for the repeated-row rule.
+
 ## Exact inference
 
 Two optional calls use the relationship between a prior and its likelihood.

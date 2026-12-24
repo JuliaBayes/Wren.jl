@@ -318,11 +318,62 @@ function risk_sum(scope, product)
     R isa Matrix{Float64} && a isa Symbol && parameter_shape(scope, a) == (size(R, 2),) ||
         return nothing
     all(x -> iszero(x) || isone(x), R) || return nothing
+    plan = nested_risks(R)
+    if plan !== nothing && (length(plan.ends) > 16 || 2 * length(plan.ends) > size(R, 1))
+        return :($risk_scan($a, $(QuoteNode(plan))))
+    end
     sets = group_statistics(rows -> (; n=length(rows)), eachrow(R))
     sets === nothing && return nothing
     risk = QuoteNode(stack(sets.labels; dims=1))
     counts = QuoteNode(getproperty.(sets.stats, :n))
     return :($sum($counts .* $log.($risk * $exp.($a))))
+end
+
+# If the sets are nested, the most frequent columns must come first.
+# Prove that every row is a prefix in this order before discarding R.
+function nested_risks(R)
+    m, n = size(R)
+    min(m, n) >= 3 || return nothing
+    order = sortperm(vec(sum(R; dims=1)); rev=true)
+    lengths = zeros(Int, m)
+    for (j, col) in pairs(order), i in axes(R, 1)
+        iszero(R[i, col]) && continue
+        lengths[i] == j-1 || return nothing
+        lengths[i] = j
+    end
+    any(iszero, lengths) && return nothing
+    counts = zeros(Int, n)
+    for k in lengths
+        counts[k] += 1
+    end
+    ends = findall(!iszero, counts)
+    length(ends) >= 3 || return nothing
+    return (; order, ends, counts=counts[ends])
+end
+
+function risk_scan(η, s)
+    axes(η) == axes(s.order) || throw(DimensionMismatch("risk matrix and hazards disagree"))
+    if !WD.within_compile()
+        total = value = zero(promote_type(Float64, eltype(η)))
+        k = 1
+        for (i, col) in pairs(s.order)
+            rate = exp(η[col])
+            i > first(s.ends) && !isfinite(rate) && return oftype(value, NaN)
+            total += rate
+            if k <= length(s.ends) && i == s.ends[k]
+                value += s.counts[k] * log(total)
+                k += 1
+            end
+        end
+        return value
+    end
+    rates = exp.(η[s.order]) .* 1.0
+    # A nonfinite hazard excluded from even one row gives 0 * Inf or
+    # 0 * NaN in the original matrix product. Keep that domain boundary.
+    valid = all(isfinite, rates[(first(s.ends)+1):end])
+    totals = cumsum(rates)
+    value = sum(log.(totals[s.ends]) .* s.counts)
+    return ifelse(valid, value, oftype(value, NaN))
 end
 
 # Follow the array operand of each affine broadcast. A scalar on the left of
