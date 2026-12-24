@@ -203,8 +203,8 @@ However, if we check the original array passed into the model, we can see that i
 x_original
 ```
 
-When a parent constructs a submodel on every evaluation, copying a large array of observations each time can be expensive.
-Use [`nocopy`](@ref) to let the submodel reuse the parent's copy.
+While very safe, copying all the arguments at model construction time comes back to bite us if we have to construct a submodel on each model evaluation—we're suddently copying a (potentially large) array of observations many times!
+To disable this behaviour, use [`nocopy`](@ref); it instructs the submodel to reuse the copies that were created when we constructed the parent model.
 
 ```@example using-models
 @wren function measurements(y, μ)
