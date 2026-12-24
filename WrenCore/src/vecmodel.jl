@@ -385,12 +385,25 @@ _copied_args(vm::VecModel) = _copied_args(vm.model)
 # overloaded in EnzymeExt as it depends on runtime activity error which isn't in Core
 _handle_enzyme(@nospecialize(vm::VecModel)) = vm
 
-# Create a copy of a VecModel with its own model arguments and a deepcopied adprep. This is
+# Create a copy of a VecModel with its own model arguments and AD preparation. This is
 # necessary for multithreaded sampling because models may write into their arguments, and
 # AD preparation objects are not thread-safe.
 # https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading
 function _copy_for_thread(vm::VecModel)
     model = _copy_for_thread(vm.model)
+    sample = copy(vm.sample)
+    # Copying a view passed via nocopy can change its type. DI prepares gradients
+    # for the original argument types, so prepare again if they changed.
+    if vm.adprep isa DI.Prep && typeof(model) !== typeof(vm.model)
+        return VecModel(
+            model,
+            vm.adtype,
+            vm.lp_function,
+            vm.parameter_space,
+            vm.vecinfo,
+            sample,
+        )
+    end
     f = vm.lp_func
     lp_func = _VecModelLP(
         model.evaluation_fn,
@@ -413,7 +426,7 @@ function _copy_for_thread(vm::VecModel)
         vm.dimension,
         lp_func,
         deepcopy(vm.adprep),
-        copy(vm.sample),
+        sample,
     )
 end
 

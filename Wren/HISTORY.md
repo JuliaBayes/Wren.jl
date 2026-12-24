@@ -1,3 +1,7 @@
+# 0.3.4
+
+Re-export `nocopy` from WrenCore. (#383)
+
 # 0.3.3
 
 Documentation updates only.

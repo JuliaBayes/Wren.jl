@@ -9,6 +9,9 @@ using Chairmarks
 using Test
 using Random: Xoshiro
 
+@wren function paired_args(x; y)
+    return (x, y)
+end
 
 @testset "aliasing.jl" begin
     @testset "type stability of _dealias" begin
@@ -62,6 +65,20 @@ using Random: Xoshiro
             # read-only.
             @test x == xcopy
         end
+    end
+
+    @testset "nocopy shares only the marked argument" begin
+        @wren function outer(data)
+            return child ~ paired_args(data; y=nocopy(data))
+        end
+
+        data = view([1.0, 2.0], 1:1)
+        model = outer(nocopy(data))
+        copied, shared = return_value(model)
+        @test shared === data
+        shared[1] = 3.0
+        @test data[1] == 3.0
+        @test copied[1] == 1.0
     end
 
     @testset "model evaluation doesn't usually copy args" begin

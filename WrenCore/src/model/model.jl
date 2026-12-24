@@ -91,6 +91,22 @@ Return the model's statements as a `Vector`.
 """
 _model_stmts(model::Model) = model.stmts.stmts
 
+struct NoCopy{T}
+    value::T
+end
+
+"""
+    nocopy(x)
+
+Pass `x` directly to a model without copying it at construction, e.g.
+`inner(nocopy(data), μ)`. The model and caller share `x`, so mutations are visible
+to both. Wren still makes the copies needed for Enzyme gradients.
+
+Julia dispatches on the wrapper before Wren unwraps it, so an argument declared
+`data::Matrix` will reject `nocopy(data)`.
+"""
+nocopy(x) = NoCopy(x)
+
 """
     _dealias
 
@@ -115,6 +131,7 @@ _can_shallow_copy_elements(::Type{T}) where {T} =
     isbitstype(T) ||
     (isconcretetype(T) && !ismutabletype(T) && Base.datatype_pointerfree(T))
 _dealias(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
+_dealias(v::NoCopy) = v.value
 # Models contain `Module`s, which can't be deepcopied by default (see the
 # `Base.deepcopy_internal` method for `Model`). It is currently my belief that models
 # should be immutable (or at least pretend to be), and thus we should not need to deepcopy
