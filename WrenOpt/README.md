@@ -195,6 +195,20 @@ noise scale when available or estimates it from pooled residuals. It chooses
 once before sampling. This is a heuristic. Compare effective samples per
 second on your model.
 
+### Correlated regression coefficients
+
+When columns of `X` almost agree, the data can constrain a sum of coefficients much more tightly than their difference.
+NUTS may need many small steps to move along the difference. With independent standard Normal slopes, aggressive mode
+can rotate the slope vector once using the small triangular factor from the regression QR.
+
+Let `s` and `V` be the singular values and right singular vectors of that factor. The sampler uses `z`, with
+`b = V * (width .* z)` and `width = σ₀ ./ hypot.(σ₀, s)`. A fixed noise estimate `σ₀` sets the units.
+The score includes `sum(log, width)` and uses the original coefficients, prior and actual noise.
+When the noise is unknown, the residual gives a scale estimate only. A poor estimate can cost sampling efficiency.
+
+WrenOpt skips this rotation for nearly equal widths and severely ill-conditioned maps.
+Transfer draws by name. One sampler coordinate can now contribute to several coefficients.
+
 ### Indexed Normal draws
 
 The same change of variables applies when the mean is the previous state.
@@ -430,13 +444,22 @@ fast = optimize_model(trend(x, sin.(x)))
 
 Sampling still uses the original constructors and random draws. A tracked distribution keeps its type.
 For scalar Normal, LogNormal, Exponential, Laplace and Cauchy sites, WrenOpt can use WrenDists when scoring a parameter vector.
-For independent observations with shared Float64 parameters it can also summarize Gamma, Beta, Poisson and Categorical data.
+Independent Float64 likelihoods can also use Gamma, Beta, Poisson, Categorical, Binomial, Geometric and NegativeBinomial summaries.
+For example, repeated NegativeBinomial counts share the same factors of the dispersion parameter.
+The count rules require integer observations. Unsupported boundaries retain the source package's mass function.
 Bernoulli counts keep the original mass function because Distributions rounds `1 - p` before taking its logarithm.
 
 On the CPU the original constructor checks the parameters. Zero Normal scales, other precisions and extreme counts keep the original density.
 For example, a zero scale represents a point mass. A sum of squared residuals cannot distinguish all the cases that matter there.
 For traced numbers WrenOpt can construct the native law directly when it can establish support from the model, as for `s` above.
 Unsupported calls keep their original code and backend requirements.
+
+For a finite Gaussian mixture, spell out the vector of component laws. For example, use
+`@observe @iid y ~ D.MixtureModel([D.Normal(m, s), D.Normal(-m, 1.0)], [p, 1-p])`.
+The native Float64 score computes each component's log weight and normalizer once per proposal.
+It combines the components on the log scale and can score repeated observations once per distinct value.
+A zero probability or singular component keeps the original score. An arbitrary component constructor can run user code,
+so WrenOpt leaves that form alone.
 
 ### Custom exponential families
 
@@ -517,7 +540,7 @@ It can also sign the columns of a binary logistic regression using the observed 
 | `Normal(μ[g[i]], σ * e[i])`                 | Each group needs only a precision-weighted mean, a residual and normalization terms. The errors can differ within a group.                                                             |
 | `a[g] .+ b[g] .* x`                         | Center both variables within groups. Constant covariates contribute no slope residual. Either coefficient can be shared.                                                               |
 | `a[g] .+ X * β`                             | Consecutive labels from 1 and at least twice as many rows as groups. One QR factor handles within-group deviations. Only the means need the intercepts.                                |
-| `a[g] .+ b[h]`                              | Equal frequencies for every pair make the two centered effects orthogonal.                                                                                                             |
+| `a[g] .+ b[h]`                              | Equal counts allow separate row and column summaries. For uneven replication, store counts and means only for observed pairs and pool the within-pair residuals.                       |
 | `@track a = μ .+ τ .* z`                    | A native grouped likelihood can read one effect at a time while tracking still returns the full vector.                                                                                |
 
 In a [conditional AR(p) model](src/series.jl), a loop over `t = (p+1):length(y)` can use the first `p` observations as history.
@@ -574,6 +597,21 @@ The [factor rule](src/factors.jl) replaces a large factorization with one over t
 The native rule requires a positive shift large enough to resolve in Float64.
 Reactant can use an equivalent least squares problem for up to eight factors.
 
+### Gaussian process covariances
+
+A regularly spaced grid has many more pairs of inputs than distinct distances.
+For a fixed matrix of squared distances, WrenOpt can recognize a helper of this form.
+
+```julia
+covariance(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
+```
+
+The native Float64 rule checks the helper's operations and bindings without executing it.
+It evaluates the kernel on distinct distances and restores the original matrix order.
+Two such kernels added with `.+` can share the same lookup.
+The diagonal adjustment, Cholesky factorization and any check for factorization failure stay in the model.
+Expect little gain when the factorization dominates or the distances rarely repeat.
+
 ### Fixed selection matrices
 
 For fixed `C`, a column with a single one selects a column of `A` in `A * C`.
@@ -619,6 +657,12 @@ Each observation site can score a `Vector{Float64}` or `Vector{Int}`.
 For independent sequences, use a loop such as `for i in eachindex(lengths)` with a conditioned site `y[i] ~ ...`.
 The filter restarts from the initial probabilities for each sequence. Concatenating the data would instead add a transition between sequences.
 
+With a shared `h` and `y[i] ~ h`, the native WrenDists categorical filter can also reuse common histories.
+For example, `[1, 2]`, `[1, 2, 1]` and `[1, 2, 2]` share their first two updates.
+A prefix tree stores the order of the updates. Each proposal computes new probabilities and a cumulative score at each node.
+Every sequence contributes its terminal score, including duplicates.
+This requires a single conditioned panel of integer vectors and enough shared prefixes to halve the number of updates.
+
 The site can use the HMM directly. A wrapper can also delegate its entire score to `logdensityof(d.hmm, y)`
 or `logdensityof(make_hmm(d), y)` when the helper constructs the HMM. WrenOpt preserves the helper call and the wrapper's sampling law.
 The concrete HMM type and state count determine which score runs. A changed model alone does not establish a speedup.
@@ -647,6 +691,17 @@ The [simplifier](src/simplify.jl) applies these identities to likelihood terms. 
 
 A penalty can span several assignments. WrenOpt checks shapes and removes single-use intermediates in reverse order.
 A return, a second reader or a possible error keeps the work. Separate arrays, sample sites and the implicit return stay distinct.
+
+### Survival likelihoods
+
+For a constant hazard `r`, the log likelihood `sum(event .* log(r) .- r .* time)` needs an event count and total time at risk.
+For log rates `z = a[group]`, the corresponding sum `sum(event .* z .- time .* exp.(z))` needs those totals per group.
+Censored observations contribute exposure even when the event flag is zero.
+The durations can be fixed positive times or differences `stop .- start`.
+
+In a Cox model with a fixed risk matrix `R`, tied events can repeat rows of `R`.
+The term `sum(log.(R * exp.(η)))` can use one row per distinct risk set and weight each log denominator by its multiplicity.
+This preserves the model's treatment of ties.
 
 ## Exact inference
 
@@ -733,6 +788,30 @@ order within each chain, using the same RNG as a loop over individual draws.
 The new chain keeps the iteration and chain labels. It contains the original
 model's parameters, tracked quantities, return values and log scores. Read
 sampler diagnostics from `chain`, since NUTS sampled the smaller model.
+
+### Integrate a Gaussian random walk
+
+```julia
+@wren function noisy_walk(y)
+    q ~ Exponential()
+    r ~ Exponential()
+    @iid step ~ Normal() size=length(y)
+    state = cumsum(q .* step)
+    @batch for i in eachindex(y)
+        @observe y[i] ~ Normal(state[i], r)
+    end
+    return state
+end
+
+model = noisy_walk([0.2, 0.7, -0.5, 0.4])
+small, reconstruct = marginalize(model, :step)
+```
+
+A scalar Kalman filter scores each observation given its predecessors. The marginal sampler sees only `q` and `r`.
+For a retained draw, `reconstruct(rng, draw)` samples the steps jointly in reverse time, conditional on all observations.
+This also works for `step ~ Normal(0, q)` in an `@iid` site followed by `cumsum(step)`.
+The steps must feed only the walk, and the walk must feed one Gaussian observation per step.
+Use `optimize_model` to retain the original parameter sites. Only `marginalize` removes the steps.
 
 ### Which relationships can WrenOpt use?
 
