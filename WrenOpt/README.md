@@ -908,6 +908,12 @@ Reconstruction draws the Gaussian coefficients jointly given each retained draw 
 The rule accepts fixed scalar and iid Normal priors and `MvNormalScale` with a fixed diagonal scale.
 A coefficient that also enters another score stays in the model. Requesting its removal explicitly raises an error.
 
+A likelihood can sit inside a top-level `if !prior_only` when `prior_only` is a fixed Boolean model argument.
+`marginalize` follows the selected branch before it counts uses of each coefficient.
+In the PosteriorDB Diamonds model this removes 24 Gaussian slopes. NUTS samples the intercept and noise scale.
+Reconstruction recovers the slopes and the intercept on the original predictor scale.
+A switch that depends on a sampled value cannot select a fixed likelihood.
+
 ### Integrate population means in a grouped regression
 
 Suppose group intercepts and slopes follow Normal distributions with separate population means.

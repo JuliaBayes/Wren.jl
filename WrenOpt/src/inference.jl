@@ -1,5 +1,28 @@
-function inference_sites(model)
+# A fixed model argument can switch a whole likelihood on or off. Select
+# its branch before building the use lists. Check the switch again after
+# scanning the selected code, since a local assignment can rebind the flag.
+function inference_sites(model; specialize=false)
     original = original_statements(model)
+    switches = Pair{Any,Bool}[]
+    if specialize && any(s -> isexpr(s, :if), original)
+        scope = Scope(; model.mod, model.args, model.conditioned)
+        selected = empty(original)
+        for stmt in original
+            if !isexpr(stmt, :if)
+                push!(selected, stmt)
+                continue
+            end
+            condition = first(stmt.args)
+            value = fixed_switch(scope, condition)
+            value isa Bool || throw(ArgumentError("expected a fixed likelihood switch"))
+            push!(switches, condition => value)
+            !value && length(stmt.args) == 2 && continue
+            body = stmt.args[value ? 2 : 3]
+            isexpr(body, :block) || throw(ArgumentError("unsupported branch"))
+            append!(selected, body.args)
+        end
+        original = selected
+    end
     stmts = original
     if any(independent_batch, original)
         stmts = empty(original)
@@ -9,6 +32,8 @@ function inference_sites(model)
     end
     scope = analyze(model.mod, model.args, model.conditioned, stmts)
     scope === nothing && throw(ArgumentError("cannot prove the model's dependencies"))
+    all(pair -> fixed_switch(scope, first(pair)) === last(pair), switches) ||
+        throw(ArgumentError("ambiguous likelihood switch"))
     priors = Dict{Symbol,NamedTuple}()
     data = Dict{Int,NamedTuple}()
     uses = Dict{Symbol,Vector{Int}}()
@@ -227,7 +252,7 @@ the original parameters, tracked quantities, return values and scores.
 function marginalize(model::Model, names::Symbol...)
     panel = panel_marginal(model, names)
     panel === nothing || return panel
-    graph = inference_sites(model)
+    graph = inference_sites(model; specialize=true)
     (; stmts, priors, data) = graph
     retained = copy(stmts)
     draws = Sample[]

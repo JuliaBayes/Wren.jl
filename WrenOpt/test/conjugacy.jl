@@ -305,6 +305,44 @@ end
     check_marginal(small)
 end
 
+@testset "Gaussian regression behind a fixed switch" begin
+    @wren function guarded(y, X, prior_only)
+        @iid b ~ Normal() size=size(X, 2)
+        a ~ TDist(3.0)
+        σ ~ HalfTDist(3.0)
+        @track intercept = a - sum(b)
+        if !prior_only
+            μ = a .+ X * b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+        end
+        return nothing
+    end
+    x = collect(-5.0:5.0)
+    X = hcat(x, sin.(x))
+    y = cos.(x)
+    m = guarded(y, X, false)
+    small, draw = marginalize(m)
+    v = VarNamedTuple(a=0.25, σ=0.5)
+    C = X * X' + 0.25I
+    expected = MvNormalScale(fill(0.25, length(y)), cholesky(Symmetric(C)).L)
+    @test loglikelihood(small, v) ≈ logdensityof(expected, y)
+    full = draw(Xoshiro(2), v)
+    @test tracked_quantities(m, full)[@vn(intercept)] ≈ 0.25 - sum(full[@vn(b)])
+    check_marginal(small; point=[0.25, log(0.5)])
+    @test_throws ArgumentError marginalize(guarded(y, X, true))
+
+    @wren function rebound(y, active)
+        μ ~ Normal()
+        active = μ > 0
+        if active
+            @observe @iid y ~ Normal(μ)
+        end
+    end
+    @test_throws ArgumentError marginalize(rebound(y, true))
+end
+
 @testset "Gaussian regression with flat priors" begin
     @wren function regression(y, X)
         @iid β ~ Flat() size=size(X, 2)
