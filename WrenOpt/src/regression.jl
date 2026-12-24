@@ -10,6 +10,9 @@ function parameter_shape(scope, name)
     haskey(scope.conditioned, name) && return data_shape(scope.conditioned[name])
     # An earlier read can still refer to the argument before the sample binds it.
     haskey(scope.args, name) && return nothing
+    if sample isa Sample && sample.rhs isa Symbol && !haskey(scope.writes, sample.rhs)
+        scalar_prior(get(scope.args, sample.rhs, nothing)) && return ()
+    end
     info = site_call(scope, sample)
     info === nothing && return nothing
     return info.D <: WD.UnivariateDist ? info.shape : nothing

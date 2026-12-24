@@ -908,6 +908,13 @@ end
     end
 
     @testset "Conditioning and implicit returns" begin
+        @wren function tosses(prior)
+            p ~ prior
+            @iid y ~ Bernoulli(p) size=4
+        end
+        pool = tosses(Beta(2.0, 3.0)) | (; y=BitVector([true, false, false, true]))
+        check_model(pool; backends=(DEFAULT_AD,))
+
         @wren function draws(n)
             m ~ Normal()
             y ~ iid(Normal(m), n)

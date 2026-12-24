@@ -389,6 +389,23 @@ For varying log scales, WrenOpt uses the following rules.
 | LogNormal                                                           | Log observations, residuals and log Jacobian |
 | Gamma and InverseGamma with a shared shape                          | Log observations                             |
 
+### Priors passed as arguments
+
+You can pass a scalar prior into the model. WrenOpt leaves the prior and its transform alone.
+For example, the only data needed to score these tosses are the numbers of heads and tails.
+
+```julia
+@wren function tosses(prior, n)
+    p ~ prior
+    @iid y ~ Bernoulli(p) size=n
+end
+
+data = Bool[true, false, false, true]
+fast = optimize_model(tosses(Beta(2.0, 3.0), length(data)) | (; y=data))
+```
+
+WrenOpt recognizes univariate priors from WrenDists with plain numeric fields.
+
 ### Custom exponential families
 
 For independent observations with a shared parameter, an exponential family has log likelihood

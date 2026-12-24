@@ -22,6 +22,14 @@ Base.@kwdef struct Scope
 end
 
 plain_data(x) = x isa DataNumber || (x isa DataArray && isconcretetype(eltype(x)))
+# A scalar prior with numeric fields cannot alias the observation arrays.
+# Keep the prior itself in the model, including its sampling and transform.
+scalar_prior(x) = false
+scalar_prior(x::WD.UnivariateDist) =
+    parentmodule(typeof(x)) === WD &&
+    isbits(x) &&
+    all(t -> t <: DataNumber, fieldtypes(typeof(x)))
+plain_argument(x) = plain_data(x) || scalar_prior(x)
 plain_observations(x) = plain_data(x)
 plain_observations(x::NamedTuple) = all(plain_observations, values(x))
 
@@ -47,7 +55,7 @@ function analyze(
     early_return=false,
 )
     plain = all(plain_data, values(conditioned))
-    partial || (plain && all(plain_data, values(args))) || return nothing
+    partial || (plain && all(plain_argument, values(args))) || return nothing
     # Unknown conditioned objects may not support copying. They and any
     # potentially aliased observations remain on the original path.
     nested = plain || plain_observations(conditioned)
@@ -114,7 +122,12 @@ function independent_statements(model, stmts)
         uncertain = any(i -> unparsed[i], indices)
         if haskey(args, name) || haskey(conditioned, name)
             value = haskey(conditioned, name) ? conditioned[name] : args[name]
-            if !plain_data(value)
+            if !uncertain &&
+               !haskey(conditioned, name) &&
+               scalar_prior(value) &&
+               !haskey(scope.writes, name)
+                continue
+            elseif !plain_data(value)
                 blocked[indices] .= true
             elseif !uncertain && value isa DataNumber && !haskey(scope.writes, name)
                 continue
