@@ -41,6 +41,7 @@ function panel_data(y, time, unit, group, membership, t, k)
         offsets,
         contrasts,
         eye=Matrix{Float64}(I, t, t),
+        rotation=panel_rotation(counts, origins, offsets, contrasts),
     )
 end
 
@@ -98,7 +99,119 @@ function panel_system(::Type{T}, C, R, s, g, μ, τ, variance) where {T}
     return V, F, Y
 end
 
+# Rotate the constant time direction to the last coordinate. A random
+# intercept now changes only the last Cholesky pivot. The contrasts share
+# one factor, and the group means need one factor per distinct group size.
+function panel_rotation(counts, origins, offsets, contrasts)
+    t, k = size(origins)
+    sizes = unique(counts)
+    repeated = findall(>(1), counts)
+    isempty(repeated) && return nothing
+    length(sizes) < k || return nothing
+    v = ones(t)
+    v[end] += sqrt(t)
+    Q = I - (2/dot(v, v)) .* (v*v')
+    Q[end, :] .*= -1
+    sets = [findall(==(n), counts) for n in sizes]
+    cols = [1:min(t, counts[g]) for g in repeated]
+    ids = reduce(vcat, [fill(g, length(j)) for (g, j) in zip(repeated, cols)])
+    W = Q*hcat((contrasts[:, j, g] for (g, j) in zip(repeated, cols))...)
+    origin = origins[1, :]
+    M = Q*((origins .- transpose(origin)) .+ offsets)
+    all(isfinite, M) && all(isfinite, W) || return nothing
+    return (; Q, sets, ids, W, M, origin)
+end
+
+# A rotation can hide an independent, low-variance coordinate in roundoff.
+# Even a successful Cholesky then needs the original coordinates.
+function panel_factor(A)
+    f = cholesky(Symmetric(A); check=false)
+    issuccess(f) || return nothing
+    lo, hi = extrema(diag(f.L))
+    lo > sqrt(size(A, 1)*eps(Float64))*hi || return nothing
+    return f.L
+end
+
+function rotated_panel(s, μ, σ, τ, unit, group, U, B)
+    (; Q, sets, ids, W, M, origin) = s.rotation
+    t, k = size(M)
+    X, A = Q*U[1:t, :], Q*B[1:t, :]
+    C = X*transpose(X) + σ^2*s.eye
+    R = A*transpose(A)
+    T = promote_type(
+        eltype(C),
+        eltype(R),
+        eltype(unit),
+        typeof(μ),
+        typeof(τ),
+        typeof(group),
+    )
+    R = convert(Matrix{T}, R)
+    R[t, t] += t*group^2
+    # Roundoff can make the base singular even when adding the unit
+    # intercept gives a valid covariance. Retry with full matrices then.
+    L = panel_factor(C)
+    L === nothing && return nothing
+    # Solve the last row without dividing by the unshifted pivot.
+    pivot = L[t, t]
+    L[t, t] = 1
+    Y = L\W
+    cost = zero(T)
+    det = t*WD.log2π + 2sum(log, diag(L))
+    for g in 1:k
+        sd = hypot(pivot, sqrt(t)*unit[g])
+        cost += (s.counts[g]-1)*(det + 2log(sd))
+    end
+    for j in axes(Y, 2)
+        for i in 1:(t-1)
+            cost += abs2(Y[i, j])
+        end
+        sd = hypot(pivot, sqrt(t)*unit[ids[j]])
+        cost += abs2(Y[t, j]/sd)
+    end
+    Z = zeros(T, t*k, t)
+    residual = zeros(T, t*k, 1)
+    for gs in sets
+        n = s.counts[first(gs)]
+        # Fill one system per size without temporary scaled matrices.
+        system = similar(R)
+        for i in eachindex(system)
+            system[i] = C[i]+n*R[i]
+        end
+        F = panel_factor(system)
+        F === nothing && return nothing
+        pivot = F[t, t]
+        F[t, t] = 1
+        rhs = zeros(T, t, t+length(gs))
+        for i in 1:t
+            rhs[i, i] = τ*sqrt(n)
+        end
+        for (j, g) in pairs(gs), i in 1:t
+            rhs[i, t+j] = sqrt(n)*(i == t ? M[i, g]+sqrt(t)*(origin[g]-μ) : M[i, g])
+        end
+        out = F\rhs
+        cost += length(gs)*2sum(log, diag(F))
+        for (j, g) in pairs(gs)
+            sd = hypot(pivot, sqrt(t)*unit[g])
+            cost += 2log(sd)
+            for i in 1:t
+                factor = i == t ? inv(sd) : one(T)
+                row = (g-1)*t+i
+                for c in 1:t
+                    Z[row, c] = out[i, c]*factor
+                end
+                residual[row, 1] = out[i, t+j]*factor
+            end
+        end
+    end
+    return gram_score(residual, 0.0, transpose(Z), 1.0)-cost/2
+end
+
 function panel_score(s, μ, σ, τ, unit, group, U, B)
+    if s.rotation !== nothing && !WD.within_compile()
+        value = rotated_panel(s, μ, σ, τ, unit, group, U, B)
+        value === nothing || return value
+    end
     C, R = panel_covariances(s, σ, group, U, B)
     t, k = size(s.origins)
     T = promote_type(eltype(C), eltype(R), eltype(unit), typeof(μ), typeof(τ))

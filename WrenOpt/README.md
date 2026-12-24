@@ -873,6 +873,11 @@ restored = reconstruct(rng, chain)
 Subtracting the mean cancels the group and time effects. Only the means still depend on the shared time effect.
 WrenOpt integrates it with a Gaussian regression over the means. It keeps all density constants and the original covariance checks.
 
+On the CPU, groups of equal size can share a factor even when their unit intercept scales differ.
+A rotation puts the constant time direction last. Changing the intercept variance then changes only the last Cholesky pivot.
+WrenOpt factors the contrast covariance once and the mean covariance once per distinct group size.
+Reactant and poorly conditioned rotations use the separate group solves.
+
 The model must use five independent standard Normal arrays. Two matrix products form the paths.
 The unit intercept scale varies by group. The group, time and measurement scales are scalar.
 Each unit needs exactly one reading per observed time, with consistent group labels.

@@ -480,9 +480,9 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
     @testset "Nested Gaussian paths" begin
         @wren function paths(y, time, unit, group, membership, X, Z, width)
-            @iid u ~ Normal() size=(3, 3)
+            @iid u ~ Normal() size=(3, length(membership))
             @iid b ~ Normal() size=(3, 2)
-            @iid a ~ Normal() size=3
+            @iid a ~ Normal() size=length(membership)
             @iid d ~ Normal() size=2
             @iid e ~ Normal() size=2
             μ ~ Normal()
@@ -553,6 +553,32 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test_throws ArgumentError marginalize(build(time, group, [0.6, 0.6]))
         @test_throws ArgumentError marginalize(m, :a)
         check_marginal(reduced)
+
+        # Equal group sizes share a factor even with unequal intercept scales.
+        ids = [2, 1, 2, 1]
+        ts, us = repeat(1:2, 4), repeat(1:4; inner=2)
+        obs = [y; 0.1; 0.4]
+        function repeated_paths(X, σ)
+            full = paths(obs, ts, us, ids[us], ids, X, Z, 0.6)
+            reduced, _ = marginalize(full)
+            K = map(CartesianIndices((8, 8))) do index
+                i, j = Tuple(index)
+                a, b = ts[i], ts[j]
+                u, v = us[i], us[j]
+                g = ids[u]
+                return (i == j)*σ^2 +
+                       (a == b)*τ^2 +
+                       (u == v)*((X*X')[a, b]+scales[g]^2) +
+                       (g == ids[v])*((Z*Z')[a, b]+0.6^2)
+            end
+            law = MvNormalScale(fill(μ, 8), cholesky(Symmetric(K)).L)
+            @test loglikelihood(reduced, VarNamedTuple(; μ, σ, τ, scales)) ≈
+                  logdensityof(law, obs)
+            return reduced
+        end
+        check_marginal(repeated_paths(X, σ))
+        # The unit intercept restores the missing constant direction.
+        repeated_paths([1.0 0 0; -1.0 0 0; 0 0 1.0], 1e-200)
     end
 
     @testset "Gaussian walk marginal" begin
