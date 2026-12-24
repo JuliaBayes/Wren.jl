@@ -172,6 +172,43 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false
 end
 
 @testset "WrenOpt" begin
+    @testset "Correlated regression coefficients" begin
+        @wren function slopes(X, y)
+            @iid b ~ Normal(0.0, 1.0) size=size(X, 2)
+            σ ~ Exponential()
+            @track delta = b[1] - b[2]
+            μ = X * b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+            return b
+        end
+        x = collect(1.0:12.0)
+        model = slopes(hcat(x, x .+ sin.(x)), cos.(x))
+        point = VarNamedTuple(b=[0.6, -0.5], σ=0.3)
+        fast = optimize_model(model; aggressive=true)
+        ref = VecModel(model, AutoForwardDiff(); latent_source=FromValues(point))
+        plain = VecModel(fast, nothing; latent_source=FromValues(point))
+        z = plain.sample
+        @test z != ref.sample
+        @test typeof(return_value(plain, Float32.(z))) ===
+              typeof(return_value(ref, Float32.(ref.sample)))
+        src = FromValues(VarNamedTuple(), WrenCore.FromVector(z, plain.vecinfo))
+        @test parameters(fast, src)[@vn(b)] ≈ point[@vn(b)]
+        @test tracked_quantities(simulate(plain, z))[@vn(delta)] ≈ 1.1
+        # Recover the linear map independently from basis vectors.
+        V = hcat(return_value(plain, [1.0, 0.0, 0.0]), return_value(plain, [0.0, 1.0, 0.0]))
+        target(u) = lp(ref, [V * u[1:2]; u[3]]) + log(abs(V[1, 1]*V[2, 2]-V[1, 2]*V[2, 1]))
+        for ad in (DEFAULT_AD, REACTANT_AD)
+            vm = VecModel(fast, ad; latent_source=FromValues(point))
+            for u in (z, z .+ 0.2)
+                score, grad = lp_and_grad(vm, u)
+                @test score ≈ target(u)
+                @test grad ≈ ForwardDiff.gradient(target, u)
+            end
+        end
+    end
+
     include("conjugacy.jl")
 
     @testset "Likelihoods up to a constant" begin

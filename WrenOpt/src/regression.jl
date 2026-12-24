@@ -56,6 +56,7 @@ function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
         end
     end
     if plan !== nothing
+        scope.aggressive && plan.guard === true && plan_rotation!(scope, plan.args, σ)
         value = :($kernel($(plan.args...), $σ))
         widths === nothing || scope.drop_constants || (jac += sum(log, widths))
         iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
@@ -81,6 +82,31 @@ function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
     value = :($intercept_score($(QuoteNode(stats)), $β, $a, $σ))
     guard = :($wide_slope($β) && $a isa $AbstractVector && $wide_slope($a))
     return (; value, guard)
+end
+
+# Use the small QR factor, not the tall design, to find the principal axes.
+# A residual estimate sets the units only. The likelihood still uses the
+# sampled noise and the original prior even for a poor estimate.
+function plan_rotation!(scope, args, σ)
+    stats, name, intercept = args
+    name isa Symbol && scope.groups !== nothing && !haskey(scope.groups, name) || return
+    prior = get(scope.samples, name, nothing)
+    prior isa IID && distribution(scope, prior.tilde.rhs) === WD.Normal || return
+    params = prior.tilde.rhs.args
+    length(params) <= 3 || return
+    length(params) >= 2 && !(fixed(scope, params[2]) in (0, 0.0)) && return
+    length(params) == 3 && !(fixed(scope, params[3]) in (1, 1.0)) && return
+    (; R, n) = stats.value
+    p = size(R, 2) - (intercept === nothing ? 1 : 2)
+    p > 1 && parameter_shape(scope, name) == (p,) || return
+    noise = fixed(scope, σ)
+    noise === nothing && (noise = abs(R[end, end]) / sqrt(n - size(R, 2) + 1))
+    noise isa Float64 && positive_scale(noise) || return
+    _, s, V = svd(R[1:p, 1:p])
+    width = noise ./ hypot.(noise, s)
+    # Skip nearly isotropic blocks and poorly resolved inverse transforms.
+    sqrt(eps(Float32)) < first(width) / last(width) < 0.25 || return
+    scope.groups[name] = (; rotation=(; V, width, jac=sum(log, width)))
 end
 
 function weighted_mean_score(scope, expr, idx, y, widths, σ)

@@ -106,6 +106,10 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         stmt = WrenCore._with_rhs(stmt, rhs)
     elseif stmt isa Sample &&
            isexpr(stmt.rhs, :call) &&
+           first(stmt.rhs.args) === RotatedNormal
+        active = true
+    elseif stmt isa Sample &&
+           isexpr(stmt.rhs, :call) &&
            first(stmt.rhs.args) === SimplexColumns
         active = :(
             $score_only($accs) &&

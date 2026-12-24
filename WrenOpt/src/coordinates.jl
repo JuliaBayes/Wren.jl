@@ -27,14 +27,24 @@ end
 Base.rand(rng::WrenCore.AbstractRNG, d::Innovation) = rand(rng, d.prior)
 WrenCore.logdensityof(d::Innovation, x::Number) = logdensityof(d.prior, x)
 
-original_law(d::GroupNormal) = WrenCore.iid(d.prior, d.n)
-Base.size(d::GroupNormal) = (d.n,)
-Base.rand(rng::WrenCore.AbstractRNG, d::GroupNormal) = rand(rng, original_law(d))
-WrenCore.logdensityof(d::GroupNormal, x::AbstractVector) = logdensityof(original_law(d), x)
-Plaice.vec_length(d::GroupNormal) = d.n
-Plaice.unconstrained_vec_length(d::GroupNormal) = d.n
-Plaice.optic_vec(d::GroupNormal) = Plaice.optic_vec(original_law(d))
+# A fixed rotation also works when the model draws the noise after the slopes.
+# The matrix is independent of every draw, so its Jacobian is constant.
+struct RotatedNormal{D,M} <: WD.MultivariateDist
+    prior::D
+    n::Int
+    map::M
+end
+const NormalBlock = Union{GroupNormal,RotatedNormal}
+
+original_law(d::NormalBlock) = WrenCore.iid(d.prior, d.n)
+Base.size(d::NormalBlock) = (d.n,)
+Base.rand(rng::WrenCore.AbstractRNG, d::NormalBlock) = rand(rng, original_law(d))
+WrenCore.logdensityof(d::NormalBlock, x::AbstractVector) = logdensityof(original_law(d), x)
+Plaice.vec_length(d::NormalBlock) = d.n
+Plaice.unconstrained_vec_length(d::NormalBlock) = d.n
+Plaice.optic_vec(d::NormalBlock) = Plaice.optic_vec(original_law(d))
 Plaice.unconstrained_optic_vec(d::GroupNormal) = Plaice.optic_vec(d)
+Plaice.unconstrained_optic_vec(d::RotatedNormal) = fill(nothing, d.n)
 
 # A score only needs one effect at a time. Avoid allocating the restored
 # vector and its adjoint. A caller collecting values gets the ordinary array.
@@ -144,8 +154,8 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:SimplexColumns}, z::Abstrac
     return reshape(x, shape), jac
 end
 
-Plaice.from_unconstrained_vec(d::GroupNormal) = Restore(d)
-Plaice.to_unconstrained_vec(d::GroupNormal) = Standardize(d)
+Plaice.from_unconstrained_vec(d::NormalBlock) = Restore(d)
+Plaice.to_unconstrained_vec(d::NormalBlock) = Standardize(d)
 Plaice.from_unconstrained_vec(d::Innovation) = Restore(d)
 Plaice.to_unconstrained_vec(d::Innovation) = Standardize(d)
 Plaice.inverse(t::Standardize) = Restore(t.dist)
@@ -158,6 +168,18 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:Innovation}, z::AbstractVec
     (; μ, σ) = t.dist.prior
     return μ + σ * sum(z), log(σ)
 end
+function Plaice.with_logabsdet_jacobian(t::Standardize{<:RotatedNormal}, x::AbstractVector)
+    (; V, width, jac) = t.dist.map
+    return (transpose(V) * x) ./ width, -jac
+end
+function Plaice.with_logabsdet_jacobian(t::Restore{<:RotatedNormal}, z::AbstractVector)
+    (; V, width, jac) = t.dist.map
+    b = V * (width .* z)
+    # Multiply in the design's precision before restoring the public type.
+    eltype(z) === eltype(b) || (b = restore_precision.(z, b))
+    return z isa SubArray ? view(b, 1:length(b)) : b, jac
+end
+
 # Fuse the conditional centers into the forward or inverse broadcast.
 function group_map(d::GroupNormal)
     (; μ, σ) = d.prior
@@ -292,11 +314,15 @@ function latent_coordinates(scope, stmts, i)
     end
     # Select a vector of effects with a common, sampled positive scale.
     scope.aggressive || return stmt
-    D === WD.Normal && shape isa Tuple{Int} && only(shape) > 0 && length(rhs.args) == 3 ||
-        return stmt
+    D === WD.Normal && shape isa Tuple{Int} && only(shape) > 0 || return stmt
+    plan = get(scope.groups, site.lhs, nothing)
+    if plan !== nothing && hasproperty(plan, :rotation)
+        law = :($RotatedNormal($rhs, $(only(shape)), $(QuoteNode(plan.rotation))))
+        return WrenCore._with_rhs(site, law)
+    end
+    length(rhs.args) == 3 || return stmt
     σ = last(rhs.args)
     sampled_scale(scope, σ) || return stmt
-    plan = get(scope.groups, site.lhs, nothing)
     if plan !== nothing
         μ = rhs.args[2]
         # A triangular map can only depend on earlier draws. Fixed means
