@@ -171,7 +171,33 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false
     return fast
 end
 
+sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
+
 @testset "WrenOpt" begin
+    @testset "Repeated kernel distances" begin
+        @wren function covariance(d, y)
+            s ~ Exponential()
+            r ~ Exponential()
+            K = sq_kernel(d, s, r) .+ sq_kernel(d, r, s) + 0.2 * I
+            L = cholesky(Symmetric(K))
+            @observe y ~ MvNormalScale(zeros(length(y)), L.L)
+            return K
+        end
+        d = Float64.(((1:6) .- (1:6)') .^ 2)
+        m = covariance(d, cos.(1.0:6.0))
+        fast = check_model(m; backends=(DEFAULT_AD,))
+        p = VarNamedTuple(s=0.5, r=1.5)
+        @test return_value(simulate(fast, p)) == return_value(simulate(m, p))
+        @wren function alias_kernel(d)
+            s ~ Exponential()
+            r ~ Exponential()
+            d[1, 1] = 2.0
+            return sq_kernel(d, s, r)
+        end
+        unsafe = alias_kernel(copy(d))
+        @test optimize_model(unsafe) === unsafe
+    end
+
     @testset "Event counts and risk sets" begin
         @wren function durations(t, d)
             r ~ Exponential()

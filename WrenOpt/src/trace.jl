@@ -5,6 +5,8 @@ function trace_blocked!(stmts, scope, original, parts)
     hmm = Base.get_extension(@__MODULE__, :WrenOptHiddenMarkovModelsExt)
     designs = any(x -> x isa Matrix{Float64}, values(scope.args))
     independent = nothing
+    # A model can reuse one kernel in several covariance matrices.
+    designs && (parts = (; parts..., kernels=IdDict{Any,Bool}()))
     for i in eachindex(original)
         parts.blocked[i] || continue
         stmt = stmts[i] = original[i]
@@ -87,6 +89,10 @@ function trace_expr(scope, x, ctx)
     end
     return map_calls(x) do call
         call isa Sample && return trace_expr(scope, call, ctx)
+        if ctx.inputs !== nothing && isempty(ctx.path) && call.head === :call
+            reduced = trace_covariance(scope, call, ctx.inputs)
+            reduced === call || return reduced
+        end
         if ctx.operators && call.head === :call
             return native_operation(binding(scope, first(call.args)), scope, call)
         end
@@ -241,6 +247,116 @@ function single_body(f, types)
     Tuple{typeof(f),types.parameters...} <: m.sig || return nothing
     bodies = Base.code_lowered(f, types; generated=false)
     return length(bodies) == 1 ? only(bodies).code : nothing
+end
+
+# Compare a helper with the lowering of the same expression on this Julia
+# version. Resolve globals by identity, never by spelling or by running it.
+squared_exponential(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
+function same_kernel(scope, x, y)
+    if x isa GlobalRef && y isa GlobalRef
+        f = binding(scope, x)
+        return f !== nothing && f === binding(scope, y)
+    elseif x isa Expr && y isa Expr
+        return x.head === y.head && same_kernel(scope, x.args, y.args)
+    elseif x isa Vector && y isa Vector
+        return length(x) == length(y) &&
+               all(i -> same_kernel(scope, x[i], y[i]), eachindex(x))
+    end
+    return x === y
+end
+
+function kernel_binding(scope, parts, name)
+    haskey(parts.writes, name) && return nothing
+    any(i -> parts.unparsed[i], get(parts.users, name, ())) && return nothing
+    return binding(scope, name)
+end
+
+function kernel_args(scope, x, parts)
+    if positional_call(x, 3)
+        f, d, s, l = x.args
+        d isa Symbol && get(scope.args, d, nothing) isa Matrix{Float64} || return nothing
+        f isa Symbol || return nothing
+        helper = kernel_binding(scope, parts, f)
+        helper isa Function &&
+        Base.issingletontype(typeof(helper)) &&
+        !known_function(helper) || return nothing
+        matched = get!(parts.kernels, helper) do
+            types = Tuple{Any,Any,Any}
+            body = single_body(helper, types)
+            body !== nothing &&
+                same_kernel(scope, body, single_body(squared_exponential, types))
+        end
+        matched || return nothing
+    elseif isexpr(x, :call, 3) && first(x.args) === :.*
+        _, scale, term = x.args
+        unary_broadcast(term) && binding(scope, first(term.args)) === exp || return nothing
+        arg = only(term.args[2].args)
+        isexpr(arg, :call, 3) && first(arg.args) === :./ || return nothing
+        _, input, width = arg.args
+        isexpr(input, :call, 3) && first(input.args) === :.* && input.args[2] === -0.5 ||
+            return nothing
+        all(t -> calls(scope, t, ^, 2) && last(t.args) === 2, (scale, width)) ||
+            return nothing
+        all(f -> kernel_binding(scope, parts, nameof(f)) === f, (exp, ^, *, /)) ||
+            return nothing
+        d, s, l = last(input.args), scale.args[2], width.args[2]
+    else
+        return nothing
+    end
+    d isa Symbol && s isa Symbol && l isa Symbol && d !== s && d !== l || return nothing
+    return (; d, s, l)
+end
+
+# Only shape reads and the same pure kernels may share the distance matrix.
+function kernel_reads(scope, x, name, parts)
+    x === name && return false
+    x isa Expr || return true
+    if calls(scope, x, size, 2) &&
+       x.args[2] === name &&
+       last(x.args) isa Int &&
+       kernel_binding(scope, parts, :size) === size
+        return true
+    end
+    args = kernel_args(scope, x, parts)
+    args !== nothing && args.d === name && return true
+    return all(a -> kernel_reads(scope, a, name, parts), x.args)
+end
+
+function trace_covariance(scope, x, inputs)
+    (; original, parts) = inputs
+    pair =
+        isexpr(x, :call, 3) &&
+        first(x.args) === :.+ &&
+        kernel_binding(scope, parts, :+) === (+)
+    terms = pair ? (x.args[2], x.args[3]) : (x,)
+    kernels = map(t -> kernel_args(scope, t, parts), terms)
+    any(isnothing, kernels) && return x
+    name = first(kernels).d
+    all(k -> k.d === name, kernels) &&
+    !haskey(parts.writes, name) &&
+    !haskey(scope.conditioned, name) &&
+    !haskey(parts.writes, :size) || return x
+    d = fixed(scope, name)
+    d isa Matrix{Float64} && !isempty(d) || return x
+    all(
+        j -> !parts.unparsed[j] && kernel_reads(scope, syntax(original[j]), name, parts),
+        parts.users[name],
+    ) || return x
+    table = distinct_values(d)
+    table === nothing && return x
+    params = Any[v for k in kernels for v in (k.s, k.l)]
+    guard = :($(Expr(:tuple, params...)) isa $(Tuple{Vararg{Float64}}))
+    return WrenExpr(
+        :if,
+        Any[guard, :($kernel_matrix($(QuoteNode(table)), $(params...))), syntax(x)],
+    )
+end
+
+function kernel_matrix(table, s, l, extra...)
+    d, restore = table
+    values = squared_exponential(d, s, l)
+    isempty(extra) || (values .+= squared_exponential(d, extra...))
+    return values[restore]
 end
 
 # @wren embeds its statements and evaluator in the constructor. The actual

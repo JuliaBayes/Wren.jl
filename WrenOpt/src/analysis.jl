@@ -172,7 +172,7 @@ function independent_statements(model, stmts)
     # A placeholder keeps statement positions and the implicit return intact.
     safe = copy(stmts)
     safe[blocked] .= Ref(OtherStatement(nothing))
-    return (; safe, blocked, early_return, users, writes=scope.writes)
+    return (; safe, blocked, early_return, users, writes=scope.writes, unparsed)
 end
 
 function connect!(edges, indices)
