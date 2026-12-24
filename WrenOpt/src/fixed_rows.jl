@@ -234,6 +234,26 @@ function shared_shape(scope, args, idx, y, assigned)
     _, r, p = args
     r === idx && return nothing
     x = indexed(p, idx)
+    if assigned === nothing && x === nothing && isexpr(p, :ref, 2)
+        grouped = grouped_parameter(scope, p, idx, length(y))
+        grouped === nothing && return nothing
+        source, selector = grouped
+        weights = failure_weights(y)
+        weights === nothing && return nothing
+        groups = group_statistics(selector) do rows
+            (;
+                n=length(rows),
+                z=zero(eltype(y)),
+                total=sum(Float64, view(y, rows)),
+                correction=0.0,
+            )
+        end
+        groups === nothing && return nothing
+        cells = (; i=nothing, j=groups.labels, groups.stats)
+        value = :($group_failures($r, $source, $(QuoteNode(cells)), $(QuoteNode(weights))))
+        guard = eltype(y) === Float64 || :($wide_slope($r) || $wide_slope($source))
+        return (; value, guard)
+    end
     inline = assigned === nothing && x === nothing
     if assigned === nothing && x isa Symbol
         probabilities = x
@@ -283,10 +303,32 @@ function independent_counts(scope, site, y)
     return count_plan(y, r, p, p)
 end
 
+# The coefficient depends on shape and count alone, even when every
+# probability differs. With small counts one reverse sum suffices for
+# all rows. Keep the row formula for sparse, widely separated counts.
+function failure_weights(y)
+    isempty(y) && return nothing
+    hi = maximum(y)
+    hi <= min(length(y) ÷ 2, 10_000) && all(valid_count, y) || return nothing
+    weights = zeros(Int, Int(hi))
+    for k in y
+        iszero(k) || (weights[Int(k)] += 1)
+    end
+    return reverse_counts!(weights)
+end
+
+function group_failures(r, p, cells, weights)
+    value = cell_likelihood(WD.NegativeBinomial, r, p, cells)
+    return value + tail_coefficient(oftype(value, r), weights)
+end
+
 function count_plan(y, r, x, probabilities)
     y isa Array || return nothing
     all(k -> isinteger(k) && 0 <= k <= 10_000, y) || return nothing
-    stats = (; y, offset=map(k -> WD.loggamma(Float64(k) + 1), y))
+    weights = failure_weights(y)
+    stats =
+        weights === nothing ? (; y, offset=map(k -> WD.loggamma(Float64(k) + 1), y)) :
+        (; y, weights)
     guard = :($regular_counts($r, $x, $(QuoteNode(size(y)))))
     value = :($failure_score($r, $probabilities, $(QuoteNode(stats))))
     return (; value, guard)
@@ -295,28 +337,37 @@ end
 # Preserve the log-beta implementation for very large arguments where
 # subtracting log-gamma terms can lose the entire log mass.
 function regular_counts(r, x, dims)
-    return !WD.within_compile() &&
-           r isa Float64 &&
-           x isa Array{Float64} &&
-           size(x) == dims &&
-           0 < r <= 10_000
+    r isa Number && x isa AbstractArray && size(x) == dims || return false
+    WD.within_compile() && return wide_slope(r) && wide_slope(x)
+    return r isa Float64 && x isa Array{Float64} && 0 < r <= 10_000
 end
 
 function failure_score(r, probabilities, stats)
-    (; y, offset) = stats
-    shape = WD.loggamma(r)
-    total = zero(shape)
-    for i in CartesianIndices(y)
+    y = stats.y
+    dense = hasproperty(stats, :weights)
+    # Spread the log coefficient over the rows before summing. When large
+    # counts are near their means, the two full sums nearly cancel.
+    average = dense ? tail_coefficient(r, stats.weights) / length(y) : zero(r)
+    if WD.within_compile()
+        dense || return inline_count_fallback(r, probabilities, y)
+        probs = Base.materialize(probabilities)
+        # Mask the argument before taking a logarithm at p = 1 and k = 0.
+        rows = @. r * log(probs) + y * log1p(ifelse(iszero(y), zero(probs), -probs))
+        return sum(rows .+ average)
+    end
+    shape = dense ? zero(r) : WD.loggamma(r)
+    indices = CartesianIndices(y)
+    return sum(eachindex(y)) do j
+        i = indices[j]
         k = Float64(y[i])
         p = probabilities[i]
         term = r * log(p)
         if !iszero(k)
-            coefficient = WD.loggamma(k + r) - shape - offset[i]
+            coefficient = dense ? zero(r) : WD.loggamma(k + r) - shape - stats.offset[i]
             term += coefficient + k * log1p(-p)
         end
-        total += term
+        term + average
     end
-    return total
 end
 
 # Both logit and probability forms use the same success and failure totals.

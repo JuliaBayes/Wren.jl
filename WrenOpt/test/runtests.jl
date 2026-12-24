@@ -174,6 +174,36 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Negative binomial coefficients shared across probabilities" begin
+        @wren function failures(y, g)
+            r ~ Exponential()
+            @iid p ~ Beta() size=3
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, p[g[i]])
+            end
+        end
+        y = [2, 0, 0, 0, 3, 1]
+        g = [1, 3, 1, 3, 1, 1]
+        m = failures(y, g)
+        fast = check_model(m; backends=ALL_BACKENDS)
+        for r in (1e-20, 2.5)
+            p = VarNamedTuple(; r, p=[0.35, 0.4, 1.0])
+            @test loglikelihood(fast, p) ≈ loglikelihood(m, p)
+        end
+        @wren function separate(y)
+            r ~ Exponential()
+            @iid p ~ Beta() size=length(y)
+            for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, p[i])
+            end
+        end
+        rows = check_model(separate(y))
+        vm = VecModel(rows, DEFAULT_AD; latent_source=FromPrior(Xoshiro(42)))
+        @test (@inferred lp(vm, vm.sample)) ≈ first(@inferred lp_and_grad(vm, vm.sample))
+        sparse = failures([10^8, 0, 0, 0], fill(1, 4))
+        @test optimize_model(sparse) === sparse
+    end
+
     @testset "Repeated predictors with explicit links" begin
         @wren function success(y, x, n)
             a ~ Normal()

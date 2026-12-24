@@ -87,10 +87,15 @@ function count_tail(counts, n, z)
     for (k, frequency) in values(counts)
         iszero(k) || (weights[Int(k)] = frequency)
     end
+    reverse_counts!(weights)
+    return CountTail(z, n, sum(Float64, weights), weights)
+end
+
+function reverse_counts!(weights)
     for i in (length(weights)-1):-1:1
         weights[i] += weights[i+1]
     end
-    return CountTail(z, n, sum(Float64, weights), weights)
+    return weights
 end
 
 # A short range of counts lets us evaluate log beta once per occupied bin.
@@ -388,15 +393,20 @@ function score(d::WD.NegativeBinomial, s::CountTail)
     T = WD.masstype(d, s.z)
     r, p = convert(T, d.r), convert(T, d.p)
     value = s.n * (r * log(p)) + convert(T, s.total) * log1p(-p)
+    return value + tail_coefficient(r, s.weights)
+end
+
+function tail_coefficient(r, weights)
+    isempty(weights) && return zero(r)
     # The first factor is r. Subtracting one first can lose small r entirely.
-    value += first(s.weights) * log(r)
-    length(s.weights) == 1 && return value
-    js = 2:length(s.weights)
+    value = first(weights) * log(r)
+    length(weights) == 1 && return value
+    js = 2:length(weights)
     if WD.within_compile()
-        return value + sum(s.weights[js] .* log1p.((r - one(T)) ./ js))
+        return value + sum(weights[js] .* log1p.((r - one(r)) ./ js))
     end
     for j in js
-        value += s.weights[j] * log1p((r - one(T)) / j)
+        value += weights[j] * log1p((r - one(r)) / j)
     end
     return value
 end
@@ -404,7 +414,7 @@ end
 @inline function score(d::WD.NegativeBinomial, s::NamedTuple)
     T = WD.masstype(d, s.z)
     k, r, p = convert(T, s.total), convert(T, d.r), convert(T, d.p)
-    failures = WD.select(iszero(k), () -> zero(T), () -> k * log1p(-p))
+    failures = k * log1p(ifelse(iszero(k), zero(p), -p))
     return s.n * (r * log(p)) + failures - convert(T, s.correction)
 end
 

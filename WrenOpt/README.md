@@ -518,8 +518,14 @@ The original batch stays available for accumulators that need each observation.
 
 ### Counts with different probabilities
 
-For `NegativeBinomial(r, p[i])`, [WrenOpt](src/fixed_rows.jl) stores log factorials and computes `loggamma(r)` once per proposal.
-A zero count needs only `r * log(p[i])`, even at `p[i] == 1`. Large counts or shapes keep WrenDists' log-beta calculation.
+For `NegativeBinomial(r, p[i])`, the coefficient depends on the count and the shared shape `r`.
+If the counts are 0, 1 and 2, the three coefficients multiply to `r² * (r + 1) / 2`.
+[WrenOpt](src/fixed_rows.jl) counts how many observations reach each positive integer.
+Here two reach 1 and one reaches 2. Each proposal needs just two log terms for the coefficient.
+
+With `p[g[i]]`, each group contributes its size times `r * log(p[g])` and its total count times `log1p(-p[g])`.
+The coefficient still uses the original counts across all groups. A zero total skips the second term, even at probability one.
+For a wide spread of counts, the row calculation can reuse log factorials and `loggamma(r)` or keep WrenDists' log-beta calculation.
 The rule recognizes both `NegativeBinomial(r, r / (r + μ[i]))` inside the loop and `p = r ./ (r .+ μ)` before it.
 The inline form reads the means directly and avoids an array of probabilities. A conditioned `independent(NegativeBinomial.(r, p))` also qualifies.
 Prefer `@batch` on Reactant to avoid an array of distributions.
