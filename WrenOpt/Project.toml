@@ -26,6 +26,7 @@ WrenDists = {path = "../WrenDists"}
 
 [extensions]
 WrenOptDelaysExt = ["ComposableRecurrences", "CensoredDistributions", "Distributions"]
+WrenOptDistributionsExt = "Distributions"
 WrenOptFlexiChainsExt = "FlexiChains"
 WrenOptGammaExt = ["ComposableRecurrences", "Distributions", "EpiAwareADTools"]
 WrenOptHiddenMarkovModelsExt = "HiddenMarkovModels"

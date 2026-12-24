@@ -280,8 +280,7 @@ end
 function known_function(f)
     f in KNOWN_CALLS && return true
     if f isa Type
-        return (f <: WD.WrenDist && parentmodule(f) === WD) ||
-               exponential_family(f) !== nothing
+        return (f <: WD.WrenDist && parentmodule(f) === WD) || has_summary(f)
     end
     return f isa Function &&
            parentmodule(f) === parentmodule(WD.log1pexp) &&

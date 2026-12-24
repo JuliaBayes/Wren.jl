@@ -248,7 +248,7 @@ function distribution(scope, rhs, family=WD.UnivariateDist)
     isexpr(rhs, :call) && simple_argument(rhs) || return nothing
     D = binding(scope, first(rhs.args))
     D isa Type || return nothing
-    return D <: family || exponential_family(D) !== nothing ? D : nothing
+    return D <: family || has_summary(D) ? D : nothing
 end
 
 function fixed_parameter(scope, D, rhs)
@@ -308,9 +308,13 @@ function rewrite_iid(scope, stmt, final)
     stats === nothing && return stmt
     value = summary_expr(rhs, stats)
     term = AddLogLikelihood(site.name, value)
+    guard = summary_guard(D, rhs)
     # A final observation returns the array. Earlier observations only need
     # the summary, so the conversion can disappear if nothing else reads it.
-    if !final && D !== WD.Multinomial && get(scope.observed, name, nothing) !== nothing
+    if guard === true &&
+       !final &&
+       D !== WD.Multinomial &&
+       get(scope.observed, name, nothing) !== nothing
         drop_reads!(scope, name)
         drop_reads!(scope, dims)
         return term
@@ -322,7 +326,7 @@ function rewrite_iid(scope, stmt, final)
         p isa Symbol || return stmt
         return Rewrite(stmt, block, scope, :($wide_slope($p)))
     end
-    return block
+    return guard === true ? block : Rewrite(stmt, block, scope, guard)
 end
 
 # Replacing a vector gather by scalar reads can hide invalid indexing.
@@ -399,11 +403,14 @@ function shared_loop(scope, stmt, loop, D, rhs, split)
     stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
     stats = summarize(D, y, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
+    guard = summary_guard(D, rhs)
+    term = AddLogLikelihood(site.name, summary_expr(rhs, stats))
+    guard === true || return Rewrite(stmt, term, scope, guard)
     if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
         drop_reads!(scope, site.lhs)
         drop_reads!(scope, loop.iters)
     end
-    return AddLogLikelihood(site.name, summary_expr(rhs, stats))
+    return term
 end
 
 function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false)

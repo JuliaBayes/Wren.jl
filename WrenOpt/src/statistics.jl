@@ -13,6 +13,8 @@ density's result type and stay accurate after summation. The default
 method declines the optimization.
 """
 exponential_family(::Type) = nothing
+has_summary(D) = exponential_family(D) !== nothing
+summary_guard(D, rhs) = true
 
 struct FamilySummary{S,F}
     n::Int

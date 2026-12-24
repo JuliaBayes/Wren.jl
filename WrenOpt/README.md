@@ -404,7 +404,10 @@ data = Bool[true, false, false, true]
 fast = optimize_model(tosses(Beta(2.0, 3.0), length(data)) | (; y=data))
 ```
 
-WrenOpt recognizes univariate priors from WrenDists with plain numeric fields.
+WrenOpt recognizes univariate priors with plain numeric fields from WrenDists and Distributions.
+The [Distributions extension](ext/WrenOptDistributionsExt.jl) also summarizes independent observations from
+`Distributions.Normal`, `Distributions.Bernoulli` and `Distributions.Poisson` with shared Float64 parameters.
+The original constructor still checks the parameters. Other precisions, zero Normal scales and extreme counts retain the original score.
 
 ### Custom exponential families
 
