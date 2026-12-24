@@ -41,10 +41,10 @@ jobs:
             packages: ComposableRecurrences CensoredDistributions Distributions EpiAwareADTools
           - name: WrenOptHiddenMarkovModelsExt
             suite: hmm
-            packages: HiddenMarkovModels StaticArrays
+            packages: HiddenMarkovModels StaticArrays Distributions
           - name: WrenOptDistributionsExt
             suite: distributions
-            packages: Distributions
+            packages: Distributions Reactant
     env:
       JULIA_NUM_THREADS: '2'
     steps:

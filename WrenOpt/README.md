@@ -405,9 +405,38 @@ fast = optimize_model(tosses(Beta(2.0, 3.0), length(data)) | (; y=data))
 ```
 
 WrenOpt recognizes univariate priors with plain numeric fields from WrenDists and Distributions.
-The [Distributions extension](ext/WrenOptDistributionsExt.jl) also summarizes independent observations from
-`Distributions.Normal`, `Distributions.Bernoulli` and `Distributions.Poisson` with shared Float64 parameters.
-The original constructor still checks the parameters. Other precisions, zero Normal scales and extreme counts retain the original score.
+
+### Models written with Distributions.jl
+
+The [Distributions extension](ext/WrenOptDistributionsExt.jl) loads automatically. Keep your imports and call `optimize_model(model)`.
+WrenOpt converts supported distributions to WrenDists when scoring. This gives both packages the same reductions.
+For example, the following loop uses the [regression rule](src/regression.jl). WrenOpt factors the design once, then scores a small triangular system at each proposal.
+
+```julia
+import Distributions as D
+
+@wren function trend(x, y)
+    a ~ D.Normal()
+    b ~ D.Normal()
+    s ~ D.Exponential()
+    for i in eachindex(y)
+        @observe y[i] ~ D.Normal(a + b * x[i], s)
+    end
+end
+
+x = collect(1.0:100.0)
+fast = optimize_model(trend(x, sin.(x)))
+```
+
+Sampling still uses the original constructors and random draws. A tracked distribution keeps its type.
+For scalar Normal, LogNormal, Exponential, Laplace and Cauchy sites, WrenOpt can use WrenDists when scoring a parameter vector.
+For independent observations with shared Float64 parameters it can also summarize Gamma, Beta, Poisson and Categorical data.
+Bernoulli counts keep the original mass function because Distributions rounds `1 - p` before taking its logarithm.
+
+On the CPU the original constructor checks the parameters. Zero Normal scales, other precisions and extreme counts keep the original density.
+For example, a zero scale represents a point mass. A sum of squared residuals cannot distinguish all the cases that matter there.
+For traced numbers WrenOpt can construct the native law directly when it can establish support from the model, as for `s` above.
+Unsupported calls keep their original code and backend requirements.
 
 ### Custom exponential families
 
@@ -581,7 +610,8 @@ Wren still calls `viterbi` when you request the tracked path.
 Load HiddenMarkovModels, condition on the observations and call `optimize_model(model)` as usual.
 The native rule handles two to five states with dense, time-independent transitions and Float64 parameters.
 The initial probabilities, transition matrix and emission vector can use ordinary arrays or static arrays.
-The emissions can be `WrenDists.Normal` or `WrenDists.Categorical`. The transition probabilities can be sampled.
+The filter accepts `Normal` and `Categorical` emissions from either WrenDists or Distributions. The transition probabilities can be sampled.
+Only the filter uses the converted emissions. A tracked HMM keeps its original distributions.
 For repeated categorical labels with positive probabilities, WrenOpt can compute the emission weights once per label per proposal.
 The filter still applies those weights in observation order.
 

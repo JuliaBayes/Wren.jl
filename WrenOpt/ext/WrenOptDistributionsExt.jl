@@ -1,37 +1,70 @@
 module WrenOptDistributionsExt
 
 import Distributions as D
+import WrenCore
 import WrenOpt
+import WrenOpt: convertible
 import WrenDists as WD
 
-const Supported = Union{D.Normal,D.Bernoulli,D.Poisson}
+const Gaussian = Union{D.Normal,D.LogNormal}
+const LocationScale = Union{Gaussian,D.Cauchy,D.Laplace}
+const Continuous = Union{LocationScale,D.Exponential,D.Gamma,D.Beta}
+const Supported = Union{Continuous,D.Bernoulli,D.Poisson,D.Categorical}
 
 WrenOpt.scalar_prior(d::D.UnivariateDistribution) =
     parentmodule(typeof(d)) === D &&
     isbits(d) &&
     all(t -> t <: WrenOpt.DataNumber, fieldtypes(typeof(d)))
 
-WrenOpt.has_summary(::Type{<:Supported}) = true
+# Only these families have matching parameter order. Use the actual parameters
+# after construction, since e.g. Beta(a) expands to Beta(a, a).
+WrenOpt.native_family(::Type{<:D.Normal}) = WD.Normal
+WrenOpt.native_family(::Type{<:D.LogNormal}) = WD.LogNormal
+WrenOpt.native_family(::Type{<:D.Cauchy}) = WD.Cauchy
+WrenOpt.native_family(::Type{<:D.Laplace}) = WD.Laplace
+WrenOpt.native_family(::Type{<:D.Exponential}) = WD.Exponential
+WrenOpt.native_family(::Type{<:D.Gamma}) = WD.Gamma
+WrenOpt.native_family(::Type{<:D.Beta}) = WD.Beta
+WrenOpt.native_family(::Type{<:D.Poisson}) = WD.Poisson
+WrenOpt.native_family(::Type{<:D.Bernoulli}) = WD.Bernoulli
+WrenOpt.native_family(::Type{<:D.Categorical}) = WD.Categorical
 
 # Preserve the constructor and its parameter checks. In particular, Distributions
 # allows a point mass at zero scale, where a Gaussian residual sum is insufficient.
-WrenOpt.summary_guard(::Type{<:Supported}, rhs) = :($regular($rhs))
-regular(d) = false
 # The vector density can square residuals before dividing by σ². Allow
 # headroom for the sum even at the largest possible array length.
 const LOCATION_LIMIT = sqrt(floatmax(Float64) / typemax(Int)) / 2
-regular(d::D.Normal{Float64}) =
-    abs(d.μ) <= LOCATION_LIMIT && sqrt(floatmin(Float64)) <= d.σ <= sqrt(floatmax(Float64))
-regular(d::D.Bernoulli{Float64}) = true
-regular(d::D.Poisson{Float64}) = isfinite(d.λ) && d.λ > 0
+regular_scale(σ) = sqrt(floatmin(Float64)) <= σ <= sqrt(floatmax(Float64))
+convertible(d::Union{D.Normal{Float64},D.LogNormal{Float64}}) =
+    abs(d.μ) <= LOCATION_LIMIT && regular_scale(d.σ)
+convertible(d::D.Exponential{Float64}) = isfinite(d.θ) && isfinite(inv(d.θ)) && d.θ > 0
+convertible(d::D.Cauchy{Float64}) = isfinite(d.μ) && 0 < d.σ < Inf
+convertible(d::D.Laplace{Float64}) =
+    abs(d.μ) <= LOCATION_LIMIT && 0 < d.θ <= floatmax(Float64)/2
+# Large shapes magnify cancellation between log normalizers and data terms.
+convertible(d::D.Gamma{Float64}) =
+    0 < d.α <= 10_000 && 0 < d.θ <= inv(sqrt(floatmin(Float64)))
+convertible(d::D.Beta{Float64}) = 0 < d.α <= 10_000 && 0 < d.β <= 10_000
+convertible(d::D.Categorical{Float64}) = D.probs(d) isa Union{Vector,WrenOpt.SVector}
+convertible(d::D.Poisson{Float64}) = isfinite(d.λ) && d.λ > 0
 
 # Only whole arrays reach the guarded shared-parameter score. Grouped views
 # must keep their original elementwise methods.
-function WrenOpt.summarize(::Type{<:D.Normal}, y, scale; aggressive=false)
+function WrenOpt.summarize(T::Type{<:Continuous}, y, parameter; aggressive=false)
     y isa Array{Float64} || return nothing
-    stats = WrenOpt.summarize(WD.Normal, y)
+    # Distributions takes log(x/θ) for Gamma. Avoid a change of support
+    # from underflow of the ratio. Laplace sums distances before scaling.
+    if T <: D.Gamma
+        smallest = minimum(y)
+        smallest < sqrt(floatmin(Float64)) && return nothing
+    end
+    T <: D.Laplace && maximum(abs, y) > LOCATION_LIMIT && return nothing
+    # A proposal can switch to the original score, so keep its constants.
+    stats = WrenOpt.summarize(WrenOpt.native_family(T), y, parameter)
     stats === nothing && return nothing
-    abs(stats.origin) + abs(stats.offset) + stats.residual <= LOCATION_LIMIT ||
+    T <: D.Gamma && return (; stats..., smallest)
+    T <: Gaussian &&
+        abs(stats.origin) + abs(stats.offset) + stats.residual > LOCATION_LIMIT &&
         return nothing
     return stats
 end
@@ -42,13 +75,77 @@ function WrenOpt.summarize(::Type{<:D.Poisson}, y, rate; aggressive=false)
     hi >= 0 && hi * log1p(hi) <= inv(sqrt(eps(Float64))) || return nothing
     return WrenOpt.summarize(WD.Poisson, y)
 end
+function WrenOpt.summarize(::Type{<:D.Categorical}, y, p; aggressive=false)
+    y isa Array{Int} || return nothing
+    return WrenOpt.summarize(WD.Categorical, y)
+end
 function WrenOpt.summarize(::Type{<:D.Bernoulli}, y, p; aggressive=false)
     y isa Union{Array,BitArray} || return nothing
     return WrenOpt.summarize(WD.Bernoulli, y)
 end
 
-WrenOpt.score(d::D.Normal, s) = WrenOpt.score(WD.Normal(D.params(d)...), s)
-WrenOpt.score(d::D.Poisson, s) = WrenOpt.score(WD.Poisson(d.λ), s)
+# Distributions constructors expect Real. Build a WrenDists distribution
+# directly on traced numbers only for scales and shapes of known support.
+function positive(scope, x)
+    value = WrenOpt.fixed(scope, x)
+    value === nothing ||
+        return value isa Union{Int,Float64} && WrenOpt.positive_scale(value)
+    x isa Symbol && !haskey(scope.conditioned, x) || return false
+    prior = get(scope.samples, x, nothing)
+    prior isa WrenOpt.Sample && WrenOpt.parameter_shape(scope, x) == () || return false
+    T = WrenOpt.native_family(WrenOpt.distribution(scope, prior.rhs))
+    return T isa Type && T <: Union{WD.PositiveUnivariateDist,WD.Beta}
+end
+
+function can_trace(scope, T, rhs)
+    T isa UnionAll && !(T <: D.Categorical) || return false
+    params = Iterators.drop(rhs.args, T <: LocationScale ? 2 : 1)
+    return all(x -> positive(scope, x), params)
+end
+
+function WrenOpt.native_distribution(d::Union{Continuous,D.Poisson})
+    return WrenOpt.native_family(typeof(d))(D.params(d)...)
+end
+WrenOpt.native_distribution(d::D.Categorical{Float64}) = WD.Categorical(D.probs(d))
+
+function converted(trace, T, args...)
+    if trace && WD.within_compile() && !(args isa Tuple{Vararg{Real}})
+        T === D.Beta && length(args) == 1 && return WD.Beta(only(args), only(args))
+        return WrenOpt.native_family(T)(args...)
+    end
+    d = T(args...)
+    return convertible(d) ? WrenOpt.native_distribution(d) : d
+end
+
+function WrenOpt.summary_plan(scope, T::Type{<:Supported}, rhs, stats)
+    if T <: D.Bernoulli
+        return (;
+            value=WrenOpt.summary_expr(rhs, stats),
+            guard=:($rhs isa $(D.Bernoulli{Float64})),
+        )
+    end
+    law = :($converted($(can_trace(scope, T, rhs)), $(rhs.args...)))
+    value = :($converted_score($law, $(QuoteNode(stats))))
+    return (; value, guard=:($law isa $(WD.WrenDist)))
+end
+
+# A traced scale can round to zero even with a strictly positive prior.
+# Select the point-mass score without branching on a traced value.
+point_mass(value, σ, exact) = ifelse(iszero(σ), ifelse(exact, Inf, -Inf), value)
+function converted_score(d, s)
+    value = WrenOpt.score(d, s)
+    if WD.within_compile()
+        if d isa Union{WD.Normal,WD.LogNormal}
+            exact = iszero(s.residual) & (d.μ == s.origin)
+            return point_mass(value, d.σ, exact)
+        elseif d isa WD.Gamma
+            # The smallest observation is the first ratio to underflow.
+            lost = iszero(s.smallest / d.θ) & (d.α != 1)
+            return ifelse(lost, ifelse(d.α > 1, -Inf, Inf), value)
+        end
+    end
+    return value
+end
 
 # Use the original mass function for each present outcome. Distributions rounds
 # the complement before taking its logarithm.
@@ -56,6 +153,66 @@ function WrenOpt.score(d::D.Bernoulli, s)
     yes = iszero(s.yes) ? zero(d.p) : s.yes * D.logpdf(d, one(s.z))
     no = iszero(s.no) ? zero(d.p) : s.no * D.logpdf(d, s.z)
     return yes + no
+end
+
+# Draws and custom accumulators still see the source distribution. A vector
+# supplies the value and its original Plaice transform, so only the score changes.
+struct VectorLaw{R}
+    rhs::R
+    trace::Bool
+end
+function WrenCore.emit_model_expr(law::VectorLaw, accs, conditioned, source, space, ctx)
+    rhs = WrenCore.emit_model_expr(law.rhs, accs, conditioned, source, space, ctx)
+    return :(
+        $source isa $(WrenCore.FromVector) ? $converted($(law.trace), $(rhs.args...)) :
+        $rhs
+    )
+end
+
+function convert_prior(scope, site)
+    T = WrenOpt.distribution(scope, site.rhs)
+    T isa UnionAll && T <: Union{LocationScale,D.Exponential} || return site
+    return WrenCore._with_rhs(site, VectorLaw(site.rhs, can_trace(scope, T, site.rhs)))
+end
+
+function converted_regression(s, β, intercept, σ)
+    WD.within_compile() || return WrenOpt.regression_score(s, β, intercept, σ)
+    width = ifelse(iszero(σ), one(σ), σ)
+    ss = WrenOpt.regression_residual(s, β, intercept, width)
+    value = s.n * WrenCore.logdensityof(WD.Normal(zero(ss), width), zero(ss)) - ss/2
+    return point_mass(value, σ, iszero(ss))
+end
+
+# Reuse the native design reduction. A varying scale must pass the same
+# constructor checks as the original and a zero scale needs the point mass.
+function WrenOpt.regression(scope, T::Type{<:Gaussian}, assigned, rhs, idx, y)
+    T in (D.Normal, D.LogNormal) && y isa Vector{Float64} && length(rhs.args) in (2, 3) ||
+        return nothing
+    T === D.Normal && maximum(abs, y) > LOCATION_LIMIT && return nothing
+    σ = length(rhs.args) == 3 ? last(rhs.args) : 1.0
+    σ === idx && return nothing
+    scale = WrenOpt.fixed(scope, σ)
+    if scale === nothing
+        # A guard on a removed assignment could run before σ is bound.
+        assigned === nothing || return nothing
+        σ isa Symbol && WrenOpt.parameter_shape(scope, σ) == () || return nothing
+        T <: D.LogNormal && scope.drop_constants && return nothing
+    else
+        scale isa Union{Int,Float64} && regular_scale(scale) || return nothing
+    end
+    plan = WrenOpt.regression(
+        scope,
+        WrenOpt.native_family(T),
+        assigned,
+        rhs,
+        idx,
+        y;
+        kernel=converted_regression,
+    )
+    (plan === nothing || scale !== nothing) && return plan
+    guard = :($σ isa $Float64 && $regular_scale($σ))
+    positive(scope, σ) && (guard = :($(WD.within_compile)() || $guard))
+    return (; plan.value, guard=:($guard && $(plan.guard)))
 end
 
 end

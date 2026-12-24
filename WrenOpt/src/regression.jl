@@ -15,13 +15,13 @@ function parameter_shape(scope, name)
     end
     info = site_call(scope, sample)
     info === nothing && return nothing
-    return info.D <: WD.UnivariateDist ? info.shape : nothing
+    return native_family(info.D) <: WD.UnivariateDist ? info.shape : nothing
 end
 
 # A scalar predictor a + b*x[i] and its broadcast equivalent a .+ b .* x
 # share the one-column case of the matrix regression. Keep b in a tuple to
 # avoid materializing a one-element parameter vector at each evaluation.
-function regression(scope, D, assigned, rhs, idx, y)
+function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
     y isa Vector && length(rhs.args) in (2, 3) || return nothing
     σ = length(rhs.args) == 3 ? rhs.args[3] : 1
     widths = nothing
@@ -56,7 +56,7 @@ function regression(scope, D, assigned, rhs, idx, y)
         end
     end
     if plan !== nothing
-        value = :($regression_score($(plan.args...), $σ))
+        value = :($kernel($(plan.args...), $σ))
         widths === nothing || scope.drop_constants || (jac += sum(log, widths))
         iszero(jac) || (value = :($(-)($value, $(QuoteNode(jac)))))
         return (; value, plan.guard)
@@ -455,7 +455,7 @@ function regression_residual(
         R = WD.basefloat(T).(R)
         residual = R[:, 1:p] * β .- R[:, end]
         if intercept !== nothing
-            a = a - s.centers.y + sum(s.centers.x .* β)
+            a = a + sum(s.centers.x .* β) - s.centers.y
             residual = residual .+ a .* R[:, end-1]
         end
         return sum(abs2, residual ./ σ)
@@ -464,10 +464,12 @@ function regression_residual(
         return static_residual(s, β, a, σ, s.width)
     end
     if intercept !== nothing
-        a -= s.centers.y
+        # Form the fitted mean before subtracting the response, as in the
+        # original predictor. A tiny difference here is amplified by 1/σ².
         for j in 1:p
             a += s.centers.x[j] * β[j]
         end
+        a -= s.centers.y
     end
     ss = zero(T)
     for i in axes(R, 1)
@@ -489,7 +491,7 @@ end
 function static_residual(s, β, a, σ, ::Val{P}) where {P}
     R = SMatrix{P+2,P+2}(s.R)
     slopes = SVector(ntuple(j -> β[j], Val(P)))
-    base = a - s.centers.y + dot(SVector{P}(s.centers.x), slopes)
+    base = a + dot(SVector{P}(s.centers.x), slopes) - s.centers.y
     v = SVector(ntuple(j -> j <= P ? slopes[j] : (j == P+1 ? base : -one(base)), Val(P+2)))
     return sum(abs2, (R * v) ./ σ)
 end

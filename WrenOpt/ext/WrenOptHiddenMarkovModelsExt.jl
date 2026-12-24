@@ -9,11 +9,8 @@ using WrenOpt: WrenOpt, Sample, Observe, TrackedQuantity, WrenExpr, binding, ise
 const Sequence = Union{Vector{Float64},Vector{Int}}
 const Dense{T} = Union{Vector{T},SVector{N,T} where N}
 const Emission = Union{Normal{Float64,Float64},Categorical{<:Dense{Float64}}}
-const SmallHMM = HMM{
-    <:Dense{Float64},
-    <:Union{Matrix{Float64},SMatrix{M,N,Float64} where {M,N}},
-    <:Dense{<:Emission},
-}
+const SmallHMM =
+    HMM{<:Dense{Float64},<:Union{Matrix{Float64},SMatrix{M,N,Float64} where {M,N}},<:Dense}
 
 # The wrapper may define its own simulation law. Its score must be exactly
 # logdensityof(d.field, y) or logdensityof(make_hmm(d), y). Keep the actual
@@ -167,7 +164,10 @@ end
 function forward_score(h, y, n)
     init = ntuple(i -> h.init[i], n)
     columns = ntuple(i -> ntuple(j -> h.trans[j, i], n), n)
-    dists = ntuple(i -> h.dists[i], n)
+    # Convert only the emissions used by the filter. Tracked HMMs retain their types.
+    all(WrenOpt.convertible, h.dists) || return logdensityof(h, y)
+    dists = ntuple(i -> WrenOpt.native_distribution(h.dists[i]), n)
+    dists isa Tuple{Vararg{Emission}} || return logdensityof(h, y)
     # Repeated labels have the same normalized emissions within a proposal.
     # Avoid differentiating log(0) for unobserved, impossible labels.
     if dists isa Tuple{Vararg{Categorical}}

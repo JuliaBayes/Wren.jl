@@ -252,6 +252,7 @@ function distribution(scope, rhs, family=WD.UnivariateDist)
 end
 
 function fixed_parameter(scope, D, rhs)
+    D = native_family(D)
     if D in (WD.Normal, WD.LogNormal)
         return length(rhs.args) <= 2 ? 1 : fixed(scope, rhs.args[3])
     elseif D === WD.TDist && length(rhs.args) >= 2
@@ -278,6 +279,10 @@ function rewrite_iid(scope, stmt, final)
     name = site.lhs
     name isa Symbol || return stmt
     y = observations(scope, site, name)
+    if stmt isa Sample && y === nothing && !haskey(scope.conditioned, name)
+        ext = Base.get_extension(@__MODULE__, :WrenOptDistributionsExt)
+        ext === nothing || return ext.convert_prior(scope, site)
+    end
     y isa DataNumber || (y isa DataArray && length(y) > 1) || return stmt
     if stmt === site && y isa DataArray
         plan = independent_counts(scope, site, y)
@@ -292,8 +297,14 @@ function rewrite_iid(scope, stmt, final)
     (; D, rhs, shape, dims) = info
     if y isa DataNumber
         # A single binomial site still has a fixed log binomial coefficient.
-        isempty(shape) && D in (WD.Binomial, WD.BinomialLogit) || return stmt
-        data = (y,)
+        isempty(shape) || return stmt
+        if D in (WD.Binomial, WD.BinomialLogit)
+            data = (y,)
+        elseif native_family(D) !== D && y isa Float64 && isfinite(y)
+            data = [y]
+        else
+            return stmt
+        end
     elseif D <: WD.MultivariateDist
         y isa Array && ndims(y) >= 2 && size(y, 1) > 0 || return stmt
         shape == Base.tail(size(y)) || return stmt
@@ -306,9 +317,8 @@ function rewrite_iid(scope, stmt, final)
     stats =
         summarize(D, data, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
-    value = summary_expr(rhs, stats)
+    (; value, guard) = summary_plan(scope, D, rhs, stats)
     term = AddLogLikelihood(site.name, value)
-    guard = summary_guard(D, rhs)
     # A final observation returns the array. Earlier observations only need
     # the summary, so the conversion can disappear if nothing else reads it.
     if guard === true &&
@@ -403,8 +413,8 @@ function shared_loop(scope, stmt, loop, D, rhs, split)
     stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
     stats = summarize(D, y, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
-    guard = summary_guard(D, rhs)
-    term = AddLogLikelihood(site.name, summary_expr(rhs, stats))
+    (; value, guard) = summary_plan(scope, D, rhs, stats)
+    term = AddLogLikelihood(site.name, value)
     guard === true || return Rewrite(stmt, term, scope, guard)
     if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
         drop_reads!(scope, site.lhs)
@@ -440,7 +450,8 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     if !WrenCore.occurs_in_expr(rhs, idx)
         return shared_loop(scope, stmt, loop, D, rhs, split)
     end
-    stmt isa Batch && stmt.force && return stmt
+    # A product of external distributions can use a separate vector density.
+    stmt isa Batch && (stmt.force || native_family(D) !== D) && return stmt
     if D in LOG_SCALE_LAWS
         prior = previous === nothing ? nothing : output[previous]
         plan = log_scale_plan(scope, D, prior, rhs, idx, y, stmt isa Batch)
@@ -498,7 +509,7 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     elseif y isa Vector
         fixed_rows(scope, D, rhs, idx, y, assigned)
     end
-    if term === nothing && D in (WD.Normal, WD.LogNormal)
+    if term === nothing && native_family(D) in (WD.Normal, WD.LogNormal)
         term = regression(scope, D, assigned, rhs, idx, y)
         if term === nothing && producer < i && assigned !== nothing
             used = Int[]

@@ -13,8 +13,11 @@ density's result type and stay accurate after summation. The default
 method declines the optimization.
 """
 exponential_family(::Type) = nothing
-has_summary(D) = exponential_family(D) !== nothing
-summary_guard(D, rhs) = true
+native_family(D) = D
+convertible(d) = d isa WD.WrenDist
+native_distribution(d) = d
+has_summary(D) = native_family(D) !== D || exponential_family(D) !== nothing
+summary_plan(scope, D, rhs, stats) = (; value=summary_expr(rhs, stats), guard=true)
 
 struct FamilySummary{S,F}
     n::Int
@@ -460,7 +463,14 @@ end
 @inline function score(d::WD.Beta, s)
     T = WD.masstype(d, s.z)
     α, β = convert(T, d.α), convert(T, d.β)
-    value = (α - 1) * convert(T, s.a) + (β - 1) * convert(T, s.b) - s.n * WD._logbeta(α, β)
+    # A traced logbeta can form gamma(α + β) before taking the log.
+    # Even Beta(100, 100) then overflows, although its log density is finite.
+    lognorm = if WD.within_compile()
+        WD.loggamma(α) + WD.loggamma(β) - WD.loggamma(α + β)
+    else
+        WD._logbeta(α, β)
+    end
+    value = (α - 1) * convert(T, s.a) + (β - 1) * convert(T, s.b) - s.n * lognorm
     return WD.select(WD.checkparams(d), () -> value, () -> convert(T, -Inf))
 end
 

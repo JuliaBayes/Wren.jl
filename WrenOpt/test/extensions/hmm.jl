@@ -5,6 +5,7 @@ using WrenCore, WrenDists, WrenOpt
 using HiddenMarkovModels: AbstractHMM, HMM, viterbi
 using StaticArrays: SMatrix, SVector
 import Enzyme, ForwardDiff
+import Distributions as D
 
 struct Sequence{H<:AbstractHMM}
     hmm::H
@@ -17,6 +18,12 @@ WrenCore.logdensityof(d::Sequence, y) = logdensityof(d.hmm, y)
     h = HMM(init, trans, Normal.([m, -m], 1.0))
     @track path = first(viterbi(h, y))
     y ~ Sequence(h, length(y))
+end
+
+@wren function external(y, init, trans)
+    m ~ Normal()
+    @track h = HMM(init, trans, D.Normal.([m, -m], 1.0))
+    y ~ h
 end
 
 @wren function tracked(y, init, trans)
@@ -79,11 +86,16 @@ end
     @test return_value(sim) == y
     ref = VecModel(model, AutoForwardDiff(); latent_source=FromValues(p))
     vm = WrenCore._copy_for_thread(VecModel(fast, DEFAULT_AD; latent_source=FromValues(p)))
+    other = optimize_model(external(zeros(2), init, trans) | (; y))
+    @test tracked_quantities(simulate(other, p))[@vn(h)].dists isa Vector{<:D.Normal}
+    converted = VecModel(other, DEFAULT_AD; latent_source=FromValues(p))
     for v in (ref.sample, -ref.sample, zero(ref.sample))
         s, g = lp_and_grad(ref, v)
-        t, h = lp_and_grad(vm, v)
-        @test t ≈ s
-        @test h ≈ g
+        for candidate in (vm, converted)
+            t, h = lp_and_grad(candidate, v)
+            @test t ≈ s
+            @test h ≈ g
+        end
     end
 
     for k in (4, 6)
@@ -109,6 +121,17 @@ end
         b = simulate(optimize_model(model), p)
         @test parameters(b) == parameters(a)
         @test loglikelihood(b) ≈ loglikelihood(a)
+    end
+
+    # Conversion is local to the filter. A zero scale is a point mass.
+    for (emissions, observations) in (
+        ([D.Normal(0.0, 0.0), D.Normal()], y),
+        ([D.Categorical([0.8, 0.2]), D.Categorical([0.3, 0.7])], [1, 2, 2, 1]),
+    )
+        h = HMM(init, trans, emissions)
+        reduced = optimize_model(fixed(observations, h))
+        @test typeof(reduced.args.h) === typeof(h)
+        @test loglikelihood(simulate(reduced)) ≈ logdensityof(h, observations)
     end
 
     h = HMM(init, trans, [Exponential(1.0), Exponential(2.0)])
