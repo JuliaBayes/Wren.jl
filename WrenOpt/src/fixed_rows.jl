@@ -252,11 +252,20 @@ function shared_shape(scope, args, idx, y, assigned)
     parameter_shape(scope, x) == size(y) || return nothing
     plan = count_plan(y, r, x, probabilities)
     inline && plan !== nothing || return plan
-    # The original inline batch builds a type-unstable comprehension. Use the
-    # scalar density over the same lazy probabilities outside the fast range.
-    fallback =
-        :($row_score($(WD.NegativeBinomial), $(QuoteNode(y)), $(Ref)($r), $probabilities))
+    # Avoid the type-unstable comprehension generated for the inline batch.
+    fallback = :($inline_count_fallback($r, $probabilities, $(QuoteNode(y))))
     return (; value=:($(plan.guard) ? $(plan.value) : $fallback), guard=true)
+end
+
+function inline_count_fallback(r, probabilities, y)
+    if WD.within_compile()
+        # The batched density masks log(1-p) before differentiation when
+        # k = 0 and p = 1. Selecting the scalar result afterwards is too late.
+        d = WD.BatchedNegativeBinomial(fill(r, size(y)), Base.materialize(probabilities))
+        # Give both arms of the mask the same traced element type.
+        return logdensityof(d, y .+ zero.(d.p))
+    end
+    return row_score(WD.NegativeBinomial, y, Ref(r), probabilities)
 end
 
 # independent(NegativeBinomial.(r, p)) places the entire array at one
