@@ -174,6 +174,28 @@ end
 sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
 @testset "WrenOpt" begin
+    @testset "Named distributions" begin
+        @wren function named(n)
+            μ ~ Normal()
+            d = Normal(μ, 2.0)
+            @iid y ~ d size=n
+            return d, y
+        end
+        m = named(4) | (; y=[3.0, 4.0, 8.0, 9.0])
+        fast = check_model(m)
+        @test return_value(simulate(fast, Xoshiro(2))) ==
+              return_value(simulate(m, Xoshiro(2)))
+
+        @wren function named_rows(y)
+            p ~ Beta()
+            trials = Binomial(3, p)
+            for i in eachindex(y)
+                @observe y[i] ~ trials
+            end
+        end
+        check_model(named_rows([3, 0, 1, 2]))
+    end
+
     @testset "Categorical tables" begin
         @wren function categories(y, g)
             @iid p ~ Dirichlet(ones(3)) size=2
@@ -191,6 +213,24 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test Float64(compiled(device, p)) ≈ expected
         invalid = categories([4, 4], [1, 1])
         @test loglikelihood(optimize_model(invalid), p) == -Inf
+    end
+
+    @testset "Several observations per row" begin
+        @wren function measurements(y, k)
+            μ ~ Normal()
+            r ~ Exponential()
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(μ, r)
+                @observe k[i] ~ Poisson(r)
+            end
+        end
+        m = measurements([1.0, -0.5, 0.3], [0, 3, 1])
+        fast = check_model(m)
+        sites(m) = recorded(m, LogLikelihoodAccumulator(), Sites(Any[]))[:Sites].entries
+        @test sites(fast) == sites(m)
+        @test return_value(simulate(fast, Xoshiro(2))) === nothing
+        short = measurements(ones(3), [1, 0])
+        @test optimize_model(short) === short
     end
 
     @testset "Negative binomial coefficients shared across probabilities" begin

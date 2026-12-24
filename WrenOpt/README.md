@@ -512,9 +512,11 @@ The same calculation works for an InverseGamma prior on `t` with scale `t / e[i]
 ## Supported model forms
 
 WrenOpt recognizes WrenDists observations in `@iid`, explicit `iid` calls and loops over all rows.
+Writing `d = Normal(μ, σ)` immediately before `@observe @iid y ~ d` gives the same summary as writing the constructor inline.
 Each simple indexed observation in an `@batch` can use a different rule.
+An ordinary loop can also combine several independent `@observe` statements over the same fixed range.
 Reactant can broadcast a scalar density over directly indexed vectors.
-The original batch stays available for accumulators that need each observation.
+Accumulators that need each observation still see the original sites in order.
 
 ### Counts with different probabilities
 

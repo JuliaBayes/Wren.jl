@@ -1,6 +1,6 @@
 # Match whole sites and complete loops. A reduction is exact only if every
 # use of the latent in the score belongs to the same conditional update.
-function site_call(scope, stmt)
+function site_call(scope, stmt, prior=nothing)
     site = stmt isa IID ? stmt.tilde : stmt
     rhs = site.rhs
     dims = stmt isa IID ? stmt.size : nothing
@@ -9,6 +9,8 @@ function site_call(scope, stmt)
         _, rhs, dims = rhs.args
         repeated = true
     end
+    source = rhs
+    rhs = constructor_call(scope, rhs, prior)
     D = distribution(scope, rhs, WD.WrenDist)
     D === nothing && return nothing
     shape = if !repeated
@@ -20,7 +22,8 @@ function site_call(scope, stmt)
     end
     shape isa Int && (shape = (shape,))
     repeated && !(shape isa Dims && !isempty(shape)) && return nothing
-    return (; site, D, rhs=syntax(rhs), shape, dims)
+    rhs = syntax(rhs)
+    return (; site, D, rhs, shape, dims, law=source isa Symbol ? source : rhs)
 end
 
 function observation(scope, stmt)

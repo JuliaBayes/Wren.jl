@@ -13,13 +13,14 @@ function rewrite(scope, stmts; threaded=true)
             previous = i
             continue
         elseif stmt isa Union{IID,Observe,Sample}
-            reduced = rewrite_iid(scope, stmt, i == final)
+            prior = previous === nothing ? nothing : output[previous]
+            reduced = rewrite_iid(scope, stmt, i == final, prior)
             if reduced === stmt && previous !== nothing && isexpr(output[previous], :(=), 2)
                 reduced = gram_likelihood(scope, stmt, output, previous)
             end
             output[i] = reduced
-        elseif independent_batch(stmt)
-            output[i] = rewrite_batch(scope, stmt, output, definitions, i)
+        elseif independent_batch(stmt) || independent_loop(scope, stmt)
+            output[i] = rewrite_sites(scope, stmt, output, definitions, i)
         elseif stmt isa Batch || isexpr(stmt, :for, 2)
             output[i] = rewrite_loop(scope, stmt, output, previous, definitions, i)
         elseif stmt isa AddLogLikelihood
@@ -252,6 +253,15 @@ function distribution(scope, rhs, family=WD.UnivariateDist)
     return simple_argument(rhs) && (D <: family || has_summary(D)) ? D : nothing
 end
 
+# Read the constructor in `d = Normal(μ, σ)` immediately before a site.
+# Use the existing d for scoring so the constructor still runs exactly once.
+function constructor_call(scope, rhs, prior)
+    rhs isa Symbol && isexpr(prior, :(=), 2) && first(prior.args) === rhs || return rhs
+    candidate = last(prior.args)
+    D = distribution(scope, candidate)
+    return D !== nothing && parentmodule(D) === WD ? candidate : rhs
+end
+
 function fixed_parameter(scope, D, rhs)
     D = native_family(D)
     if D in (WD.Normal, WD.LogNormal)
@@ -275,7 +285,7 @@ end
 observed_value(site::Sample) = BindObservation(site.lhs)
 observed_value(site::Observe) = site.lhs
 
-function rewrite_iid(scope, stmt, final)
+function rewrite_iid(scope, stmt, final, prior=nothing)
     site = stmt isa IID ? stmt.tilde : stmt
     name = site.lhs
     name isa Symbol || return stmt
@@ -293,7 +303,7 @@ function rewrite_iid(scope, stmt, final)
             return Rewrite(stmt, block, scope, plan.guard)
         end
     end
-    info = site_call(scope, stmt)
+    info = site_call(scope, stmt, prior)
     info === nothing && return stmt
     (; D, rhs, shape, dims) = info
     if y isa DataNumber
@@ -318,7 +328,7 @@ function rewrite_iid(scope, stmt, final)
     stats =
         summarize(D, data, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
-    (; value, guard) = summary_plan(scope, D, rhs, stats)
+    (; value, guard) = summary_plan(scope, D, info.law, stats)
     term = AddLogLikelihood(site.name, value)
     # A final observation returns the array. Earlier observations only need
     # the summary, so the conversion can disappear if nothing else reads it.
@@ -370,16 +380,37 @@ end
 # Wren evaluates a batch one site at a time. Observations bind no names,
 # so each can use a different reduction. Keep samples and forced batches intact.
 function independent_batch(stmt)
-    stmt isa Batch && !stmt.force || return false
+    return stmt isa Batch && !stmt.force && independent_sites(stmt.body, stmt.loop_idx)
+end
+
+function independent_sites(body, idx)
     n = 0
-    for site in stmt.body.args
+    for site in body.args
         site isa LineNumberNode && continue
         site isa Observe &&
-        indexed(site.lhs, stmt.loop_idx) isa Symbol &&
+        indexed(site.lhs, idx) isa Symbol &&
         simple_argument(site.rhs) || return false
         n += 1
     end
     return n > 1
+end
+
+# An ordinary loop interleaves its observations. Separate only native
+# likelihoods on the same fixed range. Custom accumulators keep the loop.
+function independent_loop(scope, stmt)
+    isexpr(stmt, :for, 2) || return false
+    header, body = stmt.args
+    isexpr(header, :(=), 2) && isexpr(body, :block) || return false
+    idx, iters = header.args
+    independent_sites(body, idx) || return false
+    for site in body.args
+        site isa LineNumberNode && continue
+        D = distribution(scope, site.rhs)
+        D !== nothing && parentmodule(D) === WD || return false
+        y = observations(scope, site, indexed(site.lhs, idx))
+        y isa DataArray && full_range(scope, iters, y) || return false
+    end
+    return true
 end
 
 function batch_parts(stmt)
@@ -396,7 +427,15 @@ function batch_parts(stmt)
     )
 end
 
-function rewrite_batch(scope, stmt, output, definitions, i)
+function batch_parts(stmt::WrenExpr)
+    header, body = stmt.args
+    return (
+        WrenExpr(:for, Any[header, WrenExpr(:block, Any[site])]) for
+        site in body.args if site isa Observe
+    )
+end
+
+function rewrite_sites(scope, stmt, output, definitions, i)
     parts = Any[]
     changed = false
     for part in batch_parts(stmt)
@@ -414,7 +453,8 @@ function shared_loop(scope, stmt, loop, D, rhs, split)
     stmt isa Batch && D === WD.Normal && eltype(y) <: Integer && return stmt
     stats = summarize(D, y, fixed_parameter(scope, D, rhs); aggressive=scope.drop_constants)
     stats === nothing && return stmt
-    (; value, guard) = summary_plan(scope, D, rhs, stats)
+    law = site.rhs isa Symbol ? site.rhs : rhs
+    (; value, guard) = summary_plan(scope, D, law, stats)
     term = AddLogLikelihood(site.name, value)
     guard === true || return Rewrite(stmt, term, scope, guard)
     if !split && get(scope.observed, first(site.lhs.args), nothing) !== nothing
@@ -441,16 +481,20 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
     end
     (; site, idx, y) = loop
     length(y) > 1 || return stmt
-    D = distribution(scope, site.rhs)
+    site.rhs === idx && return stmt
+    prior = previous === nothing ? nothing : output[previous]
+    call = constructor_call(scope, site.rhs, prior)
+    D = distribution(scope, call)
     D === nothing && return stmt
     if !split && !isempty(scope.buffers) && previous !== nothing
         result = stream_observations(scope, stmt, loop, output, previous)
         result === nothing || return result
     end
-    rhs = syntax(fold_data(scope, site.rhs))
+    rhs = syntax(fold_data(scope, call))
     if !WrenCore.occurs_in_expr(rhs, idx)
         return shared_loop(scope, stmt, loop, D, rhs, split)
     end
+    site.rhs isa Symbol && return stmt
     # A product of external distributions can use a separate vector density.
     stmt isa Batch && (stmt.force || native_family(D) !== D) && return stmt
     if D in LOG_SCALE_LAWS
