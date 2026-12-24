@@ -345,6 +345,74 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         p = parameters(live, Xoshiro(2))
         @test logjoint(optimize_model(live), p) ≈ logjoint(live, p)
 
+        reduced, restore = marginalize(m)
+        d, σ = [0.2, -0.3], 0.6
+        point = VarNamedTuple(; d, σ)
+        # k and b[1] share the same column. A dense observation covariance
+        # and a posterior precision give independent checks at deficient rank.
+        loc = t .* (0.2 .+ A*d) - A*(knots .* d)
+        scale = [0.6; widths]
+        G = hcat(t, X) .* scale'
+        cov = G*G' + σ^2*I
+        ref = MvNormalScale(loc, cholesky(Symmetric(cov)).L)
+        @test loglikelihood(reduced, point) ≈ logdensityof(ref, y)
+        avg = G'*(cov\(y - loc))
+        for seed in 1:3
+            draw = restore(Xoshiro(seed), point)
+            k, b = return_value(m, draw)
+            @test draw[@vn(d)] == d && draw[@vn(σ)] == σ
+            dev = [k-0.2; b] ./ scale - avg
+            @test sum(abs2, dev) + sum(abs2, G*dev)/σ^2 ≈ sum(abs2, randn(Xoshiro(seed), 3))
+        end
+        check_marginal(reduced)
+        part = marginalize(m, :k)
+        b = [0.4, -0.1]
+        sub = VarNamedTuple(; d, σ, b)
+        K = 0.6^2 * (t*t') + σ^2*I
+        ref = MvNormalScale(loc + X*b, cholesky(Symmetric(K)).L)
+        @test loglikelihood(part.model, sub) ≈ logdensityof(ref, y)
+        @test part.reconstruct(Xoshiro(2), sub)[@vn(b)] == b
+        @test_throws ArgumentError marginalize(live, :k)
+        @test_throws ArgumentError marginalize(m, :d)
+
+        @wren function two_uses(t, X, y)
+            a ~ Normal(0.0, 0.4)
+            @iid b ~ Normal(0.1, 0.3) size=2
+            @addloglikelihood -a^2
+            loc = a .* t .+ X*b
+            @batch for j in eachindex(t)
+                y[j] ~ Normal(loc[j], 0.5)
+            end
+        end
+        both = two_uses(t, X, zeros(length(y))) | (; y)
+        @test_throws ArgumentError marginalize(both, :a)
+        part = marginalize(both)
+        a = 0.2
+        cov = 0.3^2*(X*X') + 0.5^2*I
+        ref = MvNormalScale(a*t + X*fill(0.1, 2), cholesky(Symmetric(cov)).L)
+        @test loglikelihood(deepcopy(part.model), VarNamedTuple(; a)) ≈
+              logdensityof(ref, y) - a^2
+
+        # A second, independent conjugate block can use the ordinary sampler.
+        @wren function separate(t, X, y, response)
+            p ~ Beta(2.0, 3.0)
+            @observe response ~ Bernoulli(p)
+            a ~ Normal(0.0, 0.6)
+            @iid b ~ Normal() size=2
+            loc = a .* t .+ X*b
+            @batch for j in eachindex(y)
+                @observe y[j] ~ Normal(loc[j])
+            end
+        end
+        all_sites = separate(t, X, y, 1)
+        small, restore_all = marginalize(all_sites)
+        K = 0.6^2 * (t*t') + X*X' + I
+        ref = MvNormalScale(zero(y), cholesky(Symmetric(K)).L)
+        empty = VarNamedTuple()
+        @test loglikelihood(small, empty) ≈ log(2/5) + logdensityof(ref, y)
+        draw = restore_all(Xoshiro(2), empty)
+        @test 0 < draw[@vn(p)] < 1 && length(draw[@vn(b)]) == 2
+
         @wren function cancellation(X, y)
             a ~ Normal()
             @iid b ~ Normal() size=1

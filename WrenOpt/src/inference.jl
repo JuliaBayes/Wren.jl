@@ -12,6 +12,7 @@ function inference_sites(model)
     priors = Dict{Symbol,NamedTuple}()
     data = Dict{Int,NamedTuple}()
     uses = Dict{Symbol,Vector{Int}}()
+    definitions = Dict{Symbol,Int}()
     for (i, stmt) in pairs(stmts)
         stmt isa LineNumberNode && continue
         # Output-only tracks and returns can run after conditional draws.
@@ -31,6 +32,14 @@ function inference_sites(model)
                 throw(ArgumentError("unsupported assignment"))
             expr = stmt isa TrackedQuantity ? stmt.expr : last(stmt.args)
             simple_argument(expr) || throw(ArgumentError("unsupported assignment"))
+            if !(stmt isa TrackedQuantity)
+                name = first(stmt.args)
+                if scope.writes[name] == 1 &&
+                   scope.uses[name] == 2 &&
+                   !haskey(scope.args, name)
+                    definitions[name] = i
+                end
+            end
         elseif stmt isa AddLogLikelihood && simple_argument(stmt.expr)
             continue
         else
@@ -52,7 +61,7 @@ function inference_sites(model)
             end
         end
     end
-    return (; scope, stmts, priors, data, uses)
+    return (; scope, stmts, priors, data, uses, definitions)
 end
 
 function uses_of(graph, name, definition)
@@ -222,10 +231,14 @@ function marginalize(model::Model, names::Symbol...)
     (; stmts, priors, data) = graph
     retained = copy(stmts)
     draws = Sample[]
+    blocks = NamedTuple[]
     consumed = Set{Int}()
     eliminated = Set{Symbol}()
     for (i, obs) in data
-        line_block!(graph, i, obs, names, retained, draws, eliminated) && push!(consumed, i)
+        if line_block!(graph, i, obs, names, retained, draws, eliminated) ||
+           regression_block!(graph, i, obs, names, retained, blocks, eliminated)
+            push!(consumed, i)
+        end
     end
     for name in (isempty(names) ? keys(priors) : unique(names))
         name in eliminated && continue
@@ -251,7 +264,9 @@ function marginalize(model::Model, names::Symbol...)
         term = AddLogLikelihood(data[lastsite].site.name, block.evidence)
         retained[lastsite] = WrenExpr(:block, Any[retained[lastsite], term])
     end
-    isempty(draws) && throw(ArgumentError("no conjugate site to integrate out"))
+    isempty(draws) &&
+        isempty(blocks) &&
+        throw(ArgumentError("no conjugate site to integrate out"))
     for (name, y) in graph.scope.observed
         y === nothing && continue
         uses = graph.uses[name]
@@ -264,7 +279,10 @@ function marginalize(model::Model, names::Symbol...)
         retained,
     )
     reduced = rebuild(model, graph.scope, [retained; ReturnStatement(nothing)])
-    conditional = rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+    conditional =
+        isempty(draws) ? nothing :
+        rebuild(model, graph.scope, [retained; draws; ReturnStatement(nothing)])
+    isempty(blocks) || (conditional = RegressionConditional(conditional, Tuple(blocks)))
     return reconstruction(model, reduced, conditional)
 end
 

@@ -171,3 +171,128 @@ function block_score(R, n, σ, xs...)
     residual = R * augmented_slopes(xs...)
     return n*group_normalizer(σ) - sum(x -> abs2(x/σ), residual)/2
 end
+
+# Write the coefficients to be integrated as μ + τ .* z. QR removes
+# directions orthogonal to the joint design. The SVD of the first block
+# then gives independent unit Normal coordinates, even at deficient rank.
+function mixed_design(design, take, keep, μ, τ, y)
+    small_design(μ, design.bound) && small_design(τ, design.bound) || return nothing
+    G = hcat((design.blocks[b] for b in take)...)
+    r = y - G*μ
+    G .*= transpose(τ)
+    small_design(r) && small_design(G) || return nothing
+    R = qr!(hcat(G, (design.blocks[b] for b in keep)..., r)).R
+    all(isfinite, R) || return nothing
+    p = length(μ)
+    U, d, V = svd(R[1:p, 1:p])
+    B = transpose(U)*R[1:p, (p+1):end]
+    tail = R[(p+1):end, (p+1):end]
+    return (; score=(; d, B, tail, n=length(y)), V)
+end
+
+function mixed_evidence(s, σ, xs...)
+    v = augmented_slopes(xs...)
+    z = s.B*v
+    total = s.n*WD.log2π + 2*(s.n-length(s.d))*log(σ) + sum(x -> abs2(x/σ), s.tail*v)
+    function term(x, d)
+        sd = hypot(d, σ)
+        return 2log(sd) + abs2(x/sd)
+    end
+    WD.within_compile() && return -(total+sum(term.(z, s.d)))/2
+    for i in eachindex(z)
+        total += term(z[i], s.d[i])
+    end
+    return -total/2
+end
+
+struct RegressionConditional{M,B}
+    model::M
+    blocks::B
+end
+
+function restore(original, conditional::RegressionConditional, rng, values)
+    if conditional.model !== nothing
+        values = restore(original, conditional.model, rng, values)
+    end
+    for block in conditional.blocks
+        (; score, V, μ, τ, keep, take, indices) = block
+        σ = block.σ isa Symbol ? values[WrenCore.VarName{block.σ}()] : block.σ
+        xs = map(b -> values[WrenCore.VarName{b}()], keep)
+        # The last augmented coefficient is -1, so the data residual is -B*v.
+        z = score.B*augmented_slopes(xs...)
+        sd = hypot.(score.d, σ)
+        draw = (σ ./ sd) .* randn(rng, length(z)) .- (score.d ./ sd) .* (z ./ sd)
+        x = μ .+ τ .* (V*draw)
+        draws = NamedTuple{take}(map(j -> x[j], indices))
+        values = merge(values, WrenCore.VarNamedTuple(; draws...))
+    end
+    return WrenCore.parameters(original, values)
+end
+
+function regression_block!(graph, i, obs, names, retained, blocks, eliminated)
+    (; scope, stmts, priors) = graph
+    (; D, args, idx, y) = obs
+    D === WD.Normal && idx !== nothing && length(args) in (1, 2) || return false
+    σ = length(args) == 1 ? 1.0 : args[2]
+    σ === idx && return false
+    if !sampled_scale(scope, σ)
+        σ = fixed(scope, σ)
+        positive_scale(σ) || return false
+    end
+    alias = indexed(first(args), idx)
+    alias isa Symbol || return false
+    haskey(graph.definitions, alias) || return false
+    used = Int[]
+    expr = expand_inputs(alias, graph.definitions, stmts, used, i)
+    design = block_design(scope, expr, y)
+    design === nothing && return false
+    σ in design.names && return false
+    # Retain every non-Gaussian coefficient, and any coefficient with
+    # another consumer. The remaining columns form one joint conditional.
+    take, keep = Symbol[], Symbol[]
+    μ, τ = Float64[], Float64[]
+    indices = Union{Int,UnitRange{Int}}[]
+    all(b -> haskey(priors, b), design.names) || return false
+    first_use = minimum(used)
+    for b in sort!(design.names; by=b -> priors[b].i)
+        prior = priors[b]
+        prior.i < first_use && !(b in eliminated) || return false
+        law =
+            if (isempty(names) || b in names) && issubset(uses_of(graph, b, prior.i), used)
+                prior.D === WD.Normal ? prior_law(scope, prior) :
+                diagonal_prior(scope, prior)
+            end
+        if law isa WD.Normal || law isa NamedTuple
+            start = length(μ)+1
+            width = size(design.blocks[b], 2)
+            if law isa WD.Normal
+                append!(μ, fill(law.μ, width))
+                append!(τ, fill(law.σ, width))
+            else
+                append!(μ, law.μ)
+                append!(τ, law.σ)
+            end
+            push!(indices, parameter_shape(scope, b) == () ? start : (start:length(μ)))
+            push!(take, b)
+        else
+            push!(keep, b)
+        end
+    end
+    isempty(take) && return false
+    fit = mixed_design(design, take, keep, μ, τ, y)
+    fit === nothing && return false
+    for b in take
+        retained[priors[b].i] = OtherStatement(nothing)
+        push!(eliminated, b)
+    end
+    for j in used
+        retained[j] = OtherStatement(nothing)
+    end
+    evidence = :($mixed_evidence($(QuoteNode(fit.score)), $σ, $(keep...)))
+    retained[i] = AddLogLikelihood(obs.site.name, evidence)
+    push!(
+        blocks,
+        (; fit..., σ, μ, τ, take=Tuple(take), keep=Tuple(keep), indices=Tuple(indices)),
+    )
+    return true
+end

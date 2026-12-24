@@ -836,6 +836,27 @@ The new chain keeps the iteration and chain labels. It contains the original
 model's parameters, tracked quantities, return values and log scores. Read
 sampler diagnostics from `chain`, since NUTS sampled the smaller model.
 
+### Integrate only the Gaussian coefficients
+
+In the trend above, suppose `k` has a Normal prior and `b` has independent Normal priors.
+The slope changes `d` have Laplace priors. Keep them and the noise scale in NUTS.
+
+```julia
+small, reconstruct = marginalize(model, :k, :b)
+chain = Wren.nuts(rng, small, 1000, 4; progress=false)
+restored = reconstruct(rng, chain)
+```
+
+The [calculation](src/designs.jl) subtracts each fixed prior mean from the response through its design column.
+It multiplies that column by the prior standard deviation. This gives a standard Normal prior in the new coordinates.
+QR compresses the joint design and response. An SVD of the Gaussian block then separates independent directions.
+A direction with singular value `s` contributes variance `σ² + s²`, including when `s` is zero.
+The other directions keep variance `σ²`. Both terms enter the density with their normalizers.
+
+Reconstruction draws the Gaussian coefficients jointly given each retained draw and the observations.
+The rule accepts fixed scalar and iid Normal priors and `MvNormalScale` with a fixed diagonal scale.
+A coefficient that also enters another score stays in the model. Requesting its removal explicitly raises an error.
+
 ### Integrate Gaussian paths on a common time grid
 
 Consider measurements at the same times for units nested in groups.
