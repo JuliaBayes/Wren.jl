@@ -727,7 +727,10 @@ function crossed_regression(scope, expr, y, σ)
     rows, cols = parameter_shape(scope, a), parameter_shape(scope, b)
     rows isa Tuple{Int} && cols isa Tuple{Int} || return nothing
     p, q = only(rows), only(cols)
-    q > 0 && 0 < p <= div(n, q) && n % (p*q) == 0 || return nothing
+    p > 0 && q > 0 || return nothing
+    if p > div(n, q) || n % (p*q) != 0
+        return sparse_crossed(a, b, g, h, p, q, y, σ)
+    end
     counts = zeros(Int, p, q)
     origin = first(y)
     row, col = zeros(p), zeros(q)
@@ -737,7 +740,7 @@ function crossed_regression(scope, expr, y, σ)
         row[g[i]] += y[i] - origin
         col[h[i]] += y[i] - origin
     end
-    all(==(div(n, p*q)), counts) || return nothing
+    all(==(div(n, p*q)), counts) || return sparse_crossed(a, b, g, h, p, q, y, σ)
     grand = sum(col) / n
     row ./= div(n, p)
     col .= col ./ div(n, q) .- grand
@@ -747,6 +750,43 @@ function crossed_regression(scope, expr, y, σ)
     value = :($crossed_score($a, $b, $(QuoteNode(stats)), $σ))
     guard = :($wide_slope($a) && $wide_slope($b))
     return (; value, guard)
+end
+
+# With unequal counts the two margins are no longer orthogonal. Keep
+# only the occupied cells and pool the within-cell residuals.
+function sparse_crossed(a, b, g, h, p, q, y, σ)
+    groups = group_statistics(zip(g, h)) do rows
+        centered_moments(view(y, rows))
+    end
+    groups === nothing && return nothing
+    all(((i, j),) -> 1 <= i <= p && 1 <= j <= q, groups.labels) || return nothing
+    (; n, origin, offset, ss) = columns(groups.stats)
+    residual = sqrt(sum(ss))
+    isfinite(residual) || return nothing
+    cells = (;
+        i=first.(groups.labels),
+        j=last.(groups.labels),
+        n,
+        origin,
+        offset,
+        residual,
+        total=length(y),
+    )
+    value = :($cell_score($a, $b, $(QuoteNode(cells)), $σ))
+    guard = :($wide_slope($a) && $wide_slope($b))
+    return (; value, guard)
+end
+
+function cell_score(a, b, s, σ)
+    if WD.within_compile()
+        ss = sum(s.n .* abs2.(((a[s.i] .+ b[s.j] .- s.origin) .- s.offset) ./ σ))
+    else
+        ss = sum(eachindex(s.n)) do k
+            δ = (a[s.i[k]] + b[s.j[k]] - s.origin[k]) - s.offset[k]
+            s.n[k] * abs2(δ/σ)
+        end
+    end
+    return s.total * logdensityof(WD.Normal(0.0, σ), 0.0) - (ss + abs2(s.residual / σ)) / 2
 end
 
 function crossed_score(a, b, s, σ)

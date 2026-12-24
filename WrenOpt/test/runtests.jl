@@ -172,6 +172,24 @@ function check_model(model; backends=(DEFAULT_AD, REACTANT_AD), aggressive=false
 end
 
 @testset "WrenOpt" begin
+    @testset "Unbalanced crossed effects" begin
+        @wren function crossed_cells(y, g, h)
+            @iid a ~ Normal() size=4
+            @iid b ~ Normal() size=3
+            s ~ Exponential()
+            μ = a[g] .+ b[h]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], s)
+            end
+        end
+        g = [4, 1, 1, 2, 4, 4, 1, 1]
+        h = [1, 2, 2, 1, 1, 1, 3, 3]
+        check_model(
+            crossed_cells([0.3, 1.0, 0.2, 0.5, 1.2, 3.8, 1.0, 1.0], g, h);
+            backends=ALL_BACKENDS,
+        )
+    end
+
     @testset "Correlated regression coefficients" begin
         @wren function slopes(X, y)
             @iid b ~ Normal(0.0, 1.0) size=size(X, 2)
