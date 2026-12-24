@@ -140,6 +140,81 @@ function intercept_conditional(s, β, d, σ, mult, shift)
     return WrenCore.independent(laws)
 end
 
+# For balanced groups an orthogonal column gives one estimate per group.
+# The shared population mean only changes the variance along their average.
+function population_term(s, σ, prior, τ)
+    q, n = s.q, s.count
+    μ, width = prior isa WD.Normal ? (prior.μ, prior.σ) : (prior, 0.0)
+    local_sd = hypot(σ, q * τ)
+    mean_sd = hypot(local_sd, sqrt(n) * q * width)
+    δ = s.offset + (s.origin - μ) * q
+    return (n-1)*log(local_sd) +
+           log(mean_sd) +
+           (abs2(s.spread/local_sd) + n*abs2(δ/mean_sd))/2
+end
+
+function population_conditional(s, σ, prior, τ)
+    error = hypot(σ, s.q * τ) / sqrt(s.count)
+    δ = s.offset + (s.origin - prior.μ) * s.q
+    step = normal_step(WD.Normal(0.0, prior.σ), δ, error, s.q, 0.0)
+    return WD.Normal(prior.μ + step.μ, step.σ)
+end
+
+function population_score(s, σ, a, τa, b, τb)
+    total = s.n * (WD.log2π/2) + s.df * log(σ) + abs2(s.residual/σ)/2
+    total += population_term(s.a, σ, a, τa)
+    s.b === nothing || (total += population_term(s.b, σ, b, τb))
+    return -total
+end
+
+function population_prior(graph, effect, names)
+    effect !== nothing && effect.take && effect.mult === 1.0 && effect.shift === 0.0 ||
+        return nothing
+    args = effect.prior.rhs.args
+    1 <= length(args) <= 3 || return nothing
+    μ, τ = get(args, 2, 0.0), get(args, 3, 1.0)
+    parent = get(graph.priors, μ, nothing)
+    if μ !== τ &&
+       (isempty(names) || μ in names) &&
+       parent !== nothing &&
+       parent.D === WD.Normal &&
+       parent.shape == () &&
+       parent.i < effect.prior.i &&
+       uses_of(graph, μ, parent.i) == [effect.prior.i]
+        d = prior_law(graph.scope, parent)
+        d isa WD.Normal && return (; law=QuoteNode(d), τ, parent)
+    end
+    return (; law=μ, τ, parent=nothing)
+end
+
+function population_block!(graph, names, s, α, β, σ, retained, draws, eliminated)
+    iszero(s.x0 + s.mx) || return nothing
+    a = population_prior(graph, α, names)
+    a === nothing && return nothing
+    b = population_prior(graph, β, names)
+    β === nothing || (b !== nothing && s.scale > 0) || return nothing
+    a.parent === nothing && (b === nothing || b.parent === nothing) && return nothing
+    q = sqrt(s.n)
+    intercept =
+        (; s.count, q, origin=s.y0, offset=q*s.my, spread=q*hypot(s.along, s.across))
+    slope =
+        b === nothing ? nothing :
+        (; s.count, q=s.scale, origin=0.0, offset=s.projection, spread=s.spread)
+    n = s.n * s.count
+    df = n - (b === nothing ? 1 : 2)*s.count
+    summary = (; n, df, a=intercept, b=slope, s.residual)
+    for (p, stats) in ((a, intercept), (b, slope))
+        (p === nothing || p.parent === nothing) && continue
+        parent = p.parent
+        retained[parent.i] = OtherStatement(nothing)
+        push!(eliminated, parent.site.lhs)
+        law = :($population_conditional($(QuoteNode(stats)), $σ, $(p.law), $(p.τ)))
+        push!(draws, WrenCore._with_rhs(parent.site, law))
+    end
+    db, τb = b === nothing ? (nothing, nothing) : (b.law, b.τ)
+    return :($population_score($(QuoteNode(summary)), $σ, $(a.law), $(a.τ), $db, $τb))
+end
+
 function line_block!(graph, i, obs, names, retained, draws, eliminated)
     (; scope, stmts) = graph
     (; D, args, idx, y) = obs
@@ -218,7 +293,26 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     stats = QuoteNode(rows)
     shared = all(e -> e === nothing || e.take, (α, β))
     data = shared ? QuoteNode(repeated_lines(rows)) : stats
-    score = :($line_evidence($data, $σ, $da, $db, $am, $ac, $bm, $bc))
+    score =
+        if shared &&
+           length(data.value) == 1 &&
+           hasproperty(only(data.value), :count) &&
+           (b === nothing || β !== nothing)
+            population_block!(
+                graph,
+                names,
+                only(data.value),
+                α,
+                β,
+                σ,
+                retained,
+                draws,
+                eliminated,
+            )
+        end
+    if score === nothing
+        score = :($line_evidence($data, $σ, $da, $db, $am, $ac, $bm, $bc))
+    end
     retained[i] = AddLogLikelihood(obs.site.name, score)
     j == i || (retained[j] = OtherStatement(nothing))
     for effect in (β, α)

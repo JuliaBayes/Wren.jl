@@ -504,6 +504,64 @@ end
     end
 end
 
+@testset "Gaussian population means" begin
+    @wren function population(y, g, x)
+        ma ~ Normal(1.0, 2.0)
+        mb ~ Normal(-0.5, 1.5)
+        τ ~ Exponential()
+        @iid a ~ Normal(ma, τ) size=2
+        @iid b ~ Normal(mb, 0.5) size=2
+        μ = a[g] .+ b[g] .* x
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+        return ma, mb
+    end
+    x = repeat([-1.0, 1.0], 2)
+    y = [2.0, 0.0, 1.0, 4.0]
+    g = [1, 1, 2, 2]
+    m = population(y, g, x)
+    small, draw = marginalize(m)
+    v = VarNamedTuple(τ=0.75)
+    # Integrate all six Gaussian sites in observation space independently.
+    Z = Float64.(g .== g')
+    C = I + 0.75^2 .* Z .+ 4.0 .+ (0.25 .* Z .+ 1.5^2) .* (x*x')
+    expected = MvNormalScale(1 .- 0.5 .* x, cholesky(Symmetric(C)).L)
+    @test loglikelihood(small, v) ≈ logdensityof(expected, y)
+    check_marginal(small; point=[log(0.75)])
+    full = draw(Xoshiro(16), v)
+    # Each mean uses the average of two noisy coefficient estimates.
+    function updated(m, s, t, estimate)
+        precision = 1/s^2 + 2/(t^2+0.5)
+        return Normal((m/s^2 + 2estimate/(t^2+0.5))/precision, inv(sqrt(precision)))
+    end
+    da = updated(1.0, 2.0, 0.75, mean(y))
+    db = updated(-0.5, 1.5, 0.5, mean(x .* y))
+    rng = Xoshiro(16)
+    @test full[@vn(ma)] ≈ rand(rng, da)
+    @test full[@vn(mb)] ≈ rand(rng, db)
+    effects = marginalize(m, :a, :b).model
+    @test logjoint(effects, full) ≈
+          logjoint(small, v) +
+          logdensityof(da, full[@vn(ma)]) +
+          logdensityof(db, full[@vn(mb)])
+    @test logjoint(marginalize(m, :ma, :a, :b).model, full) ≈
+          logjoint(small, v) + logdensityof(db, full[@vn(mb)])
+    @test_throws ArgumentError marginalize(population(y, g, x .+ 1), :ma, :a, :b)
+    @test_throws ArgumentError marginalize(population(y, [1, 1, 1, 2], x), :ma, :a, :b)
+
+    @wren function locations(y, g)
+        m ~ Normal()
+        @iid a ~ Normal(m) size=2
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(a[g[i]], 1.0)
+        end
+    end
+    simple = marginalize(locations(y, g), :m, :a)
+    law = MvNormalScale(zeros(4), cholesky(Symmetric(I + Z .+ 1)).L)
+    @test logjoint(simple.model, VarNamedTuple()) ≈ logdensityof(law, y)
+end
+
 @testset "Inline group effects" begin
     @wren function effects(y, g, x)
         t ~ Exponential()

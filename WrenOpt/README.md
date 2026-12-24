@@ -859,6 +859,20 @@ Reconstruction draws the Gaussian coefficients jointly given each retained draw 
 The rule accepts fixed scalar and iid Normal priors and `MvNormalScale` with a fixed diagonal scale.
 A coefficient that also enters another score stays in the model. Requesting its removal explicitly raises an error.
 
+### Integrate population means in a grouped regression
+
+Suppose group intercepts and slopes follow Normal distributions with separate population means.
+Give the two means independent Normal priors.
+If every group shares a centered design, the intercept and slope describe orthogonal directions.
+For each direction, differences between groups carry no information about the population mean.
+Only the average depends on it. [WrenOpt integrates that average](src/lines.jl) with the population prior
+and keeps the separate variance of the differences.
+
+For example, the Rats model has 30 intercepts, 30 slopes, two population means and three scales.
+`marginalize(model)` leaves the three scales. Reconstruction draws the population means first,
+then the group effects given those means. Use `marginalize(model, :alpha, :beta)` to sample both means yourself.
+Unequal designs, uncentered predictors or another score that uses the population mean prevent this extra integral.
+
 ### Integrate Gaussian paths on a common time grid
 
 Consider measurements at the same times for units nested in groups.
