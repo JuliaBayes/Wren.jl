@@ -220,6 +220,26 @@ a Bernoulli observation contributes curvature `1/4` at zero. If the model draws 
 WrenOpt puts its column last in the factorization. Back substitution then recovers the intercept first.
 The rule skips weak correlations and poorly resolved designs. The likelihood still uses the original log odds.
 
+### Poisson log rates with random effects
+
+For a Poisson regression with one Normal effect per count, the data can suggest how far each effect can move.
+Suppose `y[i]` has log rate `m[i] + e[i]`, where `e[i] ~ Normal(0, σ)`.
+Write `k = y[i] + 0.5` and `v = 1 + k * σ^2`. The sampler uses
+
+```math
+e_i = (1-1/v)(\log k-m_i) + \frac{\sigma}{\sqrt{v}} z_i.
+```
+
+For small `σ`, the effect follows its prior. Large counts anchor the log rate near `log(k)`.
+The half count keeps the map finite at zero. It never enters the Poisson score.
+The map contributes `log(σ) - log(v)/2` per effect.
+
+This rule matches fixed columns with scalar Uniform coefficients drawn before the effects.
+A count-weighted QR can also rescale the coefficients in unconstrained space.
+The original bounds and their Jacobians still apply.
+If a model draws flat effects immediately before the scale and scores their Normal prior later,
+WrenOpt reads both sites in order and decodes the scale first. Draws retain their original names and order.
+
 ### Indexed Normal draws
 
 The same change of variables applies when the mean is the previous state.

@@ -796,6 +796,89 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test VecModel(singular, nothing; latent_source=p).sample == ref.sample
     end
 
+    @testset "Poisson random effects" begin
+        @wren function rates(x, y)
+            a ~ Uniform(-2.0, 2.0)
+            b ~ Uniform(-1.0, 1.0)
+            @iid e ~ Flat() size=length(y)
+            σ ~ Exponential()
+            @track η = a .+ b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+            @observe @iid e ~ Normal(0.0, σ) size=length(y)
+            return e
+        end
+        x = collect(0.1:0.1:1.0)
+        y = [0, 1, 0, 6, 2, 1, 5, 1, 0, 2]
+        m = rates(x, y)
+        fast = optimize_model(m; aggressive=true)
+        e = sin.(x)
+        p = FromValues(VarNamedTuple(a=0.3, b=0.1, e=e, σ=0.4))
+        ref = VecModel(m, AutoForwardDiff(); latent_source=p)
+        plain = VecModel(fast, nothing; latent_source=p)
+        z = plain.sample
+        @test z != ref.sample
+        @test return_value(plain, z) ≈ e
+        @test tracked_quantities(simulate(plain, z))[@vn(η)] ≈ 0.3 .+ 0.1 .* x .+ e
+        # Work in the original unconstrained coordinates. The two box
+        # transforms have derivatives 1 and 1/2 at their midpoints.
+        k = y .+ 0.5
+        R = WrenOpt.qr!(sqrt.(k) .* hcat(x ./ 2, ones(length(x)))).R
+        function original(u)
+            t = u[1] / R[2, 2]
+            a = 4/(1+exp(-t))-2
+            s = (u[2] - R[1, 2]*a) / R[1, 1]
+            b = 2/(1+exp(-s))-1
+            σ = exp(u[end])
+            v = 1 .+ k .* σ^2
+            center = (1 .- inv.(v)) .* (log.(k) .- a .- b .* x)
+            return [t; s; center .+ σ .* u[3:(end-1)] ./ sqrt.(v); u[end]]
+        end
+        @test original(z) ≈ ref.sample
+        refit = optimize_model(rates(x, y .+ 1); aggressive=true)
+        @test typeof(refit) === typeof(fast)
+        @test VecModel(refit, nothing; latent_source=p).sample != z
+        function target(u)
+            logjac = length(y)*u[end] - sum(log1p, k .* exp(2u[end]))/2
+            return lp(ref, original(u)) + logjac
+        end
+        offset = lp(plain, z) - target(z)
+        for ad in ALL_BACKENDS
+            vm = VecModel(fast, ad; latent_source=p)
+            @test vm.sample ≈ z
+            for u in (z, z .+ 0.3)
+                f, g = lp_and_grad(vm, u)
+                @test f ≈ target(u) + offset
+                @test g ≈ ForwardDiff.gradient(target, u)
+            end
+        end
+    end
+
+    @testset "Poisson effects with a preceding scale" begin
+        @wren function rates(x, y)
+            b ~ Uniform(0.1, 0.10000000001)
+            σ ~ Exponential()
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+            return b
+        end
+        for x in (ones(8), fill(1e-310, 8))
+            m = rates(x, ones(Int, 8))
+            fast = optimize_model(m; aggressive=true)
+            vm = VecModel(fast, nothing; latent_source=FromPrior(Xoshiro(12)))
+            # The prior's inverse transform promotes to the precision of
+            # its bounds. No Float32 value lies inside this interval.
+            z = zeros(Float32, 10)
+            @test 0.1 < return_value(vm, z) < 0.10000000001
+            @test isfinite(lp(vm, z))
+            @test !all(iszero, parameters(vm, z)[@vn(e)])
+        end
+    end
+
     include("conjugacy.jl")
 
     @testset "Likelihoods up to a constant" begin

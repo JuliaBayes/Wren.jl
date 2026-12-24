@@ -36,6 +36,8 @@ function rewrite(scope, stmts; threaded=true)
                isexpr(stmt.expr, :call) &&
                first(stmt.expr.args) === logistic_score
                 logit_coordinates!(scope, output, i, stmt.expr)
+            elseif stmts[i] isa Batch || isexpr(stmts[i], :for, 2)
+                count_coordinates!(scope, stmts, output, i)
             end
         end
     end

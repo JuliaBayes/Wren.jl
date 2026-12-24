@@ -41,7 +41,15 @@ struct LogitSlopes{D,M,A} <: WD.MultivariateDist
     intercept::A
 end
 
-const VectorBlock = Union{GroupNormal,RotatedNormal,LogitSlopes}
+struct CountEffects{D,T,M,A} <: WD.MultivariateDist
+    prior::D
+    n::Int
+    σ::T
+    mean::M
+    data::A
+end
+
+const VectorBlock = Union{GroupNormal,RotatedNormal,LogitSlopes,CountEffects}
 
 original_law(d::VectorBlock) = WrenCore.iid(d.prior, d.n)
 Base.size(d::VectorBlock) = (d.n,)
@@ -51,7 +59,7 @@ Plaice.vec_length(d::VectorBlock) = d.n
 Plaice.unconstrained_vec_length(d::VectorBlock) = d.n
 Plaice.optic_vec(d::VectorBlock) = Plaice.optic_vec(original_law(d))
 Plaice.unconstrained_optic_vec(d::GroupNormal) = Plaice.optic_vec(d)
-Plaice.unconstrained_optic_vec(d::Union{RotatedNormal,LogitSlopes}) =
+Plaice.unconstrained_optic_vec(d::Union{RotatedNormal,LogitSlopes,CountEffects}) =
     fill(nothing, d.n)
 
 # A score only needs one effect at a time. Avoid allocating the restored

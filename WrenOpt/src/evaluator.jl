@@ -61,6 +61,7 @@ function template!(data, x::TrackedQuantity)
         x.tqs_triggering_evaluation,
     )
 end
+template!(data, p::JointEffects) = JointEffects(template!(data, p.effects), p.scale)
 function template!(data, r::Rewrite)
     return Rewrite(
         r.original,
@@ -80,6 +81,7 @@ function same_code(a, b)
         return a.head === b.head && same_statements(a.args, b.args)
     elseif a isa Union{
         Rewrite,
+        JointEffects,
         AddLogLikelihood,
         OtherStatement,
         ReturnStatement,

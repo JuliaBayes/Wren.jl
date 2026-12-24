@@ -108,9 +108,11 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         active = true
         rhs = Expr(:call, stmt.rhs.args..., :($score_only($accs)))
         stmt = WrenCore._with_rhs(stmt, rhs)
-    elseif stmt isa Sample &&
-           isexpr(stmt.rhs, :call) &&
-           first(stmt.rhs.args) in (RotatedNormal, Coefficient, LogitSlopes)
+    elseif stmt isa Union{DeferredEffects,JointEffects} || (
+        stmt isa Sample &&
+        isexpr(stmt.rhs, :call) &&
+        first(stmt.rhs.args) in (RotatedNormal, Coefficient, LogitSlopes, CountEffects)
+    )
         active = true
     elseif stmt isa Sample &&
            isexpr(stmt.rhs, :call) &&
