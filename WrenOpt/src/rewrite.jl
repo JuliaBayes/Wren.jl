@@ -245,10 +245,11 @@ function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
 end
 
 function distribution(scope, rhs, family=WD.UnivariateDist)
-    isexpr(rhs, :call) && simple_argument(rhs) || return nothing
+    isexpr(rhs, :call) || return nothing
     D = binding(scope, first(rhs.args))
     D isa Type || return nothing
-    return D <: family || has_summary(D) ? D : nothing
+    literal_distribution(scope, D, rhs) && return D
+    return simple_argument(rhs) && (D <: family || has_summary(D)) ? D : nothing
 end
 
 function fixed_parameter(scope, D, rhs)

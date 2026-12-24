@@ -43,6 +43,9 @@ function known_call!(scope, call; prepare=true)
         prepare_observations!(scope, call; prepare) && return true
         call = first(last(call.args).args)
     end
+    if isexpr(call, :call)
+        return literal_distribution(scope, binding(scope, first(call.args)), call)
+    end
     return known_function(binding(scope, call))
 end
 
@@ -278,6 +281,9 @@ const KNOWN_CALLS = let calls = Base.IdSet{Any}()
     union!(calls, (zero, one, ones, zeros, fill, typeof, eltype, Float32, Float64, Int))
 end
 
+# A constructor taking a vector of distributions can also have overloads
+# that invoke arbitrary callbacks. Verify the whole call after scanning.
+literal_distribution(scope, D, call) = false
 function known_function(f)
     f in KNOWN_CALLS && return true
     if f isa Type
@@ -360,6 +366,14 @@ function scan!(scope, x::Union{Expr,WrenExpr})
         write!(scope, first(x.args)) || return false
     elseif x.head === :call
         f = first(x.args)
+        if length(x.args) >= 2 && isexpr(x.args[2], :vect)
+            push!(scope.calls, x)
+            return all(x.args) do arg
+                isexpr(arg, :vect) ?
+                all(a -> simple_argument(a) && scan!(scope, a), arg.args) :
+                scan!(scope, arg)
+            end
+        end
         # Check the callback again after all local bindings are known.
         reducer = length(x.args) > 2 ? binding(scope, f) : nothing
         if any(g -> reducer === g, (sum, mean, prod, minimum, maximum))

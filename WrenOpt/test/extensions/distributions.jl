@@ -34,9 +34,21 @@ end
     @observe @iid y ~ D.NegativeBinomial(r, p)
 end
 
+@wren function mixture(y)
+    m ~ Normal()
+    s ~ Exponential()
+    p ~ Beta()
+    @observe @iid y ~ D.MixtureModel([D.Normal(m, s), D.Normal(-m, 1.0)], [p, 1-p])
+end
+
 @wren function overdispersed(y, r)
     p ~ Beta()
     @observe @iid y ~ D.NegativeBinomial(r, p)
+end
+
+@wren function three_components(y)
+    m ~ Normal()
+    @observe @iid y ~ D.MixtureModel([D.Normal(m), D.Normal(-m), D.Normal(0.0, 2.0)])
 end
 
 @wren function readings(y)
@@ -99,6 +111,9 @@ end
     durations = duration(0.75)
     bounded = positive([0.1, 0.3, 0.8])
     for (m, point) in (
+        (mixture([0.0, 1.0, -2.0, 1.0]), VarNamedTuple(m=0.2, s=0.6, p=0.3)),
+        (mixture([0.0, 1.0, 0.0, 1.0, 0.0]), VarNamedTuple(m=0.0, s=1.0, p=0.5)),
+        (three_components([0.0, 1.0, 0.0, 1.0, 0.0]), VarNamedTuple(m=0.25)),
         (discrete, VarNamedTuple(p=0.25, r=2.3)),
         (normal, VarNamedTuple(m=0.2, s=1.5)),
         (flips, VarNamedTuple(p=0.3)),
@@ -130,6 +145,10 @@ end
         loglikelihood(optimize_model(discrete), point),
         loglikelihood(discrete, point),
     )
+    for point in (VarNamedTuple(m=1.0, s=0.0, p=0.4), VarNamedTuple(m=0.0, s=1.0, p=0.0))
+        m = mixture([0.0, 1.0, 0.0, 1.0])
+        @test isequal(loglikelihood(optimize_model(m), point), loglikelihood(m, point))
+    end
     for m in (overdispersed([0, 0], 1e308), overdispersed(fill(typemax(Int), 2), 1.5))
         @test optimize_model(m) === m
     end

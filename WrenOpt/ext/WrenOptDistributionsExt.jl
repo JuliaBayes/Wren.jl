@@ -74,6 +74,76 @@ function WrenOpt.summarize(T::Type{<:Counts}, y, parameter; aggressive=false)
     return stats
 end
 
+# Factor the component normalizers out of the observation loop. A table
+# of frequencies also avoids revisiting repeated measurements.
+function WrenOpt.literal_distribution(scope, ::Type{D.MixtureModel}, call)
+    length(call.args) in (2, 3) || return false
+    components = call.args[2]
+    WrenOpt.isexpr(components, :vect) && !isempty(components.args) || return false
+    all(components.args) do c
+        WrenOpt.isexpr(c, :call) &&
+            WrenOpt.binding(scope, first(c.args)) === D.Normal &&
+            WrenOpt.simple_argument(c)
+    end || return false
+    length(call.args) == 2 && return true
+    p = last(call.args)
+    return p isa Symbol ||
+           (WrenOpt.isexpr(p, :vect) && all(WrenOpt.simple_argument, p.args))
+end
+function WrenOpt.summarize(::Type{D.MixtureModel}, y, _; aggressive=false)
+    y isa Vector{Float64} && all(v -> abs(v) <= LOCATION_LIMIT, y) || return nothing
+    table = WrenOpt.distinct_values(y)
+    table === nothing && return (; y, count=nothing)
+    values, index = table
+    count = zeros(Int, length(values))
+    for j in index
+        count[j] += 1
+    end
+    return (; y=values, count)
+end
+
+regular_mixture(d) = false
+function regular_mixture(
+    d::D.MixtureModel{D.Univariate,D.Continuous,D.Normal{Float64},<:D.Categorical{Float64}},
+)
+    return all(convertible, D.components(d)) && all(>(0), D.probs(d))
+end
+
+function WrenOpt.summary_plan(scope, ::Type{D.MixtureModel}, rhs, stats)
+    return (; value=WrenOpt.summary_expr(rhs, stats), guard=:($regular_mixture($rhs)))
+end
+
+function component_term(d, p)
+    return (; d.μ, d.σ, base=log(p)+D.logpdf(d, d.μ))
+end
+@inline component_score(c, x) = c.base - abs2((x-c.μ)/c.σ)/2
+@inline function combine(a, b)
+    # Both terms can be -Inf far into the tails.
+    isinf(a) && return b
+    isinf(b) && return a
+    return a > b ? a + log1p(exp(b-a)) : b + log1p(exp(a-b))
+end
+function WrenOpt.score(d::D.MixtureModel, s)
+    components, p = D.components(d), D.probs(d)
+    if length(p) == 2
+        a = component_term(components[1], p[1])
+        b = component_term(components[2], p[2])
+        return sum(eachindex(s.y)) do i
+            v = combine(component_score(a, s.y[i]), component_score(b, s.y[i]))
+            s.count === nothing ? v : s.count[i]*v
+        end
+    end
+    terms = map(component_term, components, p)
+    return sum(eachindex(s.y)) do i
+        x = s.y[i]
+        value = component_score(first(terms), x)
+        for k in 2:length(terms)
+            value = combine(value, component_score(terms[k], x))
+        end
+        s.count === nothing ? value : s.count[i]*value
+    end
+end
+
 # Only whole arrays reach the guarded shared-parameter score. Grouped views
 # must keep their original elementwise methods.
 function WrenOpt.summarize(T::Type{<:Continuous}, y, parameter; aggressive=false)
