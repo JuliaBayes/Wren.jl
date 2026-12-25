@@ -38,7 +38,9 @@ The additional capabilities that `@track` offers over `return_value` are best il
 Let's use a hidden Markov model (HMM) for this purpose with the result of `viterbi` being our tracked quantity.
 The HMMs we use here are from the [HiddenMarkovModels.jl](https://github.com/JuliaStats/HiddenMarkovModels.jl) package.
 
+```@raw html
 <!-- In the below a Mermaid diagram would have been preferable, but it doesn't work inside a details block -->
+```
 
 !!! details "Hidden Markov models: the basics"
 
