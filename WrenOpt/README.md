@@ -986,6 +986,8 @@ WrenOpt integrates it with a Gaussian regression over the means. It keeps all de
 On the CPU, groups of equal size can share a factor even when their unit intercept scales differ.
 A rotation puts the constant time direction last. Changing the intercept variance then changes only the last Cholesky pivot.
 WrenOpt factors the contrast covariance once and the mean covariance once per distinct group size.
+Groups of the same size also share design rows in the final regression. WrenOpt keeps a weighted mean
+and adds the squared differences to the score. It retains each group's determinant and normalization.
 Reactant and poorly conditioned rotations use the separate group solves.
 
 The model must use five independent standard Normal arrays. Two matrix products form the paths.

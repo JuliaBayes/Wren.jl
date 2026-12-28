@@ -169,9 +169,10 @@ function rotated_panel(s, μ, σ, τ, unit, group, U, B)
         sd = hypot(pivot, sqrt(t)*unit[ids[j]])
         cost += abs2(Y[t, j]/sd)
     end
-    Z = zeros(T, t*k, t)
-    residual = zeros(T, t*k, 1)
-    for gs in sets
+    Z = zeros(T, t*length(sets), t)
+    residual = zeros(T, t*length(sets), 1)
+    cost += (k-length(sets))*t*WD.log2π
+    for (index, gs) in pairs(sets)
         n = s.counts[first(gs)]
         # Fill one system per size without temporary scaled matrices.
         system = similar(R)
@@ -191,17 +192,37 @@ function rotated_panel(s, μ, σ, τ, unit, group, U, B)
         end
         out = F\rhs
         cost += length(gs)*2sum(log, diag(F))
-        for (j, g) in pairs(gs)
-            sd = hypot(pivot, sqrt(t)*unit[g])
-            cost += 2log(sd)
-            for i in 1:t
-                factor = i == t ? inv(sd) : one(T)
-                row = (g-1)*t+i
-                for c in 1:t
-                    Z[row, c] = out[i, c]*factor
-                end
-                residual[row, 1] = out[i, t+j]*factor
+        # Within a size, every group has the same design. Keep the
+        # standardized mean and charge each independent contrast once.
+        # Only the last row has group-specific errors. Merge two estimates
+        # at a time to avoid squaring a large inverse standard deviation.
+        start = (index-1)*t
+        scale = sqrt(length(gs))
+        for i in 1:(t-1)
+            center = out[i, t+1]
+            offset = zero(T)
+            for j in 2:length(gs)
+                δ = (out[i, t+j]-center)-offset
+                cost += (j-1)/j * abs2(δ)
+                offset += δ/j
             end
+            residual[start+i, 1] = (center+offset)*scale
+        end
+        center = out[t, t+1]
+        offset = zero(T)
+        se = hypot(pivot, sqrt(t)*unit[first(gs)])
+        cost += 2log(se)
+        for j in 2:length(gs)
+            sd = hypot(pivot, sqrt(t)*unit[gs[j]])
+            h = hypot(se, sd)
+            δ = (out[t, t+j]-center)-offset
+            cost += 2log(sd) + abs2(δ/h)
+            offset += abs2(se/h)*δ
+            se *= sd/h
+        end
+        residual[start+t, 1] = (center+offset)/se
+        for c in 1:t, i in 1:t
+            Z[start+i, c] = i == t ? out[i, c]/se : out[i, c]*scale
         end
     end
     return gram_score(residual, 0.0, transpose(Z), 1.0)-cost/2
