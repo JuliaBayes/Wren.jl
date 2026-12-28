@@ -10,14 +10,15 @@ fast = optimize_model(model)
 Apply conditioning first. Use `fast` anywhere you use the original model.
 If no rule applies, `optimize_model` returns the input unchanged.
 
-| Goal                                       | Call                                                                         | What changes                              |
-|:------------------------------------------ |:---------------------------------------------------------------------------- |:----------------------------------------- |
-| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)                          | The work per evaluation                   |
-| Sample the same posterior                  | [`optimize_model(model; aggressive=true)`](#when-only-density-ratios-matter) | Scores and sampler coordinates can change |
-| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)                        | The distribution of the draws             |
-| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model)                   | The parameter vector and the density      |
+| Goal                                       | Call                                                                              | What changes                              |
+|:------------------------------------------ |:--------------------------------------------------------------------------------- |:----------------------------------------- |
+| Evaluate the same model many times         | [`optimize_model(model)`](#one-likelihood-two-ways)                               | The work per evaluation                   |
+| Sample the same posterior                  | [`optimize_model(model; aggressive=true)`](#when-only-density-ratios-matter)      | Scores and sampler coordinates can change |
+| Draw directly from a known joint posterior | [`posterior(model)`](#draw-directly-from-a-posterior)                             | The distribution of the draws             |
+| Get independent parameter draws            | [`posterior_draws(rng, model, n)`](#independent-draws-without-a-normalized-score) | Returns a vector of draws                 |
+| Integrate out selected parameters          | [`marginalize(model, :θ)`](#integrate-out-part-of-a-model)                        | The parameter vector and the density      |
 
-The last two calls require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
+The last three calls require a [supported relationship](#which-relationships-can-wrenopt-use) between the prior and the observations.
 
 ## One likelihood, two ways
 
@@ -810,8 +811,7 @@ A few distinct sets can cost less as a short matrix product. Nonnested rows stil
 
 ## Exact inference
 
-Two optional calls use the relationship between a prior and its likelihood.
-Use a model with fixed data. Both calls also accept the result of `optimize_model`.
+Use a model with fixed data. These calls also accept the result of `optimize_model`.
 Rebuild from the original model when the data or conditioning change.
 
 ### Draw directly from a posterior
@@ -838,6 +838,32 @@ Use `simulate(model, draw)` for the original prior and likelihood scores.
 
 `optimize_model(model)` keeps the uniform prior. It combines the two counts only when scoring the likelihood.
 It keeps both binomial coefficients. Pooling the counts into a single binomial distribution would change that constant.
+
+### Independent draws without a normalized score
+
+For the same two groups, this call repeatedly draws from `posterior(model)` with the supplied random number generator.
+
+```julia
+draws = posterior_draws(Xoshiro(42), model, 1_000)
+result = simulate(model, first(draws))
+```
+
+Some models admit independent draws even when we cannot compute the posterior normalizer.
+For example, consider a Normal regression with a half-Cauchy prior on the noise scale.
+After integrating the coefficients, the residual sum of squares gives an inverse gamma proposal for the variance.
+The prior and the projections onto the design columns supply a correction.
+[Rejection sampling](src/draws.jl) accepts a proposal with probability proportional to that correction.
+For a Student intercept, the correction also includes its prior density.
+Each accepted draw gets a fresh set of conditional coefficients.
+
+The schools model below has a different proposal. Integrating the effects and the population mean leaves one scale.
+WrenOpt draws that scale from its half-Cauchy prior and uses the marginal likelihood for acceptance.
+The observation errors and the prior on the mean determine a fixed covariance.
+Adding the squared scale shifts all its eigenvalues by the same amount, so one factorization serves every proposal.
+
+The sampler requires a bound over the full support and a lower bound of 1% on average acceptance.
+If neither direct method applies, `posterior_draws` throws `ArgumentError`. Try `marginalize` and sample the remaining parameters.
+Use `posterior` when you need a model that scores the normalized posterior.
 
 ### Integrate out part of a model
 
@@ -952,7 +978,11 @@ and keeps the separate variance of the differences.
 For example, the Rats model has 30 intercepts, 30 slopes, two population means and three scales.
 `marginalize(model)` leaves the three scales. Reconstruction draws the population means first,
 then the group effects given those means. Use `marginalize(model, :alpha, :beta)` to sample both means yourself.
-Unequal designs, uncentered predictors or another score that uses the population mean prevent this extra integral.
+
+When group sizes or predictors differ, the two means can be correlated.
+WrenOpt combines each group's average and its slope contrast in a joint two-parameter Gaussian update.
+Groups with the same design moments share a determinant. A constant predictor contributes only the group average.
+This also works with a shared intercept and varying slopes. Another score that uses a population mean can prevent the joint update.
 
 ### Integrate shared slopes or crossed effects
 
@@ -1022,6 +1052,29 @@ For a retained draw, `reconstruct(rng, draw)` samples the steps jointly in rever
 This also works for `step ~ Normal(0, q)` in an `@iid` site followed by `cumsum(step)`.
 The steps must feed only the walk, and the walk must feed one Gaussian observation per step.
 Use `optimize_model` to retain the original parameter sites. Only `marginalize` removes the steps.
+
+### Other marginal models
+
+**Poisson regression.** Suppose `r = a .+ x .* b` feeds `PoissonLog(r[i])`, with a uniform prior on `a`.
+For a positive total count, the total rate has a Gamma conditional truncated at the rates implied by the prior bounds.
+WrenOpt keeps both limits in the marginal score and in the conditional draw. A zero total leaves the intercept in the model.
+
+**Time series.** For a Gaussian observation with an affine recurrence, the prediction can depend linearly on a Normal coefficient.
+For example, fix the feedback `b` in `f[t] = μ + b * (y[t-1] - f[t-1])`.
+The prediction and its sensitivity to `μ` determine a one-dimensional Normal update.
+WrenOpt can integrate `μ` while the sampler explores `b`.
+
+**Dirichlet mixtures.** For categorical observations from columns of `φ * θ`, each document uses one simplex from `θ`.
+WrenOpt groups possible assignments by topic counts and integrates the simplex for each short document.
+Reconstruction samples the counts, then draws a simplex from its Dirichlet conditional.
+With longer documents present, `marginalize(model)` removes only columns with at most two observations.
+The remaining columns keep their order. Reconstruction restores the original matrix.
+When all documents are short, the rule allows up to five observations and 126 count vectors per document.
+
+**Wide logistic regression.** For a tracked coefficient vector `b = z .* w` with independent standard Normal `z` and positive scales,
+`marginalize(model, :z)` can retain one coordinate per design row under the name `z`.
+Reconstruction draws the remaining directions conditional on the predictor.
+Forming the covariance at every proposal can cost more than sampling the full vector, so this rule requires an explicit site name.
 
 ### Which relationships can WrenOpt use?
 
