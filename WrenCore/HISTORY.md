@@ -1,3 +1,7 @@
+# 0.3.4
+
+Add `nocopy(x)` to share an argument with a model at construction. (#383)
+
 # 0.3.3
 
 Skip unnecessary copies of submodel arguments under Enzyme while preserving gradients through submodel return values. (#471)

@@ -66,6 +66,17 @@ end
         test_moments(chn[@vn(λ)], shape * scale, shape * scale^2)
     end
 
+    @testset "nuts gives the same draws for a copied or shared view" begin
+        @wren function observed(y)
+            x ~ Normal()
+            @observe y[1] ~ Normal(x)
+        end
+        sample(y) =
+            nuts(Xoshiro(468), observed(y), 3; adtype=AutoForwardDiff(), progress=false)
+        y = view([1.0, 2.0], 2:2)
+        @test FlexiChains.has_same_data(sample(y), sample(nocopy(y)))
+    end
+
     @testset "prior samples from the prior" begin
         @wren function two_priors()
             μ ~ Normal(1.0, 2.0)
