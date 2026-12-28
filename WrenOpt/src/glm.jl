@@ -56,6 +56,9 @@ function resolved_qr!(X)
     return R
 end
 
+correlated_columns(R) =
+    any(j -> abs(R[j, j]) < sqrt(0.75)*norm(view(R, :, j)), 2:size(R, 2))
+
 # At zero log odds the information is X'X/4. The row signs cancel.
 # Put the intercept last in QR so it can be drawn first in the model.
 function logit_coordinates!(scope, output, i, expr)
@@ -74,7 +77,7 @@ function logit_coordinates!(scope, output, i, expr)
     R = resolved_qr!(copy(X))
     R === nothing && return
     # Small correlations do not justify another matrix product per proposal.
-    any(j -> abs(R[j, j]) < sqrt(0.75) * norm(view(R, :, j)), 2:k) || return
+    correlated_columns(R) || return
     A = UpperTriangular(R[1:p, 1:p])
     h = α === nothing ? zeros(p) : A \ R[1:p, end]
     B = Matrix(inv(A)) .* 2
@@ -92,11 +95,15 @@ end
 
 # The counts set the location and scale of each proposal coordinate.
 # Keep the original count score and Normal prior at the restored effects.
-@inline function count_width(σ, noise)
+@inline function count_norm(σ, noise)
     # Use the simple norm in the normal range. Keep hypot for tails where
     # either square can overflow or their sum can underflow.
     q = abs2(σ) + abs2(noise)
-    h = floatmin(Float64) <= q < Inf ? sqrt(q) : hypot(σ, noise)
+    return floatmin(Float64) <= q < Inf ? sqrt(q) : hypot(σ, noise)
+end
+
+@inline function count_width(σ, noise)
+    h = count_norm(σ, noise)
     r = σ / h
     return r, ifelse(σ <= noise, σ * (noise / h), noise * r)
 end
@@ -117,6 +124,7 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:CountEffects}, z::AbstractV
     if !WD.within_compile() &&
        σ isa Float64 &&
        mean isa Vector{Float64} &&
+       eltype(data.noise) === Float64 &&
        eltype(z) === Float64
         # The sampler needs the effects and the log determinant in one pass.
         e = similar(mean)
@@ -189,7 +197,11 @@ function count_link(scope, loop)
     r, logit = nothing, false
     if D === WD.NegativeBinomial
         r = fixed(scope, args[2])
-        positive_scale(r) || return nothing
+        if r === nothing && args[2] !== idx && sampled_scale(scope, args[2])
+            r = args[2]
+        else
+            positive_scale(r) || return nothing
+        end
         logit = calls(scope, η, WD.logistic, 1)
         if logit
             η = last(η.args)
@@ -221,6 +233,13 @@ function count_metric(scope, loop, link)
         b = Float64.(trials) .- Float64.(y) .+ 0.5
         a .* (b ./ (a .+ b)), log.(a ./ b)
     elseif D === WD.NegativeBinomial
+        if r isa Symbol
+            # A unit shape only sets the fixed coefficient QR. The effect
+            # precision at each proposal is 1 / (1/a + 1/r).
+            k = a ./ (a .+ 1)
+            data = (; noise=inv.(sqrt.(a)), anchor=log.(a))
+            return (; k, data)
+        end
         t = Float64(r)
         a .* (t ./ (a .+ t)), logit ? log.(t ./ a) : log.(a)
     else
@@ -228,6 +247,12 @@ function count_metric(scope, loop, link)
     end
     all(positive_scale, k) && all(isfinite, anchor) || return nothing
     return (; k, data=(; noise=inv.(sqrt.(k)), anchor))
+end
+
+function count_data(data, r, logit)
+    noise = hypot.(data.noise, inv(sqrt(r)))
+    anchor = logit ? log(r) .- data.anchor : data.anchor
+    return (; noise, anchor)
 end
 
 # Follow the predictor from right to left so the score can add columns
@@ -285,9 +310,20 @@ function count_coordinates!(scope, stmts, output, i)
         return
     end
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return
+    n = length(loop.y)
+    laws = (WD.Uniform, WD.Normal, WD.Flat)
+    fixed_design = count_design(scope, expr, n)
+    if fixed_design !== nothing
+        (; X, names) = fixed_design
+        columns = map(a -> free_site(scope, output, a, j, laws, ()), names)
+        any(isnothing, columns) && return
+        metric = count_metric(scope, loop, link)
+        metric === nothing ||
+            count_coefficients!(scope, output, X, metric.k, columns; correlated=true)
+        return
+    end
     _, μ, e = expr.args
     e isa Symbol || ((μ, e) = (e, μ))
-    n = length(loop.y)
     preceding = previous_statement(stmts, j)
     preceding === nothing && return
     alias = stmts[preceding]
@@ -328,13 +364,18 @@ function count_coordinates!(scope, stmts, output, i)
     design = count_design(scope, μ, n)
     design === nothing && return
     (; X, names) = design
-    laws = (WD.Uniform, WD.Normal, WD.Flat)
     columns = map(a -> free_site(scope, output, a, effects.i, laws, ()), names)
     any(isnothing, columns) && return
     metric = count_metric(scope, loop, link)
     metric === nothing && return
     (; k, data) = metric
-    law = :($CountEffects($(effects.rhs), $n, $σ, $(syntax(μ)), $(QuoteNode(data))))
+    inputs = QuoteNode(data)
+    if link.r isa Symbol
+        shape = findfirst(s -> s === scope.samples[link.r], output)
+        shape !== nothing && shape < effects.i || return
+        inputs = :($count_data($inputs, $(link.r), $(link.logit)))
+    end
+    law = :($CountEffects($(effects.rhs), $n, $σ, $(syntax(μ)), $inputs))
     mapped = WrenCore._with_rhs(effects.site, law)
     if scale < effects.i
         output[effects.i] = mapped
@@ -352,7 +393,7 @@ end
 # Reverse the design for QR. The triangular solve for each coefficient
 # then needs only earlier sites. Linearize the bounded support transform
 # at its midpoint for the metric, never for the actual parameter value.
-function count_coefficients!(scope, output, X, k, columns)
+function count_coefficients!(scope, output, X, k, columns; correlated=false)
     order = sortperm(columns; by=c->c.i)
     sites = columns[order]
     widths, centers = Float64[], Float64[]
@@ -379,6 +420,7 @@ function count_coefficients!(scope, output, X, k, columns)
     any(!iszero, penalties) && (A = [A; Diagonal(reverse(penalties))])
     R = resolved_qr!(A)
     R === nothing && return
+    correlated && !correlated_columns(R) && return
     L = reverse(R; dims=(1, 2))
     scale = inv.(diag(L))
     weights = (L .* scale) ./ widths'
@@ -438,11 +480,21 @@ function WrenCore.emit_model_expr(p::CountBlock, accs, conditioned, source, spac
     end
 end
 
-@inline count_term(D, η, stats) = score(D(η), stats)
-@inline function count_term(::Type{WD.NegativeBinomial}, η, stats)
-    r = stats.r
+@inline count_term(D, η, stats, shape) = score(D(η), stats)
+@inline function count_term(::Type{WD.NegativeBinomial}, η, stats, shape)
+    r = shape === nothing ? stats.r : shape.r
     p = stats.logit ? WD.logistic(η) : r / (r + exp(η))
+    if shape !== nothing && shape.weights === nothing
+        return logdensityof(WD.NegativeBinomial(r, p), stats.total)
+    end
     return score(WD.NegativeBinomial(r, p), stats)
+end
+
+count_shape(r, weights) = (; r, weights, noise=inv(sqrt(r)), shift=log(r))
+
+function count_array(r, η, logit, y)
+    p = logit ? WD.logistic.(η) : r ./ (r .+ exp.(η))
+    return inline_count_fallback(r, p, y)
 end
 
 function count_score(
@@ -451,6 +503,7 @@ function count_score(
     ::Type{D},
     σ,
     rows,
+    shape,
     ::Val{flat},
     ::Val{centered},
     β::Vararg{Any,N},
@@ -460,12 +513,15 @@ function count_score(
     for i in eachindex(z, rows)
         row = rows[i]
         μ = foldl(+, map(*, row.x, β))
-        r, width = count_width(σ, row.noise)
-        e = abs2(r) * (row.anchor - μ) + width * z[i]
+        noise = shape === nothing ? row.noise : count_norm(row.noise, shape.noise)
+        anchor =
+            shape !== nothing && row.stats.logit ? shape.shift - row.anchor : row.anchor
+        r, width = count_width(σ, noise)
+        e = abs2(r) * (anchor - μ) + width * z[i]
         if centered
             effects[i] = e
         else
-            ll += count_term(D, μ + e, row.stats)
+            ll += count_term(D, μ + e, row.stats, shape)
         end
         prior -= abs2(e / σ) / 2
         jac -= log(width)
@@ -476,8 +532,11 @@ function count_score(
         offset = mean(effects)
         for i in eachindex(rows, effects)
             μ = foldl(+, map(*, rows[i].x, β))
-            ll += count_term(D, μ + (effects[i] - offset), rows[i].stats)
+            ll += count_term(D, μ + (effects[i] - offset), rows[i].stats, shape)
         end
+    end
+    if shape !== nothing && shape.weights !== nothing
+        ll += tail_coefficient(shape.r, shape.weights)
     end
     prior -= length(z) * (log(σ) + WD.log2π / 2)
     # A Flat site has a separate Normal observation in the likelihood.
@@ -496,6 +555,7 @@ function fuse_counts!(scope, stmts, output, i, plan)
     hidden =
         centered ? (effects.site.lhs, alias.name, link.name) : (effects.site.lhs, link.name)
     obs = output[i]
+    shape = nothing
     if link.D === WD.NegativeBinomial
         # These links occur inside the probability argument. Keep the same
         # normalization as the original row density, including at zero.
@@ -509,10 +569,16 @@ function fuse_counts!(scope, stmts, output, i, plan)
             ) ||
             return
         D = link.D
-        r = Float64(link.r)
-        correction = .-failure_coefficient.(Float64.(link.y), r)
-        all(isfinite, correction) || return
-        stats = (; z=0, n=1, total=link.y, correction, r, link.logit)
+        if link.r isa Symbol
+            weights = failure_weights(link.y)
+            shape = :($count_shape($(link.r), $(QuoteNode(weights))))
+            stats = (; z=0, n=1, total=link.y, correction=0.0, link.logit)
+        else
+            r = Float64(link.r)
+            correction = .-failure_coefficient.(Float64.(link.y), r)
+            all(isfinite, correction) || return
+            stats = (; z=0, n=1, total=link.y, correction, r, link.logit)
+        end
     else
         obs isa AddLogLikelihood && isexpr(obs.expr, :call, 4) || return
         f, D, predictor, groups = obs.expr.args
@@ -535,10 +601,23 @@ function fuse_counts!(scope, stmts, output, i, plan)
     later = scale > effects.i ? stmts[scale] : nothing
     body = map(effects.i:stop) do k
         stmt = output[k]
+        if k == i && D === WD.NegativeBinomial
+            # A scalar probability expression can force a comprehension on
+            # the device. Broadcast the same link over the restored vector.
+            site = observation_loop(scope, stmts[i]).site
+            term = :($count_array(
+                $(link.r),
+                $(link.name),
+                $(link.logit),
+                $(QuoteNode(link.y)),
+            ))
+            stmt = AddLogLikelihood(site.name, term)
+        end
         stmt === stmts[k] || stmt isa Rewrite ? stmt : Rewrite(stmts[k], stmt, scope)
     end
     summary = pack_count_rows(X, stats, data, Val(length(names)))
-    kernel = Expr(:tuple, D, σ, QuoteNode(summary), Val(flat), Val(centered), names...)
+    kernel =
+        Expr(:tuple, D, σ, QuoteNode(summary), shape, Val(flat), Val(centered), names...)
     output[effects.i] = CountBlock(WrenExpr(:block, body), effects.site, later, kernel)
     for k in (effects.i+1):stop
         is_statement(stmts[k]) && (output[k] = DeferredEffects())

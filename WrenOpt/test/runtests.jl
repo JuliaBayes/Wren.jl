@@ -839,6 +839,31 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test VecModel(singular, nothing; latent_source=p).sample == ref.sample
     end
 
+    @testset "Count regressions without random effects" begin
+        @wren function trend(y, x)
+            a ~ Normal(0.0, 3.0)
+            b ~ Normal()
+            @track η = a .+ b .* x
+            @batch for i in eachindex(y)
+                @observe y[i] ~ PoissonLog(η[i])
+            end
+        end
+        x = collect(0.3:0.1:1.0)
+        y = [0, 3, 0, 2, 1, 3, 4, 0]
+        m = trend(y, x)
+        p = FromValues(VarNamedTuple(a=0.2, b=0.5))
+        old = VecModel(m, nothing; latent_source=p)
+        fast = optimize_model(m; aggressive=true)
+        R = WrenOpt.qr!([sqrt.(y .+ 0.5) .* hcat(x, ones(8)); Diagonal([1.0, 1/3])]).R
+        L = reverse(R; dims=(1, 2))
+        z = L * old.sample
+        vm = VecModel(fast, DEFAULT_AD; latent_source=p)
+        @test vm.sample ≈ z
+        @test tracked_quantities(simulate(vm, z))[@vn(η)] ≈ 0.2 .+ 0.5 .* x
+        f(u) = lp(old, L \ u)
+        @test last(lp_and_grad(vm, z)) ≈ ForwardDiff.gradient(f, z)
+    end
+
     @testset "Poisson random effects" begin
         @wren function rates(x, y)
             a ~ Uniform(-2.0, 2.0)
@@ -1060,6 +1085,73 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         p = FromValues(VarNamedTuple(b=0.0, σ=1e-200, e=fill(1e-200, 8)))
         vm = VecModel(tiny, nothing; latent_source=p)
         @test vm.sample[3:end] ≈ ones(8)
+    end
+
+    @testset "Negative binomial with sampled dispersion" begin
+        @wren function failures(y, x)
+            b ~ Normal()
+            σ ~ Exponential()
+            r ~ Exponential()
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, WrenDists.logistic(η[i]))
+            end
+            return nothing
+        end
+        @wren function overdispersed(y, x)
+            b ~ Normal()
+            σ ~ Exponential()
+            r ~ Exponential()
+            @iid e ~ Normal(0.0, σ) size=length(y)
+            η = b .* x .+ e
+            @batch for i in eachindex(y)
+                @observe y[i] ~ NegativeBinomial(r, r/(r + exp(η[i])))
+            end
+            return nothing
+        end
+        x = collect(0.1:0.1:0.8)
+        p = FromValues(VarNamedTuple(b=0.2, σ=0.5, r=2.5, e=sin.(x)))
+        for (make, last_count) in ((overdispersed, 4), (overdispersed, 26), (failures, 4))
+            y = [0, 1, 2, 3, 1, 2, 0, last_count]
+            m = make(y, x)
+            fast = optimize_model(m; aggressive=true)
+            @test fused_counts(fast)
+            ref = VecModel(m, nothing; latent_source=p)
+            plain = VecModel(fast, nothing; latent_source=p)
+            z = plain.sample
+            a = y .+ 0.5
+            function effects(u)
+                b = u[1]*(0.2/z[1])
+                r = exp(u[3])
+                k = a .* r ./ (a .+ r)
+                v = k .+ exp(-2u[2])
+                anchor = make === failures ? log.(r ./ a) : log.(a)
+                e = k .* (anchor .- b .* x) ./ v .+ u[4:end] ./ sqrt.(v)
+                return b, v, e
+            end
+            function target(u)
+                b, v, e = effects(u)
+                return lp(ref, [b; u[2:3]; e]) - sum(log, v)/2
+            end
+            slope = ForwardDiff.derivative(2.5) do r
+                src = FromValues(VarNamedTuple(; r), WrenCore.FromVector(z, plain.vecinfo))
+                first(parameters(fast, src)[@vn(e)])
+            end
+            @test slope ≈ ForwardDiff.derivative(
+                r -> first(last(effects([z[1:2]; log(r); z[4:end]]))),
+                2.5,
+            )
+            @test vector_parameters(ref, parameters(plain, z)) ≈ ref.sample
+            offset = lp(plain, z) - target(z)
+            for ad in (last_count == 4 ? ALL_BACKENDS : (DEFAULT_AD,))
+                vm = VecModel(fast, ad; latent_source=p)
+                u = z .+ 0.2
+                score, g = lp_and_grad(vm, u)
+                @test score ≈ target(u) + offset
+                @test g ≈ ForwardDiff.gradient(target, u)
+            end
+        end
     end
 
     include("conjugacy.jl")

@@ -241,17 +241,21 @@ For small `σ`, the effect follows its prior. For large `k`, the log rate stays 
 The log Jacobian is `log(σ) - log(v)/2` per effect.
 With `u = y[i] + 0.5`, the same map works for three families.
 
-| Likelihood | Location `a` | Precision `k` |
-| --- | --- | --- |
-| Poisson with log rate | `log(u)` | `u` |
-| Binomial with log odds and `N` trials, `w = N - y[i] + 0.5` | `log(u/w)` | `u*w/(u+w)` |
-| Negative binomial with fixed shape `r` and log mean | `log(u)` | `r*u/(r+u)` |
-| Negative binomial with fixed shape `r` and log odds of success | `log(r/u)` | `r*u/(r+u)` |
+| Likelihood                                                  | Location `a` | Precision `k` |
+|:----------------------------------------------------------- |:------------ |:------------- |
+| Poisson with log rate                                       | `log(u)`     | `u`           |
+| Binomial with log odds and `N` trials, `w = N - y[i] + 0.5` | `log(u/w)`   | `u*w/(u+w)`   |
+| Negative binomial with shape `r` and log mean               | `log(u)`     | `r*u/(r+u)`   |
+| Negative binomial with shape `r` and log odds of success    | `log(r/u)`   | `r*u/(r+u)`   |
 
 The half count keeps the coordinates finite at zero. Each likelihood still scores the actual count.
 The negative binomial counts failures before `r` successes. Increasing the odds of success **reduces** the expected count.
+The model can fix `r` or draw it before the effects. In the latter case each proposal changes the effect map,
+its log determinant and the likelihood normalizer. All three contribute to the derivative with respect to `r`.
 
 A weighted QR can also rescale scalar Normal, Uniform or flat coefficients drawn before the effects.
+This also works without random effects when the weighted columns are correlated.
+For a sampled shape, only the fixed QR uses a reference shape of one.
 Fixed Normal priors contribute their own precision. Uniform bounds and their Jacobians still apply.
 If a model draws flat effects immediately before the scale and scores their Normal prior later,
 WrenOpt reads both sites in order and decodes the scale first.
