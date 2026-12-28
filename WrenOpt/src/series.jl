@@ -64,7 +64,7 @@ nonnegative_factors(xs...) = all(x -> x >= 0, xs)
     return -(δ * (δ / v) + log(v) + WD.log2π) / 2
 end
 
-function stream_observations(scope, stmt, loop, output, previous)
+function series_path(scope, stmt, loop, output, previous)
     (; site, idx, y) = loop
     site isa Observe && y isa Vector{Float64} || return nothing
     stmt isa Batch && (stmt.force || stmt.size !== nothing) && return nothing
@@ -111,7 +111,7 @@ function stream_observations(scope, stmt, loop, output, previous)
     same_code(newstep, step) && return nothing
     args = copy(syntax(site.rhs).args)
     D = distribution(scope, site.rhs)
-    parentmodule(D) === WD || return nothing
+    D !== nothing && parentmodule(D) === WD || return nothing
     slot = findfirst(a -> indexed(a, idx) === name, args)
     slot === nothing && return nothing
     for j in 2:length(args)
@@ -121,6 +121,14 @@ function stream_observations(scope, stmt, loop, output, previous)
     end
     data = first(site.lhs.args)
     fixed(scope, data) === y && t !== data && t !== name || return nothing
+    return (; alloc, init, name, T, t, header, data, D, slot, args, newstep)
+end
+
+function stream_observations(scope, stmt, loop, output, previous)
+    path = series_path(scope, stmt, loop, output, previous)
+    path === nothing && return nothing
+    (; alloc, init, name, T, t, header, data, D, slot, args, newstep) = path
+    site = loop.site
     args[slot] = name
     law = Expr(:call, args...)
     # Preserve the conversion on every array store, including the first one.
@@ -213,4 +221,165 @@ function lagged_score(scope, stmt)
     plan = factor_design(X, view(y, (p+1):length(y)), β, a)
     plan === nothing && return nothing
     return AddLogLikelihood(site.name, :($regression_score($(plan.args...), $σ)))
+end
+
+# The four entries multiply 1, the integrated coefficient, the previous
+# prediction and the previous observation. Reject products of two live terms.
+function affine_row(scope, expr, μ, lag=nothing, data=nothing, t=nothing)
+    expr === μ && return (0, 1.0, 0, 0)
+    lag !== nothing && expr === lag && return (0, 0, 1.0, 0)
+    if data !== nothing &&
+       isexpr(expr, :ref, 2) &&
+       first(expr.args)===data &&
+       lag_index(scope, last(expr.args), t, 1)
+        return (0, 0, 0, 1.0)
+    end
+    if expr isa DataNumber || (
+        expr isa Symbol &&
+        expr !== t &&
+        (fixed(scope, expr) isa Real || parameter_shape(scope, expr)==())
+    )
+        return (expr, 0, 0, 0)
+    end
+    isexpr(expr, :call) || return nothing
+    op = binding(scope, first(expr.args))
+    op in (+, -, *) && length(expr.args)>=3 || return nothing
+    row = affine_row(scope, expr.args[2], μ, lag, data, t)
+    for arg in expr.args[3:end]
+        b = affine_row(scope, arg, μ, lag, data, t)
+        (row===nothing || b===nothing) && return nothing
+        if op===(*)
+            if any(x->x!==0, Base.tail(b))
+                any(x->x!==0, Base.tail(row)) && return nothing
+                row, b = b, row
+            end
+            row = map(x -> x===0 ? 0 : :($(*)($x, $(b[1]))), row)
+        else
+            row = map((x, y)->y===0 ? x : :($op($x, $y)), row, b)
+        end
+    end
+    return row
+end
+
+# Carry the conditional mean and the response to a one-standard-deviation
+# move in μ. Scaling that response after every observation keeps even an
+# unstable recurrence from forming powers of its feedback coefficient.
+function filter_coefficient(y, d, σ, initial, update)
+    σ = float(σ)
+    if !WD.within_compile() && abs(update[3])<=1
+        # A stable recurrence needs just the three cross products of
+        # the residual and its sensitivity. Integrate the prior once.
+        a, b, c, e = update
+        f, g = initial[1]+initial[2]*d.μ, initial[2]*d.σ
+        u = v = w = zero(f+g+σ)
+        for x in y
+            r = x-f
+            u += r*r
+            v += r*g
+            w += g*g
+            f = a+b*d.μ+c*f+e*x
+            g = b*d.σ+c*g
+        end
+        h = σ^2+w
+        shift = v/h
+        residual = u-v*shift
+        if residual>sqrt(eps())*u && isfinite(h)
+            score = length(y)*group_normalizer(σ)-(log1p(w/σ^2)+residual/σ^2)/2
+            return (; score, m=d.μ+d.σ*shift, s=d.σ*σ/sqrt(h))
+        end
+    end
+    a, b, c, e = update
+    m, s = d.μ, d.σ
+    f, g = initial[1]+initial[2]*m, initial[2]*s
+    score = zero(σ)
+    for i in eachindex(y)
+        x = series_entry(y, i)
+        width = hypot(σ, g)
+        δ = x-f
+        score -= (WD.log2π+2log(width)+(δ/width)^2)/2
+        step = (δ/width)*(g/width)
+        shrink = σ/width
+        # A diffuse prior can make the correction cancel the entire
+        # prediction. Work back from the observation in that case.
+        fitted = ifelse(abs(g)>σ, x-δ*shrink^2, f+g*step)
+        if i==firstindex(y)
+            slope = ifelse(iszero(initial[2]), one(initial[2]), initial[2])
+            m = ifelse(abs(g)>σ, (fitted-initial[1])/slope, m+s*step)
+        else
+            m += s*step
+        end
+        f = a+b*m+c*fitted+e*x
+        g = b*(s*shrink)+c*(g*shrink)
+        s *= shrink
+    end
+    return (; score, m, s)
+end
+function filtered_law(args...)
+    fit = filter_coefficient(args...)
+    return WD.Normal(fit.m, fit.s)
+end
+
+function series_marginal(model, names)
+    original = original_statements(model)
+    length(names)<=1 && any(s->isexpr(s, :for, 2), original) || return nothing
+    stmts = filter(is_statement, original)
+    if last(stmts) isa ReturnStatement
+        simple_argument(pop!(stmts).expr) || return nothing
+    end
+    length(stmts)>=5 &&
+    isexpr(stmts[end-1], :for, 2) &&
+    (last(stmts) isa Batch || isexpr(last(stmts), :for, 2)) || return nothing
+    prefix = stmts[1:(end-4)]
+    all(s->s isa Sample && s.lhs isa Symbol, prefix) || return nothing
+    scope = analyze(model.mod, model.args, model.conditioned, stmts)
+    scope===nothing && return nothing
+    loop = observation_loop(scope, last(stmts))
+    loop===nothing && return nothing
+    path = series_path(scope, last(stmts), loop, stmts, length(stmts)-1)
+    path===nothing && return nothing
+    (; D, slot, args, init, t, data, name, newstep) = path
+    D===WD.Normal && slot==2 && length(args)==3 || return nothing
+    σ = args[3]
+    sampled_scale(scope, σ) || positive_scale(fixed(scope, σ)) || return nothing
+    for (i, p) in pairs(prefix)
+        μ = p.lhs
+        (isempty(names) || μ in names) &&
+        μ!==σ &&
+        μ!==t &&
+        !haskey(scope.conditioned, μ) &&
+        !haskey(scope.args, μ) &&
+        scope.writes[μ]==1 || continue
+        prior = site_call(scope, p)
+        prior!==nothing && prior.D===WD.Normal && prior.shape==() || continue
+        d = prior_law(scope, prior)
+        d isa WD.Normal && WD.masstype(d, 0)===Float64 || continue
+        T=path.T
+        (
+            T === Float64 ||
+            binding(scope, T)===Float64 ||
+            (
+                calls(scope, T, typeof, 1) &&
+                (last(T.args)===μ || fixed(scope, last(T.args)) isa Float64)
+            )
+        ) || continue
+        any(s->s!==p && WrenCore.occurs_in_expr(syntax(s), μ), prefix) && continue
+        start = affine_row(scope, syntax(last(stmts[init].args)), μ)
+        step = affine_row(scope, newstep, μ, name, data, t)
+        (start===nothing || step===nothing || (start[2]===0 && step[2]===0)) && continue
+        inputs = (data, QuoteNode(d), σ, Expr(:tuple, start[1:2]...), Expr(:tuple, step...))
+        retained = deleteat!(copy(prefix), i)
+        term = :($filter_coefficient($(inputs...)).score)
+        push!(retained, AddLogLikelihood(loop.site.name, term))
+        reduced =
+            inference_model(model, scope, [retained; ReturnStatement(nothing)], :marginal)
+        draw = WrenCore._with_rhs(p, :($filtered_law($(inputs...))))
+        conditional = inference_model(
+            model,
+            scope,
+            [retained; draw; ReturnStatement(nothing)],
+            :conditional,
+        )
+        return reconstruction(model, reduced, conditional)
+    end
+    return nothing
 end

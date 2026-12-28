@@ -307,6 +307,8 @@ For a FlexiChains `VNChain`, `reconstruct(rng, chain)` returns a new chain with
 the original parameters, tracked quantities, return values and scores.
 """
 function marginalize(model::Model, names::Symbol...)
+    series = series_marginal(model, names)
+    series === nothing || return series
     panel = panel_marginal(model, names)
     panel === nothing || return panel
     graph = inference_sites(model; specialize=true)
