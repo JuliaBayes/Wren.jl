@@ -460,10 +460,8 @@ end
                     a[i] ~ sub
                 end
             end
-            vmodel = VecModel(outerv3(innerv3()), AutoForwardDiff())
-            # Enzyme fails (https://github.com/JuliaBayes/Wren.jl/issues/10 ???)
-            # vmodel = VecModel(outerv3(innerv3()), AutoEnzyme(; mode=Reverse))
-            @test_broken false
+            model = outerv3(innerv3())
+            vmodel = VecModel(model, nothing)
 
             @test all(i -> haskey(vmodel.vecinfo.sitename_to_rat, @vn(a[i])), 1:5)
 
@@ -471,7 +469,7 @@ end
             @test r isa AbstractVector{<:Real}
             @test length(r) == 5
             @test lp(vmodel, r) isa Real
-            @test last(lp_and_grad(vmodel, r)) isa AbstractVector{<:Real}
+            @test test_ad(model, AutoEnzyme(; mode=Reverse); verbose=false) isa ADTestResult
         end
     end
 end
