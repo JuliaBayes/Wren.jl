@@ -1,3 +1,85 @@
+@testset "Independent posterior draws" begin
+    @wren function coins(k)
+        p ~ Beta(2.0, 3.0)
+        @observe k ~ Binomial(5, p)
+    end
+    m=coins(2)
+    rng=Xoshiro(5)
+    post=posterior(m)
+    @test posterior_draws(Xoshiro(5), m, 4)==[parameters(post, rng) for _ in 1:4]
+    @test isempty(posterior_draws(rng, m, 0))
+    @test_throws ArgumentError posterior_draws(rng, m, -1)
+
+    @wren function regression(X, y)
+        @iid b ~ Flat() size=size(X, 2)
+        σ ~ HalfCauchy()
+        μ = X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    # Symmetry leaves the posterior mean at the least squares estimate.
+    X=ones(12, 1)
+    y=repeat([1.0, 3.0], 6)
+    m=regression(X, y)
+    draws=posterior_draws(Xoshiro(23), m, 2000)
+    @test abs(mean(only(d[@vn(b)]) for d in draws)-2)<0.05
+    # Dividing by the sampled scale leaves a standard Normal pivot.
+    residuals=[sqrt(12)*(only(d[@vn(b)])-2)/d[@vn(σ)] for d in draws]
+    @test abs(mean(abs2, residuals)-1)<5sqrt(2/length(draws))
+    @test_throws ArgumentError posterior_draws(Xoshiro(23), regression(X, ones(12)), 1)
+
+    @wren function location(X, y)
+        @iid b ~ Normal(0.25, 1.5) size=size(X, 2)
+        a ~ TDist(4.0, 1.0, 3.0)
+        σ ~ HalfTDist(5.0, 0.0, 2.0)
+        μ = a .+ X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    X=reshape(repeat([0.0, 1.0, 2.0], 4), :, 1)
+    m=location(X, y)
+    draws=posterior_draws(Xoshiro(82), m, 1500)
+    # Check the marginal score against direct integration in σ and a.
+    small=marginalize(m).model
+    grid=[(a, σ) for a in -4:0.1:7, σ in 0.1:0.05:6]
+    mass=map(grid) do (a, σ)
+        exp(logjoint(small, VarNamedTuple(; a, σ)))
+    end
+    for (vn, f) in ((@vn(a), first), (@vn(σ), last))
+        μ=sum(mass .* f.(grid))/sum(mass)
+        variance=sum(mass .* (f.(grid) .- μ) .^ 2)/sum(mass)
+        @test abs(mean(d[vn] for d in draws)-μ)<5sqrt(variance/length(draws))
+    end
+
+    @wren function schools(y, s)
+        μ ~ Normal(1.0, 2.0)
+        τ ~ HalfCauchy()
+        @iid a ~ Normal(μ, τ) size=length(y)
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(a[i], s[i])
+        end
+    end
+    y, s=[-1.0, 1.0, 3.0], [1.0, 2.0, 1.0]
+    m=schools(y, s)
+    draws=posterior_draws(Xoshiro(8), m, 1500)
+    z=[(d[@vn(μ)]-1)*sqrt(0.25+sum(inv.(s .^ 2 .+ d[@vn(τ)]^2))) for d in draws]
+    @test abs(mean(z))<5/sqrt(length(z))
+    @test abs(mean(abs2, z)-1)<5sqrt(2/length(z))
+
+    @wren function weighted(y, s)
+        μ ~ Normal(1.0, 2.0)
+        τ ~ HalfCauchy()
+        @iid a ~ Normal(μ, τ) size=length(y)
+        @addloglikelihood -τ
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(a[i], s[i])
+        end
+    end
+    @test_throws ArgumentError posterior_draws(rng, weighted(y, s), 1)
+end
+
 @testset "Bounded Poisson intercept" begin
     @wren function rates(y, x)
         a ~ Uniform(-1.0, 1.0)

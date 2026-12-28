@@ -3,6 +3,7 @@ module WrenOpt
 using LinearAlgebra:
     Adjoint,
     Diagonal,
+    eigen,
     Transpose,
     qr!,
     cholesky,
@@ -35,7 +36,7 @@ using WrenCore.Expressions:
 import WrenDists as WD
 import Plaice
 
-export optimize_model, posterior, marginalize
+export optimize_model, posterior, posterior_draws, marginalize
 
 include("analysis.jl")
 include("coordinates.jl")
@@ -164,6 +165,7 @@ include("linear.jl")
 include("matching.jl")
 include("lines.jl")
 include("inference.jl")
+include("draws.jl")
 include("mixtures.jl")
 include("wide.jl")
 include("panels.jl")
