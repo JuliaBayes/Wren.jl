@@ -947,6 +947,19 @@ For example, the Rats model has 30 intercepts, 30 slopes, two population means a
 then the group effects given those means. Use `marginalize(model, :alpha, :beta)` to sample both means yourself.
 Unequal designs, uncentered predictors or another score that uses the population mean prevent this extra integral.
 
+### Integrate shared slopes or crossed effects
+
+When groups share slopes, their sizes can differ. After integrating the intercepts, group `g` has mean error
+variance `τ^2 + σ^2/n[g]`. Here `τ` describes variation between intercepts and `σ` describes measurement error.
+WrenOpt combines these means with the within-group regression and the Normal priors on the shared coefficients.
+Groups with the same count can share a weight. Reconstruction draws the population coefficients jointly, then the intercepts.
+The hierarchical Radon example leaves two scales in NUTS. Use `marginalize(model, :alpha)` to retain the population coefficients.
+
+For crossed effects such as `a[row] .+ b[column]`, the rule needs equal replication in every cell.
+Subtract the grand mean. Row contrasts now contain no column effects, and column contrasts contain no row effects.
+Only the grand mean couples the two families. WrenOpt integrates it once and keeps the remaining measurement error.
+In the Pilots example this leaves three scales. Reconstruction draws the coupled averages and the zero-sum deviations.
+
 ### Integrate Gaussian paths on a common time grid
 
 Consider measurements at the same times for units nested in groups.

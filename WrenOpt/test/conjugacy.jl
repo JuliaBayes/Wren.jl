@@ -612,6 +612,58 @@ end
     end
 end
 
+@testset "Crossed Gaussian effects" begin
+    @wren function grid(y, g, h)
+        m ~ Normal(0.3, 0.4)
+        t ~ Exponential()
+        σ ~ Exponential()
+        @iid a ~ Normal(2*m, t) size=2
+        @iid b ~ Normal(-0.2, 0.7) size=3
+        @track fitted = a[g] .+ b[h]
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(fitted[i], σ)
+        end
+        return nothing
+    end
+    g = repeat([1, 2], 6)
+    h = repeat([1, 2, 3], 4)
+    y = sin.(1:12)
+    m = grid(y, g, h)
+    small, restore = marginalize(m)
+    v = VarNamedTuple(t=0.6, σ=0.8)
+    C = 0.8^2*I + 0.6^2 .* (g .== g') + 0.7^2 .* (h .== h')
+    expected = MvNormalScale(fill(0.4, 12), cholesky(Symmetric(C .+ 0.8^2)).L)
+    @test loglikelihood(small, v) ≈ logdensityof(expected, y)
+    check_marginal(small; point=log.([0.6, 0.8]))
+    full = restore(Xoshiro(4), v)
+    # The first mean has the column variance as extra observation noise.
+    # The row difference only sees the six observations per row.
+    rng = Xoshiro(4)
+    va = 0.8^2 + 0.6^2/2
+    vb = 0.7^2/3 + 0.8^2/12
+    post = Normal(0.6 + va/(va+vb)*(mean(y)-0.4), sqrt(va*vb/(va+vb)))
+    @test mean(full[@vn(a)]) ≈ rand(rng, post)
+    z = randn(rng, 2)
+    shrink = 0.6^2/(0.6^2+0.8^2/6)
+    δ = mean(y[g .== 2])-mean(y[g .== 1])
+    @test diff(full[@vn(a)]) ≈ shrink*δ .+ 0.6*sqrt(1-shrink) .* diff(z)
+    part = marginalize(m, :a, :b).model
+    prior = MvNormalScale(fill(2*full[@vn(m)]-0.2, 12), cholesky(Symmetric(C)).L)
+    @test loglikelihood(part, full) ≈ logdensityof(prior, y)
+    @test tracked_quantities(m, full)[@vn(fitted)] ≈ full[@vn(a)][g] .+ full[@vn(b)][h]
+    @test_throws ArgumentError marginalize(grid(y, g, [1; h[1:(end-1)]]), :a, :b)
+
+    @wren function interaction(y, g, h)
+        @iid a ~ Normal() size=2
+        @iid b ~ Normal() size=3
+        μ = a[g] .* b[h]
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    @test_throws ArgumentError marginalize(interaction(y, g, h), :a, :b)
+end
+
 @testset "Gaussian population means" begin
     @wren function population(y, g, x)
         ma ~ Normal(1.0, 2.0)
@@ -668,6 +720,11 @@ end
     simple = marginalize(locations(y, g), :m, :a)
     law = MvNormalScale(zeros(4), cholesky(Symmetric(I + Z .+ 1)).L)
     @test logjoint(simple.model, VarNamedTuple()) ≈ logdensityof(law, y)
+    uneven = [1, 1, 1, 2]
+    simple = marginalize(locations(y, uneven), :m, :a)
+    covariance = I + Float64.(uneven .== uneven') .+ 1
+    law = MvNormalScale(zeros(4), cholesky(Symmetric(covariance)).L)
+    @test logjoint(simple.model, VarNamedTuple()) ≈ logdensityof(law, y)
 end
 
 @testset "Inline group effects" begin
@@ -693,6 +750,31 @@ end
 end
 
 @testset "Group intercepts with shared slopes" begin
+    @wren function unbalanced(y, g, X)
+        m ~ Normal(0.5, 1.5)
+        τ ~ Exponential()
+        σ ~ Exponential()
+        @iid a ~ Normal(m, τ) size=2
+        @iid b ~ Normal(0.0, 0.75) size=2
+        μ = a[g] .+ X * b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+        return μ
+    end
+    g = [1, 1, 1, 2, 2, 2, 2, 2]
+    X = hcat(sin.(1:8), cos.(1:8))
+    y = [2.0, 4.0, 2.0, 4.0, 5.0, 7.0, 5.0, 7.0]
+    m = unbalanced(y, g, X)
+    small, restore = marginalize(m)
+    v = VarNamedTuple(τ=0.6, σ=0.8)
+    C = 0.8^2*I + 0.6^2 .* (g .== g') + 0.75^2 .* (X*X')
+    expected = MvNormalScale(fill(0.5, 8), cholesky(Symmetric(C .+ 1.5^2)).L)
+    @test loglikelihood(small, v) ≈ logdensityof(expected, y)
+    check_marginal(small; point=log.([0.6, 0.8]))
+    full = restore(Xoshiro(4), v)
+    @test return_value(m, full) ≈ full[@vn(a)][g] .+ X * full[@vn(b)]
+
     @wren function effects(y, g, X)
         t ~ Exponential()
         @iid a ~ Normal(0.0, t) size=2
@@ -732,6 +814,14 @@ end
     reduced = marginalize(other, :z).model
     @test logjoint(reduced, v) ≈ logjoint(small, v)
     check_marginal(reduced, small)
+    raw, restore_raw = marginalize(other, :z, :b)
+    centered, restore_centered = marginalize(model, :a, :b)
+    point = VarNamedTuple(t=1.5)
+    @test logjoint(raw, point) ≈ logjoint(centered, point)
+    z = restore_raw(Xoshiro(7), point)
+    a = restore_centered(Xoshiro(7), point)
+    @test z[@vn(b)] ≈ a[@vn(b)]
+    @test 1.5 .* z[@vn(z)] ≈ a[@vn(a)]
     @wren function repeated_sizes(y, g, X, σ, k)
         @iid a ~ Normal(1.0, σ) size=k
         @iid b ~ Normal() size=2
@@ -755,6 +845,7 @@ end
     small = marginalize(m, :a).model
     expected = 16 * logdensityof(Normal(0.0, eps()), 0.0) - 4 * (log(3) + 1/3)
     @test loglikelihood(small, VarNamedTuple(b=zeros(2))) ≈ expected
+    @test loglikelihood(marginalize(m).model, VarNamedTuple()) ≈ expected
 
     g = [repeat(1:4; inner=2); repeat(5:8; inner=3)]
     X = hcat(Float64.(g), collect(1.0:20.0))

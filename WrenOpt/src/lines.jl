@@ -215,7 +215,295 @@ function population_block!(graph, names, s, α, β, σ, retained, draws, elimina
     return :($population_score($(QuoteNode(summary)), $σ, $(a.law), $(a.τ), $db, $τb))
 end
 
-function line_block!(graph, i, obs, names, retained, draws, eliminated)
+# On a complete grid, row contrasts, column contrasts and the grand
+# mean are orthogonal. Only the grand mean couples the two families.
+function margin_mean(d, multiplier, τ, p)
+    se = τ / sqrt(p)
+    d isa Number && return WD.Normal(multiplier*d, se)
+    return WD.Normal(multiplier*d.μ, hypot(multiplier*d.σ, se))
+end
+
+function crossed_evidence(s, σ, a, τa, b, τb)
+    sa = hypot(σ, sqrt(s.n/s.p)*τa)
+    sb = hypot(σ, sqrt(s.n/s.q)*τb)
+    sd = hypot(σ, sqrt(s.n)*hypot(a.σ, b.σ))
+    penalty = (s.p-1)*log(sa) + (s.q-1)*log(sb) + (s.n-s.p-s.q+1)*log(σ) + log(sd)
+    ss =
+        abs2(s.row/sa) +
+        abs2(s.col/sb) +
+        abs2(s.residual/σ) +
+        s.n*abs2((((s.origin-a.μ)-b.μ)+s.offset)/sd)
+    return -(s.n*WD.log2π + ss)/2 - penalty
+end
+
+struct MarginDraw{A,B,T,S,D}
+    prior::A
+    other::B
+    τ::T
+    σ::S
+    stats::D
+    contrasts::Vector{Float64}
+end
+
+function Base.rand(rng::WrenCore.AbstractRNG, d::MarginDraw)
+    (; prior, other, τ, σ, stats, contrasts) = d
+    (; n, origin, offset) = stats
+    μ, sd = other isa WD.Normal ? (other.μ, other.σ) : (mean(other), 0.0)
+    δ = ((origin-prior.μ)-μ)+offset
+    step = normal_step(WD.Normal(0.0, prior.σ), δ, hypot(σ/sqrt(n), sd), 1.0, 0.0)
+    grand = prior.μ + rand(rng, step)
+    # Project independent noises onto the zero-sum subspace.
+    error = σ * sqrt(length(contrasts)/n)
+    h = hypot(τ, error)
+    z = randn(rng, length(contrasts))
+    return grand .+ abs2(τ/h) .* contrasts .+ (τ*(error/h)) .* (z .- mean(z))
+end
+
+function margin_plan(graph, name, size, j, names)
+    (; scope, priors) = graph
+    prior = get(priors, name, nothing)
+    prior !== nothing &&
+    prior.D === WD.Normal &&
+    prior.shape == (size,) &&
+    prior.i < j &&
+    uses_of(graph, name, prior.i) == [j] &&
+    (isempty(names) || name in names) || return nothing
+    args = prior.rhs.args
+    μ, τ = get(args, 2, 0.0), get(args, 3, 1.0)
+    positive_scale(fixed(scope, τ)) || sampled_scale(scope, τ) || return nothing
+    multiplier = 1.0
+    if calls(scope, μ, *, 2)
+        _, c, μ = μ.args
+        multiplier = fixed(scope, c)
+        multiplier isa Real && isfinite(multiplier) || return nothing
+    end
+    parameter_shape(scope, μ) == () || return nothing
+    parent = get(priors, μ, nothing)
+    take =
+        μ !== τ &&
+        (isempty(names) || μ in names) &&
+        parent !== nothing &&
+        parent.D === WD.Normal &&
+        parent.i < prior.i &&
+        uses_of(graph, μ, parent.i) == [prior.i]
+    d = take ? prior_law(scope, parent) : nothing
+    law = d isa WD.Normal ? QuoteNode(d) : μ
+    grand = :($margin_mean($law, $(QuoteNode(multiplier)), $τ, $(QuoteNode(size))))
+    return (;
+        name,
+        prior,
+        τ,
+        grand,
+        multiplier,
+        parent=d isa WD.Normal ? parent : nothing,
+        law,
+    )
+end
+
+function crossed_block!(graph, design, i, j, obs, names, retained, draws, eliminated)
+    (; p, q) = design
+    design.a === design.b && return false
+    a = margin_plan(graph, design.a, p, j, names)
+    b = margin_plan(graph, design.b, q, j, names)
+    (a === nothing || b === nothing) && return false
+    s = crossed_moments(design, obs.y)
+    s === nothing && return false
+    (; n, residual) = s
+    center = mean(s.row)
+    row, col = s.row .- center, s.col
+    stats = (;
+        n,
+        p,
+        q,
+        residual,
+        s.origin,
+        offset=center,
+        row=sqrt(n/p)*norm(row),
+        col=sqrt(n/q)*norm(col),
+    )
+    σ = obs.args[2]
+    term = :($crossed_evidence(
+        $(QuoteNode(stats)),
+        $σ,
+        $(a.grand),
+        $(a.τ),
+        $(b.grand),
+        $(b.τ),
+    ))
+    retained[i] = AddLogLikelihood(obs.site.name, term)
+    i == j || (retained[j] = OtherStatement(nothing))
+    for (m, other, contrasts) in ((a, b.grand, row), (b, a.name, col))
+        retained[m.prior.i] = OtherStatement(nothing)
+        push!(eliminated, m.name)
+        law = :($MarginDraw(
+            $(m.grand),
+            $other,
+            $(m.τ),
+            $σ,
+            $(QuoteNode(stats)),
+            $(QuoteNode(contrasts)),
+        ))
+        push!(draws, WrenCore._with_rhs(m.prior.site, law))
+        m.parent === nothing && continue
+        retained[m.parent.i] = OtherStatement(nothing)
+        push!(eliminated, m.parent.site.lhs)
+        se = :($(/)($(m.τ), $(QuoteNode(sqrt(length(contrasts))))))
+        posterior = :($normal_step(
+            $(m.law),
+            $mean($(m.name)),
+            $se,
+            $(QuoteNode(m.multiplier)),
+            0.0,
+        ))
+        push!(draws, WrenCore._with_rhs(m.parent.site, posterior))
+    end
+    return true
+end
+
+# The group means are independent after integrating their intercepts.
+# Stack them below the within-group QR, in units of their own noise.
+function shared_design(s, population, slopes)
+    p = size(s.X, 2)
+    μ, τ = fill(Float64(slopes.μ), p), fill(Float64(slopes.σ), p)
+    X = [s.R[:, 1:p]; s.X .+ s.dx]
+    center = population isa WD.Normal ? population.μ : population
+    y = [s.R[:, end]-s.R[:, 1:p]*μ; -mean_errors(s, μ, center)]
+    n = [zeros(p+1); sqrt.(s.counts)]
+    if population isa WD.Normal
+        push!(μ, population.μ)
+        push!(τ, population.σ)
+        X = hcat(X, [zeros(p+1); ones(length(s.counts))])
+    end
+    weights = [ones(p+1); sqrt.(s.counts)]
+    A = X .* transpose(τ) .* weights
+    b = y .* weights
+    all(isfinite, A) && all(isfinite, b) || return nothing
+    classes = shared_classes(hcat(A, b), s.counts, Val(length(μ)+1))
+    return (; A, b, n, df=s.n-length(n), μ, τ, classes, total=s.n)
+end
+
+# All groups with the same count have the same residual variance. Store
+# the cross products with the response as the last column.
+function shared_classes(B, counts, ::Val{K}) where {K}
+    within = size(B, 1)-length(counts)
+    groups = Dict(0 => collect(1:within))
+    for (j, n) in pairs(counts)
+        push!(get!(Vector{Int}, groups, n), within+j)
+    end
+    return map(collect(groups)) do (n, rows)
+        X = B[rows, :]
+        (; n, count=length(rows), gram=SMatrix{K,K}(transpose(X)*X))
+    end
+end
+
+function shared_penalty(classes, σ, τ)
+    G = zero(first(classes).gram) * one(σ+τ)
+    value = zero(σ+τ)
+    for c in classes
+        v = abs2(σ) + c.n*abs2(τ)
+        G += c.gram / v
+        value += c.count*log(v)
+    end
+    # Eliminate a standard Normal coefficient at each pivot. For very
+    # narrow errors or near cancellation use the augmented design instead.
+    bound = sqrt(eps(Float64))*maximum(abs, G)
+    bound < 1 || return nothing
+    for j in 1:(size(G, 1)-1)
+        d = 1+G[j, j]
+        col = G[:, j]
+        G -= (col * transpose(col))/d
+        value += log(d)
+    end
+    return G[end, end] > bound ? value + G[end, end] : nothing
+end
+
+function shared_evidence(s, σ, τ)
+    if !WD.within_compile() && σ isa Float64 && τ isa Float64
+        penalty = shared_penalty(s.classes, σ, τ)
+        penalty === nothing || return -(s.total*WD.log2π + penalty)/2 - s.df*log(σ)
+    end
+    sd = hypot.(σ, s.n .* τ)
+    X = s.A ./ sd
+    y = reshape(s.b ./ sd, :, 1)
+    return projected_score(transpose(X), y, 1.0) - sum(log, sd) + s.df*group_normalizer(σ)
+end
+
+struct SharedRegression{T}
+    fit::T
+end
+
+function restore_block(block::SharedRegression, rng, values)
+    (; s, data, α, β, m, scalar, raw) = block.fit
+    σ = retained_value(values, block.fit.σ)
+    τ = retained_value(values, block.fit.τ)
+    sd = hypot.(σ, s.n .* τ)
+    X = s.A ./ sd
+    k = size(X, 2)
+    R = qr!([X s.b ./ sd; Matrix{Float64}(I, k, k) zeros(k)]).R
+    z = UpperTriangular(R[1:k, 1:k]) \ (R[1:k, end] .+ randn(rng, k))
+    draw = s.μ .+ s.τ .* z
+    slopes = draw[1:size(data.X, 2)]
+    μ = m isa Symbol ? last(draw) : m
+    d, mult, shift = raw ? (WD.Normal(), τ, μ) : (WD.Normal(μ, τ), 1.0, 0.0)
+    a = rand(rng, intercept_conditional(data, slopes, d, σ, mult, shift))
+    values = merge(values, WrenCore.VarNamedTuple(; α => a))
+    m isa Symbol && (values = merge(values, WrenCore.VarNamedTuple(; m => μ)))
+    β === nothing && return values
+    return merge(values, WrenCore.VarNamedTuple(; β => (scalar ? only(slopes) : slopes)))
+end
+
+function shared_block!(graph, α, β, data, σ, i, j, names, retained, blocks, eliminated)
+    (; scope, priors) = graph
+    args = α.prior.rhs.args
+    raw = α.index != j
+    if raw
+        d = prior_law(scope, α.prior)
+        d isa WD.Normal && d.μ == 0 && d.σ == 1 || return false
+        m, τ = α.shift, α.mult
+    else
+        m, τ = get(args, 2, 0.0), get(args, 3, 1.0)
+    end
+    scale(x) = sampled_scale(scope, x) ? x : fixed(scope, x)
+    σ, τ = scale(σ), scale(τ)
+    all(x -> x isa Symbol || positive_scale(x), (σ, τ)) || return false
+    function eligible(x, reader)
+        prior = get(priors, x, nothing)
+        prior !== nothing &&
+        prior.D === WD.Normal &&
+        prior.i < reader &&
+        (isempty(names) || x in names) &&
+        uses_of(graph, x, prior.i) == [reader] || return nothing
+        return prior_law(scope, prior)
+    end
+    m = something(fixed(scope, m), m)
+    population = m
+    if m isa Symbol
+        m !== τ && m !== σ && m !== β || return false
+        population = eligible(m, raw ? α.index : α.prior.i)
+        population isa WD.Normal && priors[m].shape == () || return false
+    elseif !(m isa Real && β !== nothing)
+        return false
+    end
+    p = size(data.X, 2)
+    slopes = β === nothing ? WD.Normal() : eligible(β, j)
+    slopes isa WD.Normal && p <= 7 && !(β in (σ, τ)) || return false
+    scalar = β !== nothing && priors[β].shape == ()
+    s = shared_design(data, population, slopes)
+    s === nothing && return false
+    for x in (α.name, m, β)
+        x isa Symbol || continue
+        push!(eliminated, x)
+        retained[priors[x].i] = OtherStatement(nothing)
+    end
+    retained[α.index] = OtherStatement(nothing)
+    j == i || (retained[j] = OtherStatement(nothing))
+    term = :($shared_evidence($(QuoteNode(s)), $σ, $τ))
+    retained[i] = AddLogLikelihood(graph.data[i].site.name, term)
+    push!(blocks, SharedRegression((; s, data, α=α.name, β, m, σ, τ, scalar, raw)))
+    return true
+end
+
+function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
     (; scope, stmts) = graph
     (; D, args, idx, y) = obs
     D === WD.Normal && idx !== nothing && length(args) == 2 || return false
@@ -227,10 +515,14 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
         j = previous_statement(stmts, i)
         j === nothing && return false
         pred = stmts[j]
-        isexpr(pred, :(=), 2) &&
-        first(pred.args) === alias &&
         uses_of(graph, alias, j) == [i] || return false
-        expr = syntax(last(pred.args))
+        if pred isa TrackedQuantity && pred.name === alias
+            expr = syntax(pred.expr)
+        elseif isexpr(pred, :(=), 2) && first(pred.args) === alias
+            expr = syntax(last(pred.args))
+        else
+            return false
+        end
     else
         # Inline and explicitly materialized predictors have the same design.
         j = i
@@ -244,6 +536,18 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     else
         design = line_design(scope, expr, length(y))
         if design === nothing
+            crossed = crossed_design(scope, expr, y)
+            crossed === nothing || return crossed_block!(
+                graph,
+                crossed,
+                i,
+                j,
+                obs,
+                names,
+                retained,
+                draws,
+                eliminated,
+            )
             plan = intercept_design(scope, expr, y)
             plan === nothing && return false
             # The joint score can guard the slope at runtime. Before removing
@@ -261,6 +565,19 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
             end
             α = line_effect(graph, plan.a, j, size(plan.stats.y), names)
             α !== nothing && α.take || return false
+            shared_block!(
+                graph,
+                α,
+                plan.β,
+                plan.stats,
+                σ,
+                i,
+                j,
+                names,
+                retained,
+                blocks,
+                eliminated,
+            ) && return true
             terms = (plan.β, α.law, σ, α.mult, α.shift)
             summary = QuoteNode(marginal_means(plan.stats))
             retained[i] =
@@ -286,6 +603,29 @@ function line_block!(graph, i, obs, names, retained, draws, eliminated)
     (α === nothing && ga === selector) && return false
     (β === nothing && b !== nothing && gb === selector) && return false
     any(e -> e !== nothing && e.take, (α, β)) || return false
+    if ga isa Vector{Int} &&
+       gb === nothing &&
+       α !== nothing &&
+       α.take &&
+       y isa Vector{Float64} &&
+       (b === nothing || (x isa Vector{Float64} && b isa Symbol))
+        data = intercept_stats(ga, b === nothing ? () : (x,), y)
+        if data !== nothing && (b !== nothing || !allequal(data.counts))
+            shared_block!(
+                graph,
+                α,
+                b,
+                data,
+                σ,
+                i,
+                j,
+                names,
+                retained,
+                blocks,
+                eliminated,
+            ) && return true
+        end
+    end
     rows = centered_lines(x, y, selector)
     (rows === nothing || any(isnothing, rows)) && return false
     am, ac, da = α === nothing ? (1.0, 0.0, a) : (α.mult, α.shift, α.law)

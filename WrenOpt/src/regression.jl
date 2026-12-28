@@ -411,8 +411,14 @@ function intercept_design(scope, expr, y)
     group === nothing && return nothing
     a, g = group
     g isa Vector{Int} && length(g) == length(y) && a !== β || return nothing
+    stats = intercept_stats(g, columns, y)
+    stats === nothing && return nothing
+    return (; a, β, stats, integer_columns=any(col -> eltype(col) <: Integer, columns))
+end
+
+function intercept_stats(g, columns, y)
     n, p = length(y), length(columns)
-    0 < p && 2 * (p + 1) < n || return nothing
+    2 * (p + 1) < n || return nothing
     rows = indexed_rows(g)
     rows === nothing && return nothing
 
@@ -428,8 +434,7 @@ function intercept_design(scope, expr, y)
     all(isfinite, A) || return nothing
     R = qr!(A).R
     all(isfinite, R) || return nothing
-    stats = (; n, R, z=0.0, means...)
-    return (; a, β, stats, integer_columns=any(col -> eltype(col) <: Integer, columns))
+    return (; n, R, z=0.0, means...)
 end
 
 function center_groups!(A, groups, shifts=nothing)
@@ -801,8 +806,11 @@ end
 
 # With equally many observations in every cell, centered row and column
 # effects are orthogonal. Keep the error left after fitting both margins.
-function crossed_regression(scope, expr, y, σ)
-    y isa Vector{Float64} || return nothing
+function crossed_design(scope, expr, y)
+    y isa Vector{Float64} &&
+    isexpr(expr, :call, 3) &&
+    first(expr.args) === :.+ &&
+    binding(scope, :+) === (+) || return nothing
     left, right = coefficient(scope, expr.args[2]), coefficient(scope, expr.args[3])
     (left === nothing || right === nothing) && return nothing
     a, g = left
@@ -814,9 +822,13 @@ function crossed_regression(scope, expr, y, σ)
     rows isa Tuple{Int} && cols isa Tuple{Int} || return nothing
     p, q = only(rows), only(cols)
     p > 0 && q > 0 || return nothing
-    if p > div(n, q) || n % (p*q) != 0
-        return sparse_crossed(a, b, g, h, p, q, y, σ)
-    end
+    return (; a, b, g, h, p, q)
+end
+
+function crossed_moments(design, y)
+    (; g, h, p, q) = design
+    n = length(y)
+    p <= div(n, q) && n % (p*q) == 0 || return nothing
     counts = zeros(Int, p, q)
     origin = first(y)
     row, col = zeros(p), zeros(q)
@@ -826,13 +838,21 @@ function crossed_regression(scope, expr, y, σ)
         row[g[i]] += y[i] - origin
         col[h[i]] += y[i] - origin
     end
-    all(==(div(n, p*q)), counts) || return sparse_crossed(a, b, g, h, p, q, y, σ)
+    all(==(div(n, p*q)), counts) || return nothing
     grand = sum(col) / n
     row ./= div(n, p)
     col .= col ./ div(n, q) .- grand
     residual = sqrt(sum(i -> abs2((y[i] - origin) - row[g[i]] - col[h[i]]), eachindex(y)))
     isfinite(residual) || return nothing
-    stats = (; n, origin, row, col, residual)
+    return (; n, origin, row, col, residual)
+end
+
+function crossed_regression(scope, expr, y, σ)
+    design = crossed_design(scope, expr, y)
+    design === nothing && return nothing
+    (; a, b, g, h, p, q) = design
+    stats = crossed_moments(design, y)
+    stats === nothing && return sparse_crossed(a, b, g, h, p, q, y, σ)
     value = :($crossed_score($a, $b, $(QuoteNode(stats)), $σ))
     guard = :($wide_slope($a) && $wide_slope($b))
     return (; value, guard)
