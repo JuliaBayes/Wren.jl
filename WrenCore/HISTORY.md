@@ -1,3 +1,7 @@
+# 0.3.4
+
+Make AD faster on models that use submodel parameters (i.e., `a = x ~ submodel` followed by some usage of `x`). (#486, #488)
+
 # 0.3.3
 
 Skip unnecessary copies of submodel arguments under Enzyme. (#471, #472)
