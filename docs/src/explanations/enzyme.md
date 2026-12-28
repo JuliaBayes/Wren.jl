@@ -249,15 +249,14 @@ Unfortunately, this is very conservative since Wren only has access to the synta
 (In fact it's arguable that even this analysis is kind of pointless given the next point; however, it still exists since it's just a strict improvement over not doing it at all.)
 
 Secondly, `reduce_copies` tries skipping one copy at a time and checks the log density and gradient at a few points.
-This includes arguments of submodels passed into the model, even when nested several levels deep.
-Wren checks the whole model because a parent can use a submodel's return value in its likelihood.
+This includes arguments of (potentially nested) submodels passed as arguments to the model.
 
 ```@example enzyme-copyargs
 new_model = WrenCore.reduce_copies(model, DEFAULT_AD)
 WrenCore._copied_args(new_model)
 ```
 
-`VecModel` runs this check automatically with Enzyme. Each trial can require a new gradient compilation during construction.
+This costs very little time compared to Enzyme's first compilation, and so in fact when constructing a `VecModel` with Enzyme, this will be done automatically:
 
 ```@example enzyme-copyargs
 vm = VecModel(model, DEFAULT_AD)
