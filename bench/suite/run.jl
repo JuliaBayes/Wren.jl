@@ -134,6 +134,8 @@ using Dates: Dates, now, UTC, @dateformat_str
 using Pkg: Pkg
 using Printf: @sprintf
 
+include("submodel.jl")
+
 # `nothing` means the primal (no AD). Add more backends here.
 const BACKENDS = [
     "primal" => nothing,
@@ -141,27 +143,29 @@ const BACKENDS = [
     "mooncake_reverse" => AutoMooncake(; config=nothing),
 ]
 
-# Maps the names of the models to their PosteriorDB posterior names. The names are used to
+# The names of the models, and the models themselves. The names are used to
 # match up models across runs, so don't change them. The website links each name to the
 # model's file, using `MODEL_FILES` in `bench/web/src/lib/github.ts`; update that when
 # adding a model.
 const MODELS = (
-    "ArK" => "arK-arK",
-    "EightSchoolsCentered" => "eight_schools-eight_schools_centered",
-    "Garch11" => "garch-garch11",
-    "GLMBinomial" => "GLM_Binomial_data-GLM_Binomial_model",
-    "GLMPoisson" => "GLM_Poisson_Data-GLM_Poisson_model",
-    "GLMMPoisson" => "GLMM_Poisson_data-GLMM_Poisson_model",
-    "GPRegr" => "gp_pois_regr-gp_regr",
-    "KidscoreInteraction" => "kidiq-kidscore_interaction",
-    "LDAThreeMen1" => "three_men1-ldaK2",
-    "LogisticRHSOvarian" => "ovarian-logistic_regression_rhs",
-    "Mh" => "Mh_data-Mh_model",
-    "PresidentialGP" => "state_wide_presidential_votes-hierarchical_gp",
-    "Rate1" => "Rate_1_data-Rate_1_model",
-    "Rats" => "rats_data-rats_model",
-    "SblriBLR" => "sblri-blr",
-    "WellsDaeInter" => "wells_data-wells_dae_inter_model",
+    "ArK" => posteriordb_model("arK-arK"),
+    "EightSchoolsCentered" => posteriordb_model("eight_schools-eight_schools_centered"),
+    "Garch11" => posteriordb_model("garch-garch11"),
+    "GLMBinomial" => posteriordb_model("GLM_Binomial_data-GLM_Binomial_model"),
+    "GLMPoisson" => posteriordb_model("GLM_Poisson_Data-GLM_Poisson_model"),
+    "GLMMPoisson" => posteriordb_model("GLMM_Poisson_data-GLMM_Poisson_model"),
+    "GPRegr" => posteriordb_model("gp_pois_regr-gp_regr"),
+    "KidscoreInteraction" => posteriordb_model("kidiq-kidscore_interaction"),
+    "LDAThreeMen1" => posteriordb_model("three_men1-ldaK2"),
+    "LogisticRHSOvarian" => posteriordb_model("ovarian-logistic_regression_rhs"),
+    "Mh" => posteriordb_model("Mh_data-Mh_model"),
+    "PresidentialGP" =>
+        posteriordb_model("state_wide_presidential_votes-hierarchical_gp"),
+    "Rate1" => posteriordb_model("Rate_1_data-Rate_1_model"),
+    "Rats" => posteriordb_model("rats_data-rats_model"),
+    "SblriBLR" => posteriordb_model("sblri-blr"),
+    "WellsDaeInter" => posteriordb_model("wells_data-wells_dae_inter_model"),
+    "Submodel" => Submodel.model,
 )
 
 function bench(model, adtype)
@@ -199,11 +203,11 @@ end
 # Prints the results as a table, with one row per model and one column per backend. Each
 # AD backend's time is followed by its ratio to the primal time. Errors are shown in the
 # table as `ERR [k]`, and listed in full after the table.
-function print_results(io::IO, results)
+function print_results(io::IO, models, results)
     backends = first.(BACKENDS)
     errors = Tuple{String,String,String}[]
     header = ["Model"; "dim"; backends]
-    rows = map(collect(first.(MODELS))) do name
+    rows = map(collect(first.(models))) do name
         r = results[name]
         primal = get(r["primal"], "time", nothing)
         cells = map(backends) do backend
@@ -249,11 +253,10 @@ function print_results(io::IO, results)
     return nothing
 end
 
-function main()
+function main(models)
     results = Dict{String,Any}()
-    N = length(MODELS)
-    for (i, (name, pdb_name)) in enumerate(MODELS)
-        model = posteriordb_model(pdb_name)
+    N = length(models)
+    for (i, (name, model)) in enumerate(models)
         model_results = Dict{String,Any}()
         for (backend, adtype) in BACKENDS
             println("(model $i/$N) Benchmarking $name with $backend...")
@@ -312,7 +315,7 @@ function main()
     outfile = joinpath(@__DIR__, "results", filename)
     mkpath(dirname(outfile))
     open(io -> JSON.json(io, output; pretty=true), outfile, "w")
-    print_results(stdout, results)
+    print_results(stdout, models, results)
     println("Results written to $outfile")
     if SAVE
         message = "Add benchmark results for $short_sha"
@@ -325,4 +328,4 @@ function main()
     return nothing
 end
 
-main()
+main(MODELS)
