@@ -28,6 +28,8 @@ end
 
 # --- Batched Exponential ---
 
+using FillArrays: Fill
+
 struct BatchedExponential{R<:AbstractArray} <: BatchedUnivariate
     θ::R
 end
@@ -35,6 +37,7 @@ Base.size(d::BatchedExponential) = size(d.θ)
 function Base.rand(rng::AbstractRNG, d::BatchedExponential)
     return .-log.(rand(rng, rngtype(d), size(d))) .* d.θ
 end
+_iid_rand_reactant(rng, d::Exponential, n) = rand(rng, BatchedExponential(Fill(d.θ, n)))
 function DensityInterface.logdensityof(d::BatchedExponential, x)
     # Benchmarks @ https://github.com/JuliaBayes/Wren.jl/issues/105
     θ = d.θ

@@ -33,6 +33,8 @@ end
 
 # --- Batched Bernoulli ---
 
+using FillArrays: Fill
+
 struct BatchedBernoulli{P<:AbstractArray} <: DiscreteBatchedUnivariate
     p::P
 end
@@ -41,6 +43,7 @@ function Base.rand(rng::AbstractRNG, d::BatchedBernoulli)
     T = float(eltype(d.p))
     return T.(rand(rng, noisetype(d), size(d)) .< d.p)
 end
+_iid_rand_reactant(rng, d::Bernoulli, n) = rand(rng, BatchedBernoulli(Fill(d.p, n)))
 function DensityInterface.logdensityof(d::BatchedBernoulli, x)
     # Benchmarks @ https://github.com/JuliaBayes/Wren.jl/issues/102
     p = d.p

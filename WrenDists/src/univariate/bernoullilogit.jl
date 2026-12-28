@@ -35,6 +35,8 @@ end
 
 # --- Batched BernoulliLogit ---
 
+using FillArrays: Fill
+
 struct BatchedBernoulliLogit{P<:AbstractArray} <: DiscreteBatchedUnivariate
     logitp::P
 end
@@ -42,6 +44,8 @@ Base.size(d::BatchedBernoulliLogit) = size(d.logitp)
 function Base.rand(rng::AbstractRNG, d::BatchedBernoulliLogit)
     return rand(rng, BatchedBernoulli(logistic.(d.logitp)))
 end
+_iid_rand_reactant(rng, d::BernoulliLogit, n) =
+    rand(rng, BatchedBernoulliLogit(Fill(d.logitp, n)))
 function DensityInterface.logdensityof(d::BatchedBernoulliLogit, x)
     η = d.logitp
     return if within_compile()

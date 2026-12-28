@@ -39,11 +39,13 @@ Base.show(io::IO, d::Independent) = print(io, "independent(", d.components, ")")
 function _iid_rand_reactant end
 function Base.rand(rng::Random.AbstractRNG, d::IIDUnivariate)
     dist, dims = _dist(d), _dims(d)
-    if within_compile()
-        # Random's default array sampler allocates a host array for the scalar draws.
-        return reshape(_iid_rand_reactant(rng, dist, prod(dims)), dims)
+    return if within_compile()
+        # Random's default array sampler creates and fills a host array, so this allows us
+        # to circumvent that and instead make a traced array
+        reshape(_iid_rand_reactant(rng, dist, prod(dims)), dims)
+    else
+        rand(rng, dist, dims)
     end
-    return rand(rng, dist, dims)
 end
 # Stack vector draws along the trailing dimensions.
 function Base.rand(rng::Random.AbstractRNG, d::IIDMultivariate)
