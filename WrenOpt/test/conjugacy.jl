@@ -426,6 +426,21 @@ end
     @test parameters(p, Xoshiro(2))[@vn(σ)] ≈ sqrt(rand(Xoshiro(2), InverseGamma(1.0, 1.4)))
     @test_throws ArgumentError posterior(regression(y, ones(5, 2)))
     @test_throws ArgumentError posterior(regression(ones(5), X))
+
+    @wren function indexed(y, x)
+        @iid β ~ Flat() size=2
+        σ ~ PositiveFlat()
+        μ = β[2] .* x .+ β[1]
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    z = [0, 0, 1, 1, 1]
+    matrix = regression(y, hcat(ones(5), z))
+    @test logjoint(posterior(indexed(y, z)), params) ≈ logjoint(posterior(matrix), params)
+    @test logjoint(marginalize(indexed(y, z)).model, v) ≈
+          logjoint(marginalize(matrix).model, v)
+    @test_throws ArgumentError posterior(indexed(y, ones(5)))
 end
 
 @testset "Normal prior on a rank deficient design" begin

@@ -57,13 +57,26 @@ function weighted_product(scope, x, n)
 end
 
 function design_terms!(blocks, bounds, scope, x, n, rows=1.0)
-    if x isa Symbol
-        haskey(scope.samples, x) &&
-        !haskey(scope.conditioned, x) &&
-        parameter_shape(scope, x) == () || return false
-        bounds[x] = get(bounds, x, 0.0) + maximum(abs, rows)
-        col = get!(() -> zeros(n, 1), blocks, x)
-        col .+= rows
+    if x isa Symbol || isexpr(x, :ref, 2)
+        name, j = x isa Symbol ? (x, 1) : x.args
+        name isa Symbol &&
+        j isa Int &&
+        haskey(scope.samples, name) &&
+        !haskey(scope.conditioned, name) || return false
+        dims = parameter_shape(scope, name)
+        if x isa Symbol
+            dims == () || return false
+            p = 1
+        else
+            dims isa Tuple{Int} && 1 <= j <= only(dims) < n || return false
+            # One indexed read of a large latent vector must not allocate
+            # a dense column for every element of that vector.
+            p = only(dims)
+            p <= get(scope.uses, name, 0) || return false
+        end
+        bounds[name] = get(bounds, name, 0.0) + maximum(abs, rows)
+        X = get!(() -> zeros(n, p), blocks, name)
+        X[:, j] .+= rows
         return true
     end
     isexpr(x, :call, 3) || return false
@@ -108,23 +121,31 @@ function design_terms!(blocks, bounds, scope, x, n, rows=1.0)
     return true
 end
 
-function block_design(scope, expr, y)
-    y isa Vector{Float64} && isexpr(expr, :call, 3) || return nothing
+function design_blocks(scope, expr, n)
     binding(scope, :+) === (+) &&
     binding(scope, :-) === (-) &&
     binding(scope, :*) === (*) || return nothing
-    n = length(y)
-    n > 6 || return nothing
     blocks = Dict{Symbol,Matrix{Float64}}()
     bounds = Dict{Symbol,Float64}()
-    design_terms!(blocks, bounds, scope, expr, n) && length(blocks) > 1 || return nothing
+    design_terms!(blocks, bounds, scope, expr, n) || return nothing
+    bound = maximum(values(bounds); init=1.0)
+    small_design(bound) || return nothing
+    return (; blocks, bound)
+end
+
+function block_design(scope, expr, y)
+    y isa Vector{Float64} && isexpr(expr, :call, 3) || return nothing
+    n = length(y)
+    n > 6 || return nothing
+    design = design_blocks(scope, expr, n)
+    design !== nothing && length(design.blocks) > 1 || return nothing
+    (; blocks, bound) = design
     names = collect(keys(blocks))
     any(b -> parameter_shape(scope, b) != (), names) || return nothing
     p = sum(b -> size(blocks[b], 2), names)
     n > 2*(p+1) || return nothing
     # Prefer the source arithmetic when large offsets can hide a residual.
-    bound = maximum(values(bounds); init=1.0)
-    small_design(y) && small_design(bound) || return nothing
+    small_design(y) || return nothing
     return (; blocks, names, bound)
 end
 

@@ -1010,7 +1010,7 @@ Use `optimize_model` to retain the original parameter sites. Only `marginalize` 
 | Gamma or Exponential                           | Poisson with optional fixed exposures, a precision, or a reciprocal scale                  |
 | InverseGamma                                   | A Normal or LogNormal variance, or an Exponential or Gamma scale                           |
 | Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
-| Normal conditional on an InverseGamma variance | One or more unknown means with prior variance `v / k` and a shared variance `v`                 |
+| Normal conditional on an InverseGamma variance | One or more unknown means with prior variance `v / k` and a shared variance `v`            |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
 | Independent Beta or Uniform(0, 1) draws        | Bernoulli, Binomial, Geometric or NegativeBinomial with known dispersion per group         |
 | Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                               |
@@ -1032,6 +1032,7 @@ and zero exposure contributes exactly zero to the log marginal likelihood.
 Zero events over **positive** exposure still give information about the rate.
 
 A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
+WrenOpt can read the columns from `X * b` or expressions like `b[1] .+ b[2] .* x`.
 With a flat prior on the positive standard deviation, the posterior variance is inverse gamma.
 The shape is `(n - p - 1) / 2` for `n` rows and `p` coefficients. The scale is half the residual sum of squares.
 Both must be positive. The posterior draws the standard deviation before the coefficients and accounts for the square-root transformation.

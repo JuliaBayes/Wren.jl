@@ -246,8 +246,14 @@ function vector_update(scope, prior, obs, assigned)
     if calls(scope, assigned, cumsum, 1)
         return walk_update(scope, prior, last(assigned.args), y, σ)
     end
-    if calls(scope, assigned, *, 2) && last(assigned.args) === x
-        X = fixed(scope, assigned.args[2])
+    X = if calls(scope, assigned, *, 2) && last(assigned.args) === x
+        fixed(scope, assigned.args[2])
+    elseif prior.D === WD.Flat && assigned !== nothing && prior.shape isa Tuple{Int}
+        design = design_blocks(scope, assigned, length(y))
+        design !== nothing && length(design.blocks) == 1 || return nothing
+        get(design.blocks, x, nothing)
+    end
+    if X !== nothing
         X isa Matrix{Float64} && prior.shape == (size(X, 2),) && !(σ isa Vector) ||
             return nothing
         if prior.D === WD.Normal
