@@ -59,27 +59,6 @@ pre-commit install
 We require all code changes to be accompanied by a changelog entry.
 These can be found in the `HISTORY.md` file of each package.
 
-<!-- This is not currently enforced. We probably will when we want to stabilise
-the API a bit, but for now you can just PR into main and bump the minor version
-when you make a breaking change.
-
-## Branch and version management
-
-To keep track of semantic versioning in Wren packages, we maintain a separate long-lived `breaking` branch for the entire repository.
-
-Any change that is backwards-incompatible on **any** of the three packages **must** be made on the `breaking` branch.
-To do this, start your branch from `breaking` instead of `main`, and when opening a pull request on GitHub, select `breaking` as the base branch.
-
-![Selecting the `breaking` branch as the base branch when opening a pull request on GitHub](../assets/branches.png)
-
-When making a breaking change in a package, you should increment the minor version (i.e. 0.x.y -> 0.(x+1).0) in that package's `Project.toml` (unless the version of the package has already been incremented in the `breaking` branch, in which case you don't need to do anything).
-When making a non-breaking change, you should increment the patch version (i.e. 0.x.y -> 0.x.(y+1)).
-
-If you make a breaking change on a lower-level package (i.e. WrenCore or WrenDists), you will need to increment the versions of the higher-level packages (i.e. Wren, and possibly WrenCore) to reflect the breaking change.
-In simple cases all you need to do is to increment the patch version and update the compatibility entry in the `Project.toml`.
-Please make sure to also include a changelog entry in the higher-level package (a short one is fine, e.g. "Update compatibility for WrenCore 0.x.y").
--->
-
 ## Why a monorepo?
 
 A major reason for the monorepo is to make it easier to develop multiple packages at a time.
