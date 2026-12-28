@@ -18,7 +18,6 @@ end
 
 @static if RUN_REACTANT
     @testset "IID sampling with Reactant" begin
-        Reactant.allowscalar(false)
         make_rng() = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
         iid(dist, dims) = WrenDists.Independent(WrenDists.Repeated(dist, dims))
         for dist in (

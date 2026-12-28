@@ -123,6 +123,15 @@ WrenDists._mixture_params(x::AbstractVector{<:TracedRNumber}) =
     Reactant.@allowscalar Tuple(x)
 
 function WrenDists._compiled_mixture_logdensityof(d::WrenDists.Mixture, x)
+    T = WrenDists.masstype(d, zero(eltype(x)))
+    return select(
+        WrenDists.checkparams(d),
+        () -> _mixture_sum(d, x),
+        () -> convert(T, -Inf),
+    )
+end
+
+function _mixture_sum(d, x)
     # One row per observation and one column per component.
     columns = map(c -> Base.Fix1(WrenDists.logdensityof, c).(x), Tuple(d.components))
     lps = hcat(columns...)

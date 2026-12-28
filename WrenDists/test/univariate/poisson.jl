@@ -129,7 +129,6 @@ end
 
 @static if RUN_REACTANT
     @testset "Poisson sampling with a traced rate" begin
-        Reactant.allowscalar(false)
         rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
         poisson(λ) = WrenDists.Poisson{Int32}(Reactant.to_rarray(λ; track_numbers=true))
         draw = Reactant.@compile rand(rng, poisson(0.0))

@@ -5,7 +5,6 @@ import Distributions, Enzyme, Mooncake, ReverseDiff
 
 if !Sys.iswindows()
     import Reactant
-    Reactant.allowscalar(false)
 end
 
 WrenDists.test_dist(
@@ -13,8 +12,37 @@ WrenDists.test_dist(
     Mixture([0.3, 0.7], Normal, [-1.0, 2.0]),
     Distributions.MixtureModel(Distributions.Normal.([-1.0, 2.0]), [0.3, 0.7]),
 )
+WrenDists.test_dist(
+    "Normal and Laplace mixture",
+    Mixture([0.2, 0.3, 0.5], (Normal(-1.0), Laplace(), Normal(2.0))),
+    Distributions.MixtureModel(
+        [Distributions.Normal(-1.0), Distributions.Laplace(), Distributions.Normal(2.0)],
+        [0.2, 0.3, 0.5],
+    ),
+)
+WrenDists.test_dist(
+    "Exponential and LogNormal mixture",
+    Mixture([0.4, 0.6], (Exponential(), LogNormal())),
+    Distributions.MixtureModel(
+        [Distributions.Exponential(), Distributions.LogNormal()],
+        [0.4, 0.6],
+    ),
+)
 
 @testset "Mixture" begin
+    @testset "invalid parameters" begin
+        for d in (
+            Mixture(Float64[], ()),
+            Mixture([1.0], (Normal(), Normal())),
+            Mixture([-0.5, 1.5], (Normal(), Normal())),
+            Mixture([0.3, 0.3], (Normal(), Normal())),
+            Mixture([0.5, 0.5], (Normal(), Bernoulli())),
+        )
+            @test logdensityof(d, 0.0) == -Inf
+            iid = WrenDists.Independent(WrenDists.Repeated(d, (2,)))
+            @test logdensityof(iid, zeros(2)) == -Inf
+        end
+    end
     @testset "component support and tails" begin
         d = Mixture([0.25, 0.75], (Beta(2.0, 2.0), Normal()))
         @test logdensityof(d, -1.0) ≈ log(0.75) + logdensityof(Normal(), -1.0)
