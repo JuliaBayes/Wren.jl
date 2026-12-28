@@ -100,7 +100,7 @@ end
 
 Pass `x` directly to a model without copying it at construction, e.g.
 `inner(nocopy(data), μ)`. The model and caller share `x`, so mutations are visible
-to both. Wren still makes the copies needed for Enzyme gradients.
+to both. Copies needed for Enzyme gradients are unaffected.
 
 Julia dispatches on the wrapper before Wren unwraps it, so an argument declared
 `data::Matrix` will reject `nocopy(data)`.
