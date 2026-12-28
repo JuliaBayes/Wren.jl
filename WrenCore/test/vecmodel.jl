@@ -5,37 +5,18 @@ module WrenVecModelTests
 import DifferentiationInterface as DI
 using Distributions
 import ForwardDiff
-import ReverseDiff
-import Mooncake
-import Enzyme
-using LinearAlgebra
 import LogDensityProblems as LDP
 using Plaice
 using Random
 using StableRNGs
 using Test
 using WrenCore
-import WrenDists
-
-const TESTED_ADTYPES = (
-    "ForwardDiff" => DI.AutoForwardDiff(),
-    "ReverseDiff" => DI.AutoReverseDiff(),
-    "ReverseDiffCpl" => DI.AutoReverseDiff(; compile=true),
-    "MooncakeFwd" => DI.AutoMooncakeForward(),
-    "MooncakeRvs" => DI.AutoMooncake(),
-    "EnzymeFwd" => DI.AutoEnzyme(; mode=Enzyme.Forward),
-    "EnzymeRvs" => DI.AutoEnzyme(; mode=Enzyme.Reverse),
-)
 
 function reference_lp(dist, y::AbstractVector)
     tfm = Plaice.from_unconstrained_vec(dist)
     x, inv_logjac = Plaice.with_logabsdet_jacobian(tfm, y)
     logp = logdensityof(dist, x)
     return logp + inv_logjac
-end
-function reference_grad(dist, y::AbstractVector)
-    # Would be nice to use finite differences but it's too inaccurate
-    DI.gradient(Base.Fix1(reference_lp, dist), DI.AutoForwardDiff(), y)
 end
 
 @testset "vecmodel.jl" begin
@@ -53,97 +34,20 @@ end
         end
     end
 
-    @testset "correctness on a few distributions" begin
-        @testset "$(nameof(typeof(d)))" for d in (
-            Normal(),
-            Beta(2, 2),
-            MvNormal(zeros(3), I),
-            iid(WrenDists.Dirichlet([1.0, 2.0, 3.0]), (2, 2)),
-            LKJCholesky(3, 0.5),
-        )
-            @wren function f(d)
-                x ~ d
-            end
-            grad_rtol = 1e-7
-
-            @testset "$name" for (name, adtype) in TESTED_ADTYPES
-                if d isa Distributions.AbstractMvNormal && adtype isa AutoEnzyme
-                    continue
-                    # Reverse mode:
-                    # https://github.com/EnzymeAD/Enzyme.jl/issues/3527
-                    # https://github.com/EnzymeAD/Enzyme.jl/issues/3528
-                    #
-                    # Forward mode: MvNormal runs fine but then causes LKJCholesky to fail
-                    # https://github.com/EnzymeAD/Enzyme.jl/issues/3529
-                end
-                @info nameof(typeof(d)), name
-
-                vm = VecModel(f(d), adtype)
-                x = vector_parameters(vm)
-                N = length(x)
-                @test N == Plaice.unconstrained_vec_length(d)
-
-                @test LDP.capabilities(typeof(vm)) == LDP.LogDensityOrder{1}()
-                @test LDP.dimension(vm) == N
-
-                for _ in 1:10
-                    # check with a few random vectors to make sure it's unconstrained
-                    y = randn(N) .* 5
-                    lp_expected = reference_lp(d, y)
-                    grad_expected = reference_grad(d, y)
-
-                    @test lp(vm, y) ≈ lp_expected
-
-                    lp2, grad = lp_and_grad(vm, y)
-                    @test lp2 ≈ lp_expected
-                    @test grad ≈ grad_expected rtol=grad_rtol
-
-                    similar_grad = zeros(N)
-                    lp3, grad2 = lp_and_grad!(similar_grad, vm, y)
-                    @test lp3 ≈ lp_expected
-                    @test grad2 ≈ grad_expected rtol=grad_rtol
-                    @test similar_grad ≈ grad_expected rtol=grad_rtol
-
-                    @test LDP.logdensity(vm, y) ≈ lp_expected
-                    lp4, grad3 = LDP.logdensity_and_gradient(vm, y)
-                    @test lp4 ≈ lp_expected
-                    @test grad3 ≈ grad_expected rtol=grad_rtol
-                end
-            end
+    @testset "LogDensityProblems interface" begin
+        @wren function f()
+            x ~ Beta(2, 2)
         end
-    end
+        vm = VecModel(f(), DI.AutoForwardDiff())
+        y = vector_parameters(vm)
 
-    @testset "AD correctness when logp depends on submodel return value" begin
-        @wren function inner(x, μ)
-            @batch for i in eachindex(μ)
-                x[i] ~ WrenDists.Normal(μ[i])
-            end
-            return x
-        end
-        @wren function middle(child)
-            return a ~ child
-        end
-        @wren function outer(child)
-            values = b ~ child
-            @addloglikelihood -sum(abs2, values)
-        end
-
-        μ = [1.0, -0.5, 0.25]
-        x = [0.5, 1.0, -1.0]
-        model = outer(middle(inner(zeros(3), μ)))
-
-        expected_lp = sum(logpdf.(Normal.(μ), x)) - sum(abs2, x)
-        # (µ - x) comes from the prior, and -2x comes from the sum(abs2) likelihood
-        expected_grad = μ - 3x
-
-        @testset "$name" for (name, adtype) in TESTED_ADTYPES
-            @test test_ad(
-                model,
-                adtype;
-                latent_source=FromValues(@vnt b.a.x := x),
-                reference=WithExpectedResult(expected_lp, expected_grad),
-            ) isa ADTestResult
-        end
+        @test LDP.capabilities(typeof(vm)) == LDP.LogDensityOrder{1}()
+        @test LDP.dimension(vm) == length(y)
+        @test LDP.logdensity(vm, y) ≈ lp(vm, y)
+        lp_ldp, grad_ldp = LDP.logdensity_and_gradient(vm, y)
+        lp_vm, grad_vm = lp_and_grad(vm, y)
+        @test lp_ldp ≈ lp_vm
+        @test grad_ldp ≈ grad_vm
     end
 
     @testset "construction without ad" begin

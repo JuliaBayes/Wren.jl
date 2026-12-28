@@ -1,6 +1,6 @@
-module WrenADTests
+module WrenADUtilsTests
 
-@info "testing ad.jl"
+@info "testing ad_utils.jl"
 
 using DifferentiationInterface: AutoForwardDiff, AutoReverseDiff
 using Distributions
@@ -114,4 +114,4 @@ end
     end
 end
 
-end # module WrenADTests
+end # module WrenADUtilsTests
