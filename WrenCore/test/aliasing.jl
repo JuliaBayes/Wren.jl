@@ -123,6 +123,31 @@ using Random: Xoshiro
         end
     end
 
+    @testset "reduce_copies" begin
+        @wren function f_redundant_copy(y)
+            a ~ Normal()
+            for i in eachindex(y)
+                # y[i] ~ Normal(a) would cause allocations O(size(y)), which would
+                # make the last test here fail.
+                y[i] = a
+            end
+        end
+        Y = randn(1000)
+        model = f_redundant_copy(Y)
+
+        # Test that without `reduce_copies`, the copy is performed.
+        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=false)
+        params = vector_parameters(vm)
+        bm = @b lp_and_grad($vm, $params)
+        @test bm.bytes >= sizeof(Y)
+
+        # Test that with `reduce_copies`, the copy is elided.
+        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=true)
+        bm = @b lp_and_grad($vm, $params)
+        @info bm.bytes
+        @test bm.bytes < sizeof(Y)
+    end
+
     @testset "Enzyme gradients are correct after (de)conditioning" begin
         @wren function cond_copies(x)
             a ~ Normal()

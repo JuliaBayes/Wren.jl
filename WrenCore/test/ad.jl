@@ -132,10 +132,8 @@ end
         x = [0.5, 1.0, -1.0]
         model = inner(zeros(3), μ)
         # Only the parent reads x after the child writes to it.
-        for reduce_copies in (true, false)
-            vm = VecModel(outer(middle(model)), DEFAULT_AD; reduce_copies)
-            @test last(lp_and_grad(vm, x)) ≈ μ - 3x
-        end
+        vm = VecModel(outer(middle(model)), DEFAULT_AD)
+        @test last(lp_and_grad(vm, x)) ≈ μ - 3x
     end
 end
 
