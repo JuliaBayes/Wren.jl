@@ -608,7 +608,7 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
        α !== nothing &&
        α.take &&
        y isa Vector{Float64} &&
-       (b === nothing || (x isa Vector{Float64} && b isa Symbol))
+       (b === nothing || (b isa Symbol && shared_column(graph, b, x)))
         data = intercept_stats(ga, b === nothing ? () : (x,), y)
         if data !== nothing && (b !== nothing || !allequal(data.counts))
             shared_block!(
@@ -651,6 +651,26 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
             )
         end
     if score === nothing
+        if β !== nothing &&
+           β.take &&
+           (α === nothing || α.take) &&
+           (x isa Vector{Float64} || (x isa Vector{Int} && all(v->Float64(v)==v, x)))
+            score = joint_population!(
+                graph,
+                names,
+                rows,
+                α,
+                β,
+                a,
+                σ,
+                j,
+                retained,
+                draws,
+                eliminated,
+            )
+        end
+    end
+    if score === nothing
         score = :($line_evidence($data, $σ, $da, $db, $am, $ac, $bm, $bc))
     end
     retained[i] = AddLogLikelihood(obs.site.name, score)
@@ -676,4 +696,162 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
         db = effect.name
     end
     return true
+end
+
+# intercept_stats widens the design to Float64. Only do this when the
+# original product would also have used double precision.
+function shared_column(graph, b, x)
+    x isa Vector{Float64} && return true
+    x isa Vector{Int} && all(v -> Float64(v) == v, x) || return false
+    prior = get(graph.priors, b, nothing)
+    prior === nothing && return false
+    d = prior_law(graph.scope, prior)
+    return d isa WD.Normal && WD.masstype(d, 0) === Float64
+end
+
+function group_parent(graph, effect, shared, reader, names)
+    if effect === nothing
+        name, width = shared, 0.0
+    elseif effect.index == reader
+        args = effect.prior.rhs.args
+        name, width = get(args, 2, 0.0), get(args, 3, 1.0)
+        reader = effect.prior.i
+    else
+        d = prior_law(graph.scope, effect.prior)
+        d isa WD.Normal && d.μ == 0 && d.σ == 1 || return nothing
+        name, width = effect.shift, effect.mult
+        reader = effect.index
+    end
+    p = get(graph.priors, name, nothing)
+    p !== nothing &&
+    p.D === WD.Normal &&
+    p.shape == () &&
+    p.i < reader &&
+    name !== width &&
+    (isempty(names) || name in names) &&
+    uses_of(graph, name, p.i) == [reader] || return nothing
+    law = prior_law(graph.scope, p)
+    law isa WD.Normal && WD.masstype(law, 0)===Float64 || return nothing
+    return (; p, name, width, law)
+end
+
+function joint_population!(graph, names, rows, α, β, a, σ, j, retained, draws, eliminated)
+    β.prior.shape == () && return nothing
+    left = group_parent(graph, α, a, j, names)
+    right = group_parent(graph, β, nothing, j, names)
+    (left === nothing || right === nothing) && return nothing
+    left.name !== right.name && !(σ in (left.name, right.name)) || return nothing
+    args = (
+        QuoteNode(parent_classes(rows, left.law, right.law)),
+        QuoteNode(rows),
+        σ,
+        QuoteNode(left.law),
+        left.width,
+        QuoteNode(right.law),
+        right.width,
+    )
+    # Back substitution needs the slope before the intercept.
+    for parent in (right, left)
+        retained[parent.p.i] = OtherStatement(nothing)
+        push!(eliminated, parent.name)
+        slope = parent === right ? nothing : right.name
+        law = :($parent_conditional($slope, $(args...)))
+        push!(draws, WrenCore._with_rhs(parent.p.site, law))
+    end
+    return :($parent_fit($(args...)).score)
+end
+
+# Eliminate each group's slope projection, then condition its mean on that
+# projection. The resulting two rows measure the population coefficients.
+# Rotate them into the two prior rows, retaining the square root of the
+# precision. A group with a constant covariate adds a zero projection.
+function parent_factor(rows, σ, a, τa, b, τb)
+    z = zero(σ + τa + τb)
+    u, v, w, h, k, total = one(z), z, one(z), z, z, z
+    for s in rows
+        x, t = s.x0 + s.mx, s.scale
+        d = hypot(σ, τb*t)
+        g = σ/d
+        λ = (τb*t/d)*τb/d
+        e = hypot(hypot(σ/sqrt(s.n), τa), τb*g*x)
+        δ = s.projection - t*b.μ
+        scale = ifelse(iszero(t), one(t), t)
+        slope = ifelse(abs(τb*t)>σ, (s.projection-δ*g^2)/scale, b.μ+λ*δ)
+        r = (s.y0 - a.μ - s.x0*slope) + (s.my - s.mx*slope)
+        total +=
+            s.n*WD.log2π + 2(s.n-2)*log(σ) + 2log(d) + 2log(e) + log(s.n) + (s.residual/σ)^2
+        l, m, y = a.σ/e, x*g^2*b.σ/e, r/e
+        norm = hypot(u, l)
+        c, f = u/norm, l/norm
+        u = norm
+        v, m = c*v+f*m, c*m-f*v
+        h, y = c*h+f*y, c*y-f*h
+        for (q, p) in ((m, y), (t*b.σ/d, δ/d))
+            norm = hypot(w, q)
+            c, f = w/norm, q/norm
+            w = norm
+            k, p = c*k+f*p, c*p-f*k
+            total += p^2
+        end
+    end
+    return (; u, v, w, h, k, score=-total/2-log(u)-log(w))
+end
+
+# The adjugate of each two-row covariance is linear in the three
+# variances. Cache its contribution to the augmented Gram matrix.
+cross_products(a, b, c) = SVector(a*a, a*b, b*b, a*c, b*c, c*c)
+function parent_classes(rows, a, b)
+    total = sum(s->s.n, rows)
+    residual = sum(s->s.residual^2, rows)
+    groups = Dict{NTuple{3,Float64},Tuple{Int,NTuple{3,SVector{6,Float64}}}}()
+    for s in rows
+        x, t, n = s.x0+s.mx, s.scale, Float64(s.n)
+        p = s.projection-t*b.μ
+        y = (s.y0-a.μ-s.x0*b.μ)+(s.my-s.mx*b.μ)
+        key = (n, t^2+n*x^2, n*t^2)
+        along = cross_products(0.0, t*b.σ, p)
+        mean = cross_products(a.σ, x*b.σ, y)
+        contrast = cross_products(-t*a.σ, 0.0, x*s.projection-t*((s.y0-a.μ)+s.my))
+        terms = (along+n*mean, n*along, n*contrast)
+        count, acc = get(groups, key, (0, map(zero, terms)))
+        groups[key] = (count+1, acc .+ terms)
+    end
+    return (; total, residual, groups=collect(groups))
+end
+
+function parent_fit(classes, rows, σ, a, τa, b, τb)
+    if σ isa Float64 && τa isa Float64 && τb isa Float64 && !WD.within_compile()
+        (; total, residual, groups) = classes
+        v, r, s = σ^2, τa^2, τb^2
+        cost = total*WD.log2π + (total-2length(rows))*log(v) + residual/v
+        gram = zero(SVector{6,Float64})
+        for ((n, x, t), (count, (G, H, J))) in groups
+            det = v*(v+n*r+x*s) + t*r*s
+            gram += (v*G+r*H+s*J)/det
+            cost += count*log(det)
+        end
+        aa, ab, bb, ay, by, yy = gram
+        u = 1+aa
+        w = 1+bb-ab^2/u
+        shift = by-ab*ay/u
+        penalty = yy-ay^2/u-shift^2/w
+        bound = sqrt(eps())*maximum(abs, gram)
+        if bound < 1 && penalty>bound && w>0 && isfinite(cost)
+            score = -(cost+log(u)+log(w)+penalty)/2
+            return (;
+                u=sqrt(u),
+                v=ab/sqrt(u),
+                w=sqrt(w),
+                h=ay/sqrt(u),
+                k=shift/sqrt(w),
+                score,
+            )
+        end
+    end
+    return parent_factor(rows, σ, a, τa, b, τb)
+end
+function parent_conditional(slope, classes, rows, σ, a, τa, b, τb)
+    (; u, v, w, h, k) = parent_fit(classes, rows, σ, a, τa, b, τb)
+    slope === nothing && return WD.Normal(b.μ+b.σ*k/w, b.σ/w)
+    return WD.Normal(a.μ+a.σ*(h-v*((slope-b.μ)/b.σ))/u, a.σ/u)
 end

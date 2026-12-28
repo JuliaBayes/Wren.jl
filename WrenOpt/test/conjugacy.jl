@@ -710,6 +710,53 @@ end
     @test_throws ArgumentError marginalize(population(y, g, x .+ 1), :ma, :a, :b)
     @test_throws ArgumentError marginalize(population(y, [1, 1, 1, 2], x), :ma, :a, :b)
 
+    uneven = [1, 1, 1, 2]
+    column = [0, 1, 2, 0]
+    model = population(y, uneven, column)
+    mixed, restore = marginalize(model)
+    G = Float64.(uneven .== uneven')
+    C = I + 0.75^2 .* G .+ 4.0 .+ (0.25 .* G .+ 1.5^2) .* (column*column')
+    law = MvNormalScale(1 .- 0.5 .* column, cholesky(Symmetric(C)).L)
+    @test loglikelihood(mixed, v) ≈ logdensityof(law, y)
+    check_marginal(mixed; point=[log(0.75)])
+    point = restore(Xoshiro(4), v)
+    @test return_value(model, point) == (point[@vn(ma)], point[@vn(mb)])
+    # Condition the two population means on all four readings at once.
+    X = hcat(ones(4), column)
+    V = Diagonal([4.0, 1.5^2])
+    m0 = [1.0, -0.5]
+    gain = V*X'/C
+    center = m0 + gain*(y-X*m0)
+    cov = V - gain*X*V
+    joint = MvNormalScale(center, cholesky(Symmetric(cov)).L)
+    parents = [point[@vn(ma)], point[@vn(mb)]]
+    effects = marginalize(model, :a, :b).model
+    @test logjoint(effects, point) ≈ logjoint(mixed, v)+logdensityof(joint, parents)
+    rng=Xoshiro(4)
+    @test point[@vn(mb)] ≈ rand(rng, Normal(center[2], sqrt(cov[2, 2])))
+    shift = cov[1, 2]/cov[2, 2]
+    da = Normal(center[1]+shift*(parents[2]-center[2]), sqrt(cov[1, 1]-shift*cov[1, 2]))
+    @test point[@vn(ma)] ≈ rand(rng, da)
+
+    @wren function slopes(y, g, x)
+        a ~ Normal(1.0, 2.0)
+        mb ~ Normal(-0.5, 1.5)
+        @iid z ~ Normal() size=2
+        @track b = mb .+ 0.5 .* z
+        μ = a .+ x .* b[g]
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    model = slopes(y, uneven, column)
+    mixed, restore = marginalize(model)
+    law = MvNormalScale(1 .- 0.5 .* column, cholesky(Symmetric(C - 0.75^2 .* G)).L)
+    @test loglikelihood(mixed, VarNamedTuple()) ≈ logdensityof(law, y)
+    # The second group's column is zero, so its slope still has its prior.
+    rng = Xoshiro(35)
+    draws = [restore(rng, VarNamedTuple())[@vn(z)][2] for _ in 1:1000]
+    @test abs(mean(draws)) < 5/sqrt(length(draws))
+
     @wren function locations(y, g)
         m ~ Normal()
         @iid a ~ Normal(m) size=2
@@ -750,6 +797,21 @@ end
 end
 
 @testset "Group intercepts with shared slopes" begin
+    @wren function single_slope(y, g, x)
+        @iid a ~ Normal() size=2
+        b ~ Normal()
+        μ = a[g] .+ b .* x
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 1.0)
+        end
+    end
+    column = [0, 1, 9, 0, 0, 0]
+    groups = [1, 1, 1, 1, 2, 2]
+    readings = sin.(column)
+    small, restore = marginalize(single_slope(readings, groups, column))
+    C = I + Float64.(groups .== groups') + column * column'
+    d = MvNormalScale(zeros(6), cholesky(Symmetric(C)).L)
+    @test loglikelihood(small, VarNamedTuple()) ≈ logdensityof(d, readings)
     @wren function unbalanced(y, g, X)
         m ~ Normal(0.5, 1.5)
         τ ~ Exponential()
