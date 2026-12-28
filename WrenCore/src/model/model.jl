@@ -22,6 +22,9 @@ end
 # `_get_callable` under Reactant. See the comment in the extension.
 @inline (f::EvaluationFn)(args...) = _get_callable(f)(args...)
 @inline _get_callable(f::EvaluationFn) = f.rgf
+# The default `deepcopy` fails because the `mod` field is a `Module`. None of the fields are
+# ever mutated, so copies can share them.
+Base.deepcopy_internal(f::EvaluationFn, ::IdDict) = f
 
 """
     WrenCore.Model
