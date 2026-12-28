@@ -1,6 +1,6 @@
 # 0.3.3
 
-Skip unnecessary copies of submodel arguments under Enzyme while preserving gradients through submodel return values. (#471, #472)
+Skip unnecessary copies of submodel arguments under Enzyme. (#471, #472)
 
 # 0.3.2
 
