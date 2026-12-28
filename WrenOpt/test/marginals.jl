@@ -78,3 +78,42 @@ end
         Normal(1.0, sqrt(0.5)),
     )
 end
+
+@testset "Short Dirichlet mixtures" begin
+    @wren function documents(w, ids, m)
+        @iid θ ~ Dirichlet(ones(2)) size=m
+        @iid φ ~ Dirichlet(ones(2)) size=2
+        p=φ*θ
+        @batch for i in eachindex(w)
+            @observe w[i] ~ Categorical(p[:, ids[i]])
+        end
+        return p
+    end
+    m=documents([1, 1, 2], [1, 2, 2], 2)
+    small, restore=marginalize(m)
+    A=[0.8 0.2; 0.2 0.8]
+    point=VarNamedTuple(φ=A)
+    # Integrate p and p*(1-p) for p uniform on [0.2,0.8].
+    @test loglikelihood(small, point)≈log(0.5)+log(0.25-0.6^2/12)
+    full=restore(Xoshiro(63), point)
+    @test return_value(m, full)≈A*full[@vn(θ)]
+    ref=VecModel(small, AutoForwardDiff(); latent_source=FromValues(point))
+    check_gradient(VecModel(small, DEFAULT_AD), ref, ref.sample)
+    # The upstream simplex transform indexes scalars. Compile the
+    # marginal likelihood directly, as for the original mixture.
+    device=Reactant.to_rarray(small)
+    compiled=Reactant.@compile loglikelihood(device, point)
+    @test Float64(compiled(device, point))≈loglikelihood(small, point)
+    five=documents(ones(Int, 5), ones(Int, 5), 1)
+    @test loglikelihood(marginalize(five).model, point)≈log((0.8^6-0.2^6)/(6*0.6))
+    pair=documents([1, 1], [1, 1], 1)
+    rare=VarNamedTuple(φ=[1.0e-200 1.0e-200; 1.0 1.0])
+    @test loglikelihood(marginalize(pair).model, rare)≈2log(1.0e-200)
+    long=documents([1; ones(Int, 6)], [2; ones(Int, 6)], 2)
+    mixed, restore=marginalize(long)
+    point=VarNamedTuple(φ=A, θ=reshape([0.75, 0.25], :, 1))
+    @test loglikelihood(mixed, point)≈log(0.5)+6log(0.65)
+    @test restore(Xoshiro(63), point)[@vn(θ)][:, 1]==[0.75, 0.25]
+    rng=Xoshiro(24)
+    @test abs(mean(restore(rng, point)[@vn(θ)][1, 2] for _ in 1:1500)-0.6)<0.04
+end

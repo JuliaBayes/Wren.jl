@@ -312,6 +312,8 @@ function marginalize(model::Model, names::Symbol...)
     panel = panel_marginal(model, names)
     panel === nothing || return panel
     graph = inference_sites(model; specialize=true)
+    mixture = mixture_marginal(model, graph, names)
+    mixture === nothing || return mixture
     (; stmts, priors, data) = graph
     retained = copy(stmts)
     draws = Sample[]
