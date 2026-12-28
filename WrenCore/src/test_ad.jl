@@ -279,9 +279,9 @@ function _reduce_copies(passes, model::Model)
     for (k, child) in pairs(args)
         child isa Model || continue
         reduced = _reduce_copies(child) do trial
-            passes(_with_copied_args(model, names; args=Base.setindex(args, trial, k)))
+            passes(_with_copied_args(model, names; args=merge(args, (; k => trial))))
         end
-        args = Base.setindex(args, reduced, k)
+        args = merge(args, (; k => reduced))
     end
     return _with_copied_args(model, names; args)
 end

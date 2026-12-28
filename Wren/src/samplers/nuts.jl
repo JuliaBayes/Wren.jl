@@ -69,9 +69,6 @@ Each chain starts from an independent prior draw by default. Use `init` to selec
 `VarNamedTuple` or a latent source, is treated as `FindFiniteDensity(init)`.
 `initial_stepsize` replaces the default initial step-size search.
 
-`reduce_copies` is passed to [`VecModel`](@ref): when sampling with Enzyme, it skips copies
-of model arguments that turn out not to be needed (see [`WrenCore.reduce_copies`](@ref)).
-
 Configure `progress` displays by passing a backend, or several as a tuple. The default
 `progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and
 setting `progress=false` skips progress displays.
@@ -80,6 +77,9 @@ By default, all tracked quantities will be included in the returned chain. To in
 one or a selection of tracked quantities, pass a Symbol or a tuple of Symbols; to include
 none, pass `track=false` or an empty tuple. Note that tracked quantities are not evaluated
 during the log-density step, but only once per iteration.
+
+`reduce_copies` is passed to [`VecModel`](@ref): when sampling with Enzyme, it skips copies
+of model arguments that turn out not to be needed.
 """
 function nuts(
     model::Model,
