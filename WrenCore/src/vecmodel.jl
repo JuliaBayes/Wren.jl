@@ -88,6 +88,10 @@ end
     _vecmodel_lp
 
 The function that calculates the log-density at `params`.
+
+When differentiating this function, pass the RuntimeGeneratedFunction itself (i.e.
+`model.evaluation_fn.rgf`) as `evaluation_fn`. The `EvaluationFn` wrapper also contains the
+model's statements, and Mooncake would spend time zeroing a tangent for them on every call.
 """
 function _vecmodel_lp(
     params::AbstractVector,
@@ -285,7 +289,7 @@ function VecModel(
             _vecmodel_lp,
             adtype,
             params,
-            DI.Constant(model.evaluation_fn),
+            DI.Constant(model.evaluation_fn.rgf),
             DI.Constant(model.args),
             DI.Constant(model.conditioned),
             DI.Constant(model.enzyme_copy_argnames),
@@ -482,7 +486,7 @@ function lp_and_grad(vecmodel::VecModel, params::AbstractVector)
             vecmodel.adprep,
             vecmodel.adtype,
             prepared_params,
-            DI.Constant(vecmodel.model.evaluation_fn),
+            DI.Constant(vecmodel.model.evaluation_fn.rgf),
             DI.Constant(vecmodel.model.args),
             DI.Constant(vecmodel.model.conditioned),
             DI.Constant(vecmodel.model.enzyme_copy_argnames),
@@ -526,7 +530,7 @@ function lp_and_grad!(grad::AbstractVector, vecmodel::VecModel, params::Abstract
             vecmodel.adprep,
             vecmodel.adtype,
             prepared_params,
-            DI.Constant(vecmodel.model.evaluation_fn),
+            DI.Constant(vecmodel.model.evaluation_fn.rgf),
             DI.Constant(vecmodel.model.args),
             DI.Constant(vecmodel.model.conditioned),
             DI.Constant(vecmodel.model.enzyme_copy_argnames),

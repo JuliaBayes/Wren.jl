@@ -38,10 +38,6 @@ function WrenCore.VecModel(
     # Args and conditioned values are converted in one call so that aliasing relationships
     # between them are preserved.
     args, conditioned = Reactant.to_rarray((model.args, model.conditioned))
-    # `_VecModelLP` calls the evaluation function directly rather than through
-    # `_model_evaluation_fn`, so the overlay in simulate.jl doesn't apply; we have to
-    # provide the Reactant evaluator ourselves.
-    evaluation_fn = _reactant_evaluation_fn(model)
 
     accs = WrenCore.AccumulatorTuple(
         WrenCore.LogPriorAccumulator(),
@@ -50,7 +46,7 @@ function WrenCore.VecModel(
     )
 
     lp_func = WrenCore._VecModelLP(
-        evaluation_fn,
+        model.evaluation_fn,
         args,
         conditioned,
         model.enzyme_copy_argnames,

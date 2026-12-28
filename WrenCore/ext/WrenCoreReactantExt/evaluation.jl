@@ -4,15 +4,15 @@ WrenCore._maybe_view(value::Reactant.TracedRArray, indices...) = value[indices..
 # For Reactant, we can't use RGF because `Reactant.@trace` inside a model expands to a
 # closure. RGF then converts the closure into an OpaqueClosure which Reactant can't see
 # inside. This necessitates the present code where we:
-function _reactant_evaluation_fn(model::WrenCore.Model)
+function _reactant_evaluation_fn(f::WrenCore.EvaluationFn)
     # 1. Generate the evaluation function as usual
-    expr = WrenCore.evaluation_fn_expr(keys(model.args), WrenCore._model_stmts(model))
+    expr = WrenCore.evaluation_fn_expr(f.argnames, f.stmts.stmts)
     # 2. Instead of making an RGF, we directly `eval` it into the relevant module. This
     # will throw a world age error if we try to directly call `evaluation_fn(args...)`
     # because `evaluation_fn` only exists in a new world, but the *present function* (i.e.
     # `_reactant_evaluation_fn`) is still running in the old world. (This is the precise
     # issue that RGF works around)
-    evaluation_fn = Core.eval(model.mod, expr)
+    evaluation_fn = Core.eval(f.mod, expr)
     # 3. To fix that, we use Base.invokelatest which explicitly enters the newest world age
     # so that it can run `evaluation_fn`. In general, using invokelatest in Julia code is
     # slow. However, with Reactant this doesn't matter because we're only doing tracing
@@ -30,17 +30,14 @@ function _reactant_evaluation_fn(model::WrenCore.Model)
     end
 end
 
-# Under tracing, whenever we try to access the model's evaluation function, replace it with
-# the Reactant-traced version of it.
+# Under tracing, whenever an `EvaluationFn` is called, replace the RGF inside it with the
+# Reactant-traced version of it.
 #
 # NOTE: This mandates that, for any context where we want to use Reactant to trace a model's
-# evaluation function, we MUST obtain the evaluation function via the accessor function
-# `_model_evaluation_fn(model)` rather than directly accessing the field, as the latter
-# won't be intercepted.
-Reactant.@reactant_overlay function WrenCore._model_evaluation_fn(
-    model::WrenCore.Model{A,C,F},
-) where {A,C,F<:WrenCore.EvaluationFn}
-    return Reactant.call_with_native(_reactant_evaluation_fn, model)
+# evaluation function, we MUST call the `EvaluationFn` itself rather than directly accessing
+# its `rgf` field, as the latter won't be intercepted.
+Reactant.@reactant_overlay function WrenCore._get_callable(f::WrenCore.EvaluationFn)
+    return Reactant.call_with_native(_reactant_evaluation_fn, f)
 end
 
 # When we call `to_rarray(model)`, Reactant will walk the fields of the model and convert

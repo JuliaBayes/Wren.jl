@@ -4,15 +4,24 @@ using RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
-    EvaluationFn(rgf)
+    EvaluationFn(rgf, argnames, stmts, mod)
 
-A thin callable wrapper around a model's RuntimeGeneratedFunction. This exists so that
-we can overload Reactant methods, see the extension for details.
+A callable wrapper around a model's RuntimeGeneratedFunction. This exists so that we can
+overload Reactant methods, see the extension for details.
+
+The other fields are not used when calling `rgf`: they are what is needed to generate the
+function again, which the Reactant extension has to do.
 """
-struct EvaluationFn{F}
+struct EvaluationFn{F,N<:Tuple{Vararg{Symbol}}}
     rgf::F
+    argnames::N
+    stmts::WrenStmts
+    mod::Module
 end
-@inline (f::EvaluationFn)(args...) = f.rgf(args...)
+# NOTE: Do NOT replace this with `f.rgf(args...)` because we specifically overload
+# `_get_callable` under Reactant. See the comment in the extension.
+@inline (f::EvaluationFn)(args...) = _get_callable(f)(args...)
+@inline _get_callable(f::EvaluationFn) = f.rgf
 
 """
     WrenCore.Model
@@ -63,7 +72,7 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         dealiased_args = _unsafe_skip_dealias ? args : map(_dealias, args)
         # Regenerate the evaluation function if it wasn't provided.
         evaluation_fn = if _unsafe_reuse_evaluation_fn === nothing
-            make_evaluation_fn(keys(args), stmts.stmts, mod)
+            make_evaluation_fn(keys(args), stmts, mod)
         else
             _unsafe_reuse_evaluation_fn
         end
@@ -295,8 +304,8 @@ function evaluation_fn_expr(
     return Expr(:function, Expr(:tuple, fn_args...), body)
 end
 
-function make_evaluation_fn(argnames, stmts, mod::Module)
-    expr = evaluation_fn_expr(argnames, stmts)
+function make_evaluation_fn(argnames, stmts::WrenStmts, mod::Module)
+    expr = evaluation_fn_expr(argnames, stmts.stmts)
     # Expand macros before RGF converts their closures to opaque closures.
     return EvaluationFn(
         RuntimeGeneratedFunctions.RuntimeGeneratedFunction(
@@ -304,6 +313,9 @@ function make_evaluation_fn(argnames, stmts, mod::Module)
             mod,
             macroexpand(mod, expr),
         ),
+        argnames,
+        stmts,
+        mod,
     )
 end
 
@@ -509,12 +521,13 @@ function _wren(expr::Expr, mod::Module; internal_to_ir::Bool=false)
     mod.eval(:($(RuntimeGeneratedFunctions.init)($(QuoteNode(mod)))))
     # Creating that `const` binding increments the world age, and we can only access it
     # using `invokelatest`
-    evaluation_fn = Base.invokelatest(make_evaluation_fn, (fargs...,), model_exprs, mod)
+    stmts = WrenStmts(model_exprs)
+    evaluation_fn = Base.invokelatest(make_evaluation_fn, (fargs...,), stmts, mod)
 
     function_body = :($(Model)(
         $(QuoteNode(fname)),
         $model_args,
-        $(WrenStmts(model_exprs)),
+        $stmts,
         @__MODULE__;
         _unsafe_reuse_evaluation_fn=($evaluation_fn),
         enzyme_copy_argnames=($enzyme_copy_argnames),

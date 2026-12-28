@@ -2,6 +2,16 @@
 
 ## Breaking changes
 
+The interface of `VecModel` has been reworked.
+Instead of a single `adtype `argument, you must now provide a separate 'adtype' for each of the different kinds of gradients you might want to prepare.
+This allows for more flexibility in how AD preparation is done. (#480, #486)
+
+To migrate:
+
+  - `VecModel(model; adtype=AutoReactant(...))` -> use `VecModel(model; lp=AutoReactant(...), lp_and_grad=AutoReactant(...))` instead
+  - `VecModel(model; adtype=adtype)` -> use `VecModel(model; lp_and_grad=adtype)` instead
+  - `VecModel(model)` -> no change needed
+
 `reduce_copies` is now internal and is no longer exported. (#482, #485)
 
 # 0.3.3
