@@ -70,7 +70,7 @@ Each chain starts from an independent prior draw by default. Use `init` to selec
 `initial_stepsize` replaces the default initial step-size search.
 
 `reduce_copies` is passed to [`VecModel`](@ref): when sampling with Enzyme, it skips copies
-of model arguments that turn out not to be needed (see [`reduce_copies`](@ref)).
+of model arguments that turn out not to be needed (see [`WrenCore.reduce_copies`](@ref)).
 
 Configure `progress` displays by passing a backend, or several as a tuple. The default
 `progress=true` uses the session default (see also [`set_progress_backend!`](@ref)), and

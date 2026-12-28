@@ -125,7 +125,7 @@ end
         model = reduce_model(zeros(5), randn(Xoshiro(468), 5))
         @test WrenCore._copied_args(model) == (:x, :y)
 
-        reduced = reduce_copies(model, AutoEnzyme(; mode=Reverse); verbose=false)
+        reduced = WrenCore.reduce_copies(model, AutoEnzyme(; mode=Reverse))
         @test WrenCore._copied_args(reduced) == (:x,)
         @test reduced.evaluation_fn === model.evaluation_fn
     end
@@ -149,13 +149,9 @@ end
         x = [0.5, 1.0, -1.0]
         model = inner(zeros(3), μ)
         # Only the parent reads x after the child writes to it.
-        standalone = reduce_copies(model, DEFAULT_AD; verbose=false)
-        @test isempty(WrenCore._copied_args(standalone))
-        for child in (model, standalone)
-            vm = VecModel(outer(middle(child)), DEFAULT_AD)
-            @test WrenCore._copied_args(vm.model.args.child.args.child) == (:x,)
-            @test last(lp_and_grad(vm, x)) ≈ μ - 3x
-        end
+        vm = VecModel(outer(middle(model)), DEFAULT_AD)
+        @test WrenCore._copied_args(vm.model.args.child.args.child) == (:x,)
+        @test last(lp_and_grad(vm, x)) ≈ μ - 3x
         @test WrenCore._copied_args(model) == (:x, :μ)
     end
 end

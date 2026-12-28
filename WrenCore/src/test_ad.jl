@@ -263,35 +263,22 @@ function test_ad(
     return result
 end
 
-# A child may have been reduced in isolation, where its return value does not contribute
-# to the gradient. Start from the dataflow analysis again when embedding it in a parent.
-function _copy_reference(model::Model, names=_copied_args(model))
-    args = map(model.args) do arg
-        arg isa Model || return arg
-        argnames = Set{Symbol}(keys(arg.args))
-        _, candidates = get_required_syms_and_args(_model_stmts(arg), argnames)
-        return _copy_reference(arg, candidates)
-    end
-    return _with_copied_args(model, names; args)
-end
-
 # Test every change on the whole model. Each level substitutes the trial child into
 # its parent, keeping all previously accepted changes, including those in siblings.
-function _reduce_copies(passes, model::Model, removed, prefix="")
+function _reduce_copies(passes, model::Model)
     names = _copied_args(model)
     for k in names
         _needs_copy(typeof(model.args[k])) || continue
         trial = filter(!=(k), names)
         if passes(_with_copied_args(model, trial))
             names = trial
-            push!(removed, string(prefix, k))
         end
     end
 
     args = model.args
     for (k, child) in pairs(args)
         child isa Model || continue
-        reduced = _reduce_copies(child, removed, string(prefix, k, ".")) do trial
+        reduced = _reduce_copies(child) do trial
             passes(_with_copied_args(model, names; args=Base.setindex(args, trial, k)))
         end
         args = Base.setindex(args, reduced, k)
@@ -310,7 +297,6 @@ end
         lp_function=logjoint_transformed,
         latent_source::AbstractLatentSource=FromPrior(),
         parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
-        verbose::Bool=true,
     ) -> Model
 
 Return a copy of `model` which skips copying any arguments whose copies turn out not to
@@ -333,7 +319,6 @@ function reduce_copies(
     lp_function=logjoint_transformed,
     latent_source::AbstractLatentSource=FromPrior(),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
-    verbose::Bool=true,
 )
     atol, rtol = promote(atol, rtol)
     function lp_and_collected_grad(vecmodel, params)
@@ -342,9 +327,8 @@ function reduce_copies(
         return lp, collect(grad)
     end
 
-    reference = any(arg -> arg isa Model, model.args) ? _copy_reference(model) : model
     ref_vecmodel = VecModel(
-        reference,
+        model,
         adtype;
         latent_source,
         lp_function,
@@ -360,8 +344,7 @@ function reduce_copies(
     # cheaper by first trying to remove all candidates at once, and if that fails, splitting
     # the candidates in half and recursing (like a binary search). Usually almost all copies
     # can be removed, so the first attempt would often be the only one needed.
-    removed = String[]
-    reduced = _reduce_copies(reference, removed) do trial
+    return _reduce_copies(model) do trial
         trial_vecmodel = VecModel(
             trial,
             adtype,
@@ -376,15 +359,6 @@ function reduce_copies(
                    _check_passed(grad_expected, grad_actual, atol, rtol)
         end
     end
-
-    if verbose
-        if isempty(removed)
-            @info "reduce_copies: no copies could be skipped"
-        else
-            @info "reduce_copies: these arguments no longer need to be copied: $(join(removed, ", "))"
-        end
-    end
-    return reduced
 end
 
 """
