@@ -217,22 +217,35 @@ struct RegressionConditional{M,B}
 end
 
 function restore(original, conditional::RegressionConditional, rng, values)
+    return WrenCore.parameters(
+        original,
+        regression_draw(original, conditional, rng, values),
+    )
+end
+
+function regression_draw(original, conditional, rng, values)
     if conditional.model !== nothing
         values = restore(original, conditional.model, rng, values)
     end
     for block in conditional.blocks
-        (; score, V, μ, τ, keep, take, indices) = block
-        σ = block.σ isa Symbol ? values[WrenCore.VarName{block.σ}()] : block.σ
-        xs = map(b -> values[WrenCore.VarName{b}()], keep)
-        # The last augmented coefficient is -1, so the data residual is -B*v.
-        z = score.B*augmented_slopes(xs...)
-        sd = hypot.(score.d, σ)
-        draw = (σ ./ sd) .* randn(rng, length(z)) .- (score.d ./ sd) .* (z ./ sd)
-        x = μ .+ τ .* (V*draw)
-        draws = NamedTuple{take}(map(j -> x[j], indices))
-        values = merge(values, WrenCore.VarNamedTuple(; draws...))
+        values = restore_block(block, rng, values)
     end
-    return WrenCore.parameters(original, values)
+    return values
+end
+
+retained_value(values, x) = x isa Symbol ? values[WrenCore.VarName{x}()] : x
+
+function restore_block(block, rng, values)
+    (; score, V, μ, τ, keep, take, indices) = block
+    σ = retained_value(values, block.σ)
+    xs = map(b -> retained_value(values, b), keep)
+    # The last augmented coefficient is -1, so the data residual is -B*v.
+    z = score.B*augmented_slopes(xs...)
+    sd = hypot.(score.d, σ)
+    draw = (σ ./ sd) .* randn(rng, length(z)) .- (score.d ./ sd) .* (z ./ sd)
+    x = μ .+ τ .* (V*draw)
+    draws = NamedTuple{take}(map(j -> x[j], indices))
+    return merge(values, WrenCore.VarNamedTuple(; draws...))
 end
 
 function regression_block!(graph, i, obs, names, retained, blocks, eliminated)

@@ -912,6 +912,8 @@ A likelihood can sit inside a top-level `if !prior_only` when `prior_only` is a 
 `marginalize` follows the selected branch before it counts uses of each coefficient.
 In the PosteriorDB Diamonds model this removes 24 Gaussian slopes. NUTS samples the intercept and noise scale.
 Reconstruction recovers the slopes and the intercept on the original predictor scale.
+A whole chain shares a single preparation of the original model's normalized score.
+This avoids another pass over the observations for every draw when a regression summary applies.
 A switch that depends on a sampled value cannot select a fixed likelihood.
 
 ### Integrate means that share a variance

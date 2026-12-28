@@ -330,6 +330,13 @@ end
     @test loglikelihood(small, v) ≈ logdensityof(expected, y)
     full = draw(Xoshiro(2), v)
     @test tracked_quantities(m, full)[@vn(intercept)] ≈ 0.25 - sum(full[@vn(b)])
+    points = fill(v, 2, 2)
+    restored = draw(Xoshiro(3), WrenCore.to_flexichain(points))
+    rng = Xoshiro(3)
+    reference = map(p -> draw(rng, p), points)
+    @test restored[@vn(b)] == map(p -> p[@vn(b)], reference)
+    @test restored[:logjoint] ≈ map(p -> logjoint(m, p), reference)
+    @test restored[@vn(intercept)] ≈ map(p -> 0.25 - sum(p[@vn(b)]), reference)
     check_marginal(small; point=[0.25, log(0.5)])
     @test_throws ArgumentError marginalize(guarded(y, X, true))
 
