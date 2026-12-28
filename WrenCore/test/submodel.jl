@@ -3,7 +3,7 @@ module WrenSubmodelTests
 @info "testing submodel.jl"
 
 using WrenCore
-import ForwardDiff
+import Enzyme, ForwardDiff
 using Test
 using Distributions
 using VarNames
@@ -385,12 +385,13 @@ end
             @wren function outerv(sub)
                 a ~ sub
             end
-            vmodel = VecModel(outerv(innerv()), nothing)
+            vmodel = VecModel(outerv(innerv()), DEFAULT_AD)
 
             r = vector_parameters(vmodel)
             @test r isa AbstractVector{<:Real}
             @test length(r) == 1
             @test lp(vmodel, r) isa Real
+            @test last(lp_and_grad(vmodel, r)) isa AbstractVector{<:Real}
         end
 
         @testset "constrained child latent and observation" begin
@@ -436,7 +437,7 @@ end
                 a ~ sub
             end
             N = 5
-            vmodel = VecModel(outerv2(innerv2(N)), nothing)
+            vmodel = VecModel(outerv2(innerv2(N)), DEFAULT_AD)
 
             # Check that there's an entry for the submodel even though it has
             # no unique sitenames
@@ -446,6 +447,7 @@ end
             @test r isa AbstractVector{<:Real}
             @test length(r) == N
             @test lp(vmodel, r) isa Real
+            @test last(lp_and_grad(vmodel, r)) isa AbstractVector{<:Real}
         end
 
         @testset "repeated submodel" begin
@@ -458,7 +460,7 @@ end
                     a[i] ~ sub
                 end
             end
-            vmodel = VecModel(outerv3(innerv3()), nothing)
+            vmodel = VecModel(outerv3(innerv3()), DEFAULT_AD)
 
             @test all(i -> haskey(vmodel.vecinfo.sitename_to_rat, @vn(a[i])), 1:5)
 
@@ -466,6 +468,7 @@ end
             @test r isa AbstractVector{<:Real}
             @test length(r) == 5
             @test lp(vmodel, r) isa Real
+            @test last(lp_and_grad(vmodel, r)) isa AbstractVector{<:Real}
         end
     end
 end
