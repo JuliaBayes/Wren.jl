@@ -1155,6 +1155,7 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
     end
 
     include("conjugacy.jl")
+    include("marginals.jl")
 
     @testset "Likelihoods up to a constant" begin
         @wren function votes(y)

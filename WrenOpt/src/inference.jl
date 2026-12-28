@@ -1,3 +1,8 @@
+# A density on a latent array may stay in a marginal model. The recorded
+# reads prevent removal of its inputs. A direct sampler must account for it.
+latent_observation(stmt, priors) =
+    stmt isa IID && stmt.tilde isa Observe && haskey(priors, stmt.tilde.lhs)
+
 # A fixed model argument can switch a whole likelihood on or off. Select
 # its branch before building the use lists. Check the switch again after
 # scanning the selected code, since a local assignment can rebind the flag.
@@ -66,6 +71,8 @@ function inference_sites(model; specialize=false)
                 end
             end
         elseif stmt isa AddLogLikelihood && simple_argument(stmt.expr)
+            continue
+        elseif specialize && latent_observation(stmt, priors)
             continue
         else
             site = stmt isa IID ? stmt.tilde : stmt
@@ -176,6 +183,10 @@ function match_block(graph, name, names=())
     end
     all(i -> haskey(data, i) && i > prior.i, uses) || return nothing
     result = if prior.shape == ()
+        if prior.D === WD.Uniform && assigned !== nothing && length(uses)==1
+            shift = poisson_intercept(scope, prior, data[only(uses)], assigned, alias)
+            shift === nothing || return (; shift..., uses, predictor)
+        end
         if prior.D === WD.Normal && assigned === nothing && length(uses) == 1
             pair = mean_variance(scope, prior, data[only(uses)])
             pair === nothing || return (; pair..., uses, predictor)
@@ -327,7 +338,9 @@ function marginalize(model::Model, names::Symbol...)
             push!(eliminated, child.lhs)
             retained[priors[child.lhs].i] = OtherStatement(nothing)
         end
-        block.predictor === nothing || (retained[block.predictor] = OtherStatement(nothing))
+        if block.predictor !== nothing
+            retained[block.predictor] = get(block, :replacement, OtherStatement(nothing))
+        end
         for i in block.uses
             push!(consumed, i)
             # The marginal model returns nothing. Only a conditioned sample

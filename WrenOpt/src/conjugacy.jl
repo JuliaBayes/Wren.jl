@@ -290,3 +290,163 @@ function block_evidence(d, s)
         () -> -Inf,
     )
 end
+
+# A log intercept shifts every log rate by the same amount. Its conditional
+# in total-rate coordinates is a Gamma truncated at two moving endpoints.
+function poisson_intercept(scope, prior, obs, expr, alias)
+    obs.D === WD.PoissonLog && obs.idx !== nothing && length(obs.args)==1 || return nothing
+    binding(scope, :+) === (+) || return nothing
+    args=prior.rhs.args
+    length(args)==3 || return nothing
+    lo, hi=fixed(scope, args[2]), fixed(scope, args[3])
+    lo isa Real && hi isa Real || return nothing
+    lo, hi = Float64(lo), Float64(hi)
+    isfinite(hi-lo) && hi-lo>sqrt(eps()) || return nothing
+    x = prior.site.lhs
+    # Follow the additive path only. The rest of the predictor may contain
+    # live effects, but must not depend on x again.
+    function remove(term)
+        term===x && return 0.0
+        isexpr(term, :call, 3) && first(term.args)===:.+ || return nothing
+        _, left, right=term.args
+        if WrenCore.occurs_in_expr(right, x)
+            left, right=right, left
+        end
+        WrenCore.occurs_in_expr(right, x) && return nothing
+        rest=remove(left)
+        return rest===nothing ? nothing : :($rest .+ $right)
+    end
+    offset = remove(expr)
+    offset===nothing && return nothing
+    s = count_observations(obs.y, nothing)
+    s!==nothing && 0<s.shape<=1_000_000 || return nothing
+    k = Int(s.shape)
+    data = (;
+        k,
+        y=obs.y,
+        lo=Float64(lo),
+        hi=Float64(hi),
+        constant=s.constant+WD.loggamma(s.shape)-log(hi-lo),
+    )
+    info=QuoteNode(data)
+    replacement = WrenExpr(:(=), Any[alias, offset])
+    return (;
+        replacement,
+        law=:($lograte_law($alias, $info)),
+        evidence=:($lograte_evidence($alias, $info)),
+    )
+end
+
+struct LogRateConditional{T}
+    k::Int
+    center::T
+    lo::Float64
+    hi::Float64
+end
+
+function lograte_rows(r, s)
+    r isa AbstractArray || return [r[i] for i in eachindex(s.y)]
+    r isa AbstractVector && length(r)==length(s.y) && return r
+    return vec(r)[1:length(s.y)]
+end
+function lograte_law(offset, s)
+    r = lograte_rows(offset, s)
+    peak=maximum(r)
+    return LogRateConditional(s.k, peak+log(sum(exp.(r .- peak))), s.lo, s.hi)
+end
+
+# Use the smaller Gamma tail before taking a difference. At large integer
+# shapes the fixed-length traced Gamma expansion runs out of terms. Sum
+# the corresponding Poisson probabilities on the device instead.
+function rate_tail(k, u, lower)
+    if WD.within_compile()
+        last = k+ceil(Int, 12sqrt(k))+64
+        j = lower ? collect(k:last) : collect(0:(k-1))
+        terms = u .* j .- WD.loggamma.(j .+ 1.0)
+        m = maximum(terms)
+        return m-exp(u)+log(sum(exp.(terms .- m)))
+    end
+    u > log(floatmax(Float64)) && return lower ? zero(u) : oftype(u, -Inf)
+    if u < log(eps())
+        p=k*u-WD.loggamma(k+1.0)
+        return lower ? p : WD.log1mexp(p)
+    end
+    return lower ? WD.loggammap(Float64(k), exp(u)) : WD.loggammaq(Float64(k), exp(u))
+end
+
+function rate_mass(k, l, h, width)
+    threshold=log(k)
+    if !WD.within_compile()
+        l > log(floatmax(Float64)) && return oftype(l, -Inf)
+        h < log(eps()) && return k*h-WD.loggamma(k+1.0)+WD.log1mexp(-k*width)
+    end
+    if !WD.within_compile() && l<threshold<h
+        # A Chernoff bound proves both discarded tails underflow, even
+        # after scaling by k in the gradient.
+        dl, dh = l-threshold, h-threshold
+        k*min(expm1(dl)-dl, expm1(dh)-dh)>800 && return zero(l)
+    end
+    # P(k,x) and Q(k,x) each have a stable half of the domain. The far
+    # endpoint can cross the mode even when the interval is very wide.
+    if WD.within_compile()
+        lp = rate_tail(k, min(l, threshold), true)
+        hp = rate_tail(k, min(h, threshold), true)
+        lq = rate_tail(k, max(l, threshold), false)
+        hq = rate_tail(k, max(h, threshold), false)
+        lower = WD.select(l<threshold, ()->WD.log1mexp(lp), ()->lq)
+        top = WD.select(h<threshold, ()->hp, ()->lower)
+        bottom = WD.select(h<threshold, ()->lp, ()->hq)
+        return top+WD.log1mexp(bottom-top)
+    end
+    if h<threshold
+        top=rate_tail(k, h, true)
+        return top + WD.log1mexp(rate_tail(k, l, true)-top)
+    end
+    bottom=l<threshold ? WD.log1mexp(rate_tail(k, l, true)) : rate_tail(k, l, false)
+    return bottom + WD.log1mexp(rate_tail(k, h, false)-bottom)
+end
+
+function lograte_evidence(offset, s)
+    r = lograte_rows(offset, s)
+    peak=maximum(r)
+    if WD.within_compile()
+        offsets=r .- peak
+        normalizer=log(sum(exp.(offsets)))
+        weighted=sum(ifelse.(iszero.(s.y), zero(eltype(r)), s.y .* offsets))
+    else
+        isfinite(peak) || return oftype(peak, -Inf)
+        total=weighted=zero(peak)
+        for i in eachindex(r, s.y)
+            x=r[i]-peak
+            total+=exp(x)
+            iszero(s.y[i]) || (weighted+=s.y[i]*x)
+        end
+        normalizer=log(total)
+    end
+    center=normalizer+peak
+    return s.constant+weighted-s.k*normalizer+rate_mass(
+        s.k,
+        center+s.lo,
+        center+s.hi,
+        s.hi-s.lo,
+    )
+end
+
+function Base.rand(rng::WrenCore.AbstractRNG, d::LogRateConditional)
+    (; k, center, lo, hi)=d
+    mode=log(k)-center
+    c=clamp(mode, lo, hi)
+    m=mode==c ? Float64(k) : exp(center+c)
+    isfinite(m) || throw(ArgumentError("nonfinite conditional rate"))
+    rate=max(sqrt(k), abs(k-m))
+    left, right=expm1(rate*(lo-c)), -expm1(rate*(c-hi))
+    # A truncated Laplace proposal also works deep in either tail. At a
+    # boundary the tangent bounds the kernel. Otherwise its log ratio
+    # peaks at most one above the mode for every integer k ≥ 1.
+    while true
+        u=left+(right-left)*rand(rng)
+        abs(u)<1 || continue
+        x=copysign(-log1p(-abs(u))/rate, u)
+        log(rand(rng)) <= k*x-m*expm1(x)+rate*abs(x)-1 && return clamp(c+x, lo, hi)
+    end
+end
