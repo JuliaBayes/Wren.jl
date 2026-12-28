@@ -32,7 +32,6 @@ test_dist(
 
 @static if RUN_REACTANT
     @testset "Dirichlet sampling with Reactant" begin
-        Reactant.allowscalar(false)
         rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
         d = WrenDists.Dirichlet(ones(5))
         draw = Reactant.@compile rand(rng, d)
