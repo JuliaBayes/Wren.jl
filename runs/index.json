@@ -1,5 +1,12 @@
 [
   {
+    "commit_date": "2026-12-28T16:52:44Z",
+    "file": "20261228T172255Z-d91cacd.json",
+    "git_sha": "d91cacdd07a8e8999f18b191a8964100612a2476",
+    "label": "WrenCore-v0.3.3",
+    "timestamp": "2026-12-28T17:22:55.684Z"
+  },
+  {
     "commit_date": "2026-12-28T16:38:35Z",
     "file": "20261228T164312Z-51bb36a.json",
     "git_sha": "51bb36a22067ac50085bef0393a168cbd92f6574",
