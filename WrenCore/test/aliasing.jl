@@ -158,10 +158,7 @@ using Random: Xoshiro
         conditioned_model = model | (; a=1.0)
         for m in (conditioned_model, decondition(conditioned_model))
             # Gradients are only right under Enzyme if the copies are actually made.
-            vm_enzyme = VecModel(m, AutoEnzyme(; mode=Reverse); reduce_copies=false)
-            vm_fd = VecModel(m, AutoForwardDiff())
-            params = vector_parameters(vm_enzyme)
-            @test lp_and_grad(vm_enzyme, params)[2] ≈ lp_and_grad(vm_fd, params)[2]
+            @test test_ad(m, AutoEnzyme(; mode=Reverse); verbose=false) isa ADTestResult
         end
     end
 
@@ -174,10 +171,7 @@ using Random: Xoshiro
         end
         model = kw_copies(1.0)
         # Gradients are only right under Enzyme if the copies are actually made.
-        vm_enzyme = VecModel(model, AutoEnzyme(; mode=Reverse); reduce_copies=false)
-        vm_fd = VecModel(model, AutoForwardDiff())
-        params = vector_parameters(vm_enzyme)
-        @test lp_and_grad(vm_enzyme, params)[2] ≈ lp_and_grad(vm_fd, params)[2]
+        @test test_ad(model, AutoEnzyme(; mode=Reverse); verbose=false) isa ADTestResult
     end
 
     @testset "only arguments that can hold differentiable data are copied" begin
