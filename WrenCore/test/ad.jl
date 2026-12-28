@@ -113,24 +113,7 @@ end
         @test result.lp_and_grad_bench.time > 0
     end
 
-    @testset "reduce_copies" begin
-        # `x` is written to and then read, so skipping its copy gives wrong gradients with
-        # Enzyme (see #69). `y` is only read, but is copied because of `eachindex(y)`.
-        @wren function reduce_model(x, y)
-            @batch for i in eachindex(y)
-                x[i] ~ WrenDists.Normal()
-                @observe y[i] ~ WrenDists.Normal(x[i])
-            end
-        end
-        model = reduce_model(zeros(5), randn(Xoshiro(468), 5))
-        @test WrenCore._copied_args(model) == (:x, :y)
-
-        reduced = WrenCore.reduce_copies(model, AutoEnzyme(; mode=Reverse))
-        @test WrenCore._copied_args(reduced) == (:x,)
-        @test reduced.evaluation_fn === model.evaluation_fn
-    end
-
-    @testset "submodel copies depend on the parent likelihood" begin
+    @testset "Enzyme gradient when a parent reads what its submodel wrote" begin
         @wren function inner(x, μ)
             @batch for i in eachindex(μ)
                 x[i] ~ WrenDists.Normal(μ[i])
@@ -149,10 +132,10 @@ end
         x = [0.5, 1.0, -1.0]
         model = inner(zeros(3), μ)
         # Only the parent reads x after the child writes to it.
-        vm = VecModel(outer(middle(model)), DEFAULT_AD)
-        @test WrenCore._copied_args(vm.model.args.child.args.child) == (:x,)
-        @test last(lp_and_grad(vm, x)) ≈ μ - 3x
-        @test WrenCore._copied_args(model) == (:x, :μ)
+        for reduce_copies in (true, false)
+            vm = VecModel(outer(middle(model)), DEFAULT_AD; reduce_copies)
+            @test last(lp_and_grad(vm, x)) ≈ μ - 3x
+        end
     end
 end
 

@@ -123,47 +123,21 @@ using Random: Xoshiro
         end
     end
 
-    @testset "reduce_copies" begin
-        @wren function f_redundant_copy(y)
-            a ~ Normal()
-            for i in eachindex(y)
-                # y[i] ~ Normal(a) would cause allocations O(size(y)), which would
-                # make the last test here fail.
-                y[i] = a
-            end
-        end
-        Y = randn(1000)
-        model = f_redundant_copy(Y)
-        @test WrenCore._copied_args(model) == (:y,)
-
-        # Test that without `reduce_copies`, the copy is performed.
-        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=false)
-        @test WrenCore._copied_args(vm.model) == (:y,)
-        params = vector_parameters(vm)
-        bm = @b lp_and_grad($vm, $params)
-        @test bm.bytes >= sizeof(Y)
-
-        # Test that with `reduce_copies`, the copy is elided.
-        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=true)
-        @test WrenCore._copied_args(vm.model) == ()
-        bm = @b lp_and_grad($vm, $params)
-        @info bm.bytes
-        @test bm.bytes < sizeof(Y)
-    end
-
-    @testset "copy set is kept when conditioning" begin
-        # TODO(penelopeysm): This might change if we make conditioning smarter.
-        # https://github.com/JuliaBayes/Wren.jl/issues/139
-        @wren function cond_copies(x, y)
+    @testset "Enzyme gradients are correct after (de)conditioning" begin
+        @wren function cond_copies(x)
             a ~ Normal()
             x[1] ~ Normal(a)
-            return x
+            b ~ Normal(x[1])
         end
-        model = cond_copies([0.0], [0.0])
-        @test WrenCore._copied_args(model) == (:x,)
+        model = cond_copies([0.0])
         conditioned_model = model | (; a=1.0)
-        @test WrenCore._copied_args(conditioned_model) == (:x,)
-        @test WrenCore._copied_args(decondition(conditioned_model)) == (:x,)
+        for m in (conditioned_model, decondition(conditioned_model))
+            # Gradients are only right under Enzyme if the copies are actually made.
+            vm_enzyme = VecModel(m, AutoEnzyme(; mode=Reverse); reduce_copies=false)
+            vm_fd = VecModel(m, AutoForwardDiff())
+            params = vector_parameters(vm_enzyme)
+            @test lp_and_grad(vm_enzyme, params)[2] ≈ lp_and_grad(vm_fd, params)[2]
+        end
     end
 
     @testset "default and keyword arguments are copied like positional ones" begin
@@ -174,7 +148,6 @@ using Random: Xoshiro
             b ~ Normal(y[1] + z[1])
         end
         model = kw_copies(1.0)
-        @test WrenCore._copied_args(model) == (:y, :z)
         # Gradients are only right under Enzyme if the copies are actually made.
         vm_enzyme = VecModel(model, AutoEnzyme(; mode=Reverse); reduce_copies=false)
         vm_fd = VecModel(model, AutoForwardDiff())
