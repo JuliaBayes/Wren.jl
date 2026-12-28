@@ -27,8 +27,7 @@ end
 Base.rand(rng::WrenCore.AbstractRNG, d::Innovation) = rand(rng, d.prior)
 WrenCore.logdensityof(d::Innovation, x::Number) = logdensityof(d.prior, x)
 
-# A fixed rotation also works when the model draws the noise after the slopes.
-# The matrix is independent of every draw, so its Jacobian is constant.
+# The orthogonal basis is fixed. Conditional widths can depend on the noise.
 struct RotatedNormal{D,M} <: WD.MultivariateDist
     prior::D
     n::Int
@@ -184,14 +183,38 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:Innovation}, z::AbstractVec
     (; μ, σ) = t.dist.prior
     return μ + σ * sum(z), log(σ)
 end
+function conditional_rotation(prior, s, σ, intercept)
+    terms = !WD.within_compile() && s.width !== nothing ? small_rotation(s, s.width) : s
+    scaled = prior.σ .* terms.d
+    sd = hypot.(scaled, σ)
+    width = prior.σ .* (σ ./ sd)
+    center = @. prior.σ * (scaled / sd) * ((terms.loc - terms.offset*intercept) / sd)
+    return (; terms.V, center, width, jac=sum(log, width))
+end
+function small_rotation(s, ::Val{P}) where {P}
+    return (;
+        V=SMatrix{P,P}(s.V),
+        d=SVector{P}(s.d),
+        loc=SVector{P}(s.loc),
+        offset=SVector{P}(s.offset),
+    )
+end
 function Plaice.with_logabsdet_jacobian(t::Standardize{<:RotatedNormal}, x::AbstractVector)
-    (; V, width, jac) = t.dist.map
-    return (transpose(V) * x) ./ width, -jac
+    (; prior, map) = t.dist
+    v = transpose(map.V) * (hasproperty(map, :center) ? x .- prior.μ : x)
+    hasproperty(map, :center) && (v = v .- map.center)
+    return v ./ map.width, -map.jac
 end
 function Plaice.with_logabsdet_jacobian(t::Restore{<:RotatedNormal}, z::AbstractVector)
-    (; V, width, jac) = t.dist.map
-    b = V * (width .* z)
-    return restored_vector(z, b), jac
+    (; prior, map) = t.dist
+    if map.width isa SVector
+        x = map.V * (map.center .+ map.width .* SVector{length(map.width)}(z))
+        return restored_vector(z, collect(x .+ prior.μ)), map.jac
+    end
+    u = hasproperty(map, :center) ? map.center .+ map.width .* z : map.width .* z
+    b = map.V * u
+    hasproperty(map, :center) && (b = b .+ prior.μ)
+    return restored_vector(z, b), map.jac
 end
 
 function restored_vector(z, b)
@@ -337,7 +360,9 @@ function latent_coordinates(scope, stmts, i)
     D === WD.Normal && shape isa Tuple{Int} && only(shape) > 0 || return stmt
     plan = get(scope.groups, site.lhs, nothing)
     if plan !== nothing && hasproperty(plan, :rotation)
-        law = :($RotatedNormal($rhs, $(only(shape)), $(QuoteNode(plan.rotation))))
+        map = regression_map(scope, plan, info, stmts, i)
+        map === nothing && return stmt
+        law = :($RotatedNormal($rhs, $(only(shape)), $map))
         return WrenCore._with_rhs(site, law)
     end
     length(rhs.args) == 3 || return stmt

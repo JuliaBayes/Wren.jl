@@ -760,6 +760,42 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
     end
 
+    @testset "Exact conditional regression coordinates" begin
+        @wren function slopes(y, X)
+            a ~ Normal()
+            σ ~ Exponential()
+            @iid b ~ Normal(0.3, 1.5) size=size(X, 2)
+            μ = a .+ X * b
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(μ[i], σ)
+            end
+            return b
+        end
+        x = collect(0.1:0.1:2.0)
+        m = slopes(cos.(x), hcat(x, sin.(x)))
+        p = FromValues(VarNamedTuple(a=0.1, σ=0.4, b=[0.6, -0.5]))
+        fast = optimize_model(m; aggressive=true)
+        plain = VecModel(fast, nothing; latent_source=p)
+        z = plain.sample
+        @test return_value(plain, z) ≈ [0.6, -0.5]
+        ref = VecModel(m, nothing; latent_source=p)
+        @test typeof(return_value(plain, Float32.(z))) ===
+              typeof(return_value(ref, Float32.(ref.sample)))
+        # The exact conditional density and its Jacobian leave just
+        # independent standard Normal coordinates beside the marginal.
+        small = VecModel(marginalize(m, :b).model, nothing; latent_source=p)
+        target(u) = lp(small, u[1:2]) - sum(abs2, u[3:4])/2
+        offset = lp(plain, z) - target(z)
+        for ad in ALL_BACKENDS
+            vm = VecModel(fast, ad; latent_source=p)
+            for u in (z, z .+ 0.3)
+                score, g = lp_and_grad(vm, u)
+                @test score ≈ target(u) + offset
+                @test g ≈ ForwardDiff.gradient(target, u)
+            end
+        end
+    end
+
     @testset "Logistic coordinates" begin
         @wren function votes(X, y)
             a ~ Flat()

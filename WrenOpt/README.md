@@ -198,16 +198,19 @@ second on your model.
 ### Correlated regression coefficients
 
 When columns of `X` almost agree, the data can constrain a sum of coefficients much more tightly than their difference.
-NUTS may need many small steps to move along the difference. With independent standard Normal slopes, aggressive mode
-can rotate the slope vector once using the small triangular factor from the regression QR.
+NUTS may need many small steps to move along the difference.
+Aggressive mode can rotate iid Normal slopes using the small triangular factor from the regression QR.
 
-Let `s` and `V` be the singular values and right singular vectors of that factor. The sampler uses `z`, with
-`b = V * (width .* z)` and `width = σ₀ ./ hypot.(σ₀, s)`. A fixed noise estimate `σ₀` sets the units.
-The score includes `sum(log, width)` and uses the original coefficients, prior and actual noise.
-When the noise is unknown, the residual gives a scale estimate only. A poor estimate can cost sampling efficiency.
+Suppose the model draws the intercept and noise scale before the slopes, or fixes them.
+For a Gaussian regression with slope prior `Normal(m, t)`, WrenOpt can compute the exact conditional mean and widths.
+In a direction with singular value `s`, the conditional precision is `1/t^2 + s^2/σ^2`.
+The sampler uses a standard Normal coordinate in that direction.
+WrenOpt shifts and scales it, rotates it back and includes the log determinant in the score.
+Other uses of the slopes still see the original coefficients and can still couple the coordinates.
 
-WrenOpt skips this rotation for nearly equal widths and severely ill-conditioned maps.
-Transfer draws by name. One sampler coordinate can now contribute to several coefficients.
+If a needed draw comes later, standard Normal slopes can use a fixed rotation and a residual noise estimate.
+WrenOpt skips this fallback for nearly equal widths and poorly resolved maps.
+Transfer draws by name. One sampler coordinate can contribute to several coefficients.
 
 ### Binary logistic regression
 

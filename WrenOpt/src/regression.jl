@@ -92,29 +92,63 @@ function regression(scope, D, assigned, rhs, idx, y; kernel=regression_score)
     return (; value, guard)
 end
 
-# Use the small QR factor, not the tall design, to find the principal axes.
-# A residual estimate sets the units only. The likelihood still uses the
-# sampled noise and the original prior even for a poor estimate.
+# Delay the rotation until we know which draws precede the slopes.
 function plan_rotation!(scope, args, σ)
     stats, name, intercept = args
     name isa Symbol && scope.groups !== nothing && !haskey(scope.groups, name) || return
     prior = get(scope.samples, name, nothing)
     prior isa IID && distribution(scope, prior.tilde.rhs) === WD.Normal || return
-    params = prior.tilde.rhs.args
-    length(params) <= 3 || return
-    length(params) >= 2 && !(fixed(scope, params[2]) in (0, 0.0)) && return
-    length(params) == 3 && !(fixed(scope, params[3]) in (1, 1.0)) && return
-    (; R, n) = stats.value
+    all(x -> fixed(scope, x) isa Real, prior.tilde.rhs.args[2:end]) || return
+    (; R) = stats.value
     p = size(R, 2) - (intercept === nothing ? 1 : 2)
     p > 1 && parameter_shape(scope, name) == (p,) || return
+    scope.groups[name] = (; rotation=stats.value, σ, intercept)
+end
+
+function regression_map(scope, plan, info, stmts, i)
+    (; σ, intercept) = plan
+    (; R, n, centers) = plan.rotation
+    p = only(info.shape)
+    prior = prior_law(scope, info)
+    prior isa WD.Normal || return nothing
+    noise = available_noise(scope, σ, stmts, i)
+    if noise !== nothing && (
+        intercept === nothing ||
+        fixed(scope, intercept) isa Real ||
+        any(s -> s === get(scope.samples, intercept, nothing), view(stmts, 1:(i-1)))
+    )
+        # Undo the column centering within the small QR. The projection of
+        # the intercept then shifts only the conditional location.
+        X = R[:, 1:p]
+        y = R[:, end]
+        if centers !== nothing
+            X .+= R[:, end-1] .* transpose(centers.x)
+            y .+= centers.y .* R[:, end-1]
+        end
+        all(isfinite, X) && all(isfinite, y) || return nothing
+        U, d, V = svd(X)
+        loc = transpose(U)*(y - X*fill(prior.μ, p))
+        offset = centers === nothing ? zeros(p) : transpose(U)*R[:, end-1]
+        all(isfinite, loc) && all(isfinite, offset) || return nothing
+        fit = (; V, d, loc, offset, width=static_width(V))
+        return :($conditional_rotation(
+            $(info.rhs),
+            $(QuoteNode(fit)),
+            $noise,
+            $(something(intercept, 0.0)),
+        ))
+    end
+    # A scale drawn later cannot enter this triangular map. Keep the
+    # fixed rotation based on a residual estimate for standard priors.
+    prior.μ == 0 && prior.σ == 1 || return nothing
     noise = fixed(scope, σ)
     noise === nothing && (noise = abs(R[end, end]) / sqrt(n - size(R, 2) + 1))
-    noise isa Float64 && positive_scale(noise) || return
+    noise isa Float64 && positive_scale(noise) || return nothing
     _, s, V = svd(R[1:p, 1:p])
     width = noise ./ hypot.(noise, s)
     # Skip nearly isotropic blocks and poorly resolved inverse transforms.
-    sqrt(eps(Float32)) < first(width) / last(width) < 0.25 || return
-    scope.groups[name] = (; rotation=(; V, width, jac=sum(log, width)))
+    sqrt(eps(Float32)) < first(width) / last(width) < 0.25 || return nothing
+    return QuoteNode((; V, width, jac=sum(log, width)))
 end
 
 function weighted_mean_score(scope, expr, idx, y, widths, σ)
