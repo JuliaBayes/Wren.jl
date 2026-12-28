@@ -35,7 +35,7 @@ The probabilistic IR looks something like the following, but a bit more complica
     Although it's not really useful for the average user, you can view this if you want with
 
     ```@example staged
-    dump(model.stmts)
+    dump(WrenCore._model_stmts(model))
     ```
 
 And the evaluation function is conceptually something like
@@ -72,10 +72,6 @@ The main motivation is that the intermediate representation (IR):
   - gives Wren some information about the model which it can use to (more efficiently) generate the evaluation function;
   - allows Wren to do some optimisations, for example [elision of submodel parameter collection](@ref submodel-performance);
   - allows for the programmatic generation of Wren models, in that a user can construct an IR and then generate a Wren model from it, instead of having to do some macro gymnastics to create the original model definition.
-
-!!! details "Example: tracked quantities"
-
-    TODO: Should we use tracked quantities to illustrate staging or just leave this page as is?
 
 This of course doesn't come for free.
 Besides the substantial extra complexity of the codebase, it also means that we have to use [RuntimeGeneratedFunctions.jl](https://github.com/SciML/RuntimeGeneratedFunctions.jl) in the second step (IR to evaluation function), which brings with it some limitations.
@@ -149,7 +145,7 @@ The above claim that the IR *allows* for programmatic generation is very careful
 However, you can in principle do something like this:
 
 ```@example staged
-using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr
+using WrenCore.Expressions: Sample, Observe, AbstractWrenExpr, WrenStmts
 using WrenCore: RuntimeGeneratedFunctions
 
 stmts = AbstractWrenExpr[
@@ -158,7 +154,7 @@ stmts = AbstractWrenExpr[
 ]
 
 RuntimeGeneratedFunctions.init(@__MODULE__)
-manual_model = Wren.Model(:my_model, (; y=1.0), stmts, @__MODULE__)
+manual_model = Wren.Model(:my_model, (; y=1.0), WrenStmts(stmts), @__MODULE__)
 ```
 
 Obviously, this leaks internal details of Wren, and is not exactly a user-friendly API.

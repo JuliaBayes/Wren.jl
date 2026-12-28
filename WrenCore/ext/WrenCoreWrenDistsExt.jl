@@ -67,12 +67,24 @@ end
 for (D, B) in (
     (:Bernoulli, :BatchedBernoulli),
     (:BernoulliLogit, :BatchedBernoulliLogit),
-    (:Poisson, :BatchedPoisson),
-    (:PoissonLog, :BatchedPoissonLog),
     (:Exponential, :BatchedExponential),
 )
     @eval function WrenCore.batched(iters, ::Val{$D}, indexed::WrenCore.Indexed; _kwargs...)
         return $B(indexed.data)
+    end
+end
+for (D, B) in ((:Poisson, :BatchedPoisson), (:PoissonLog, :BatchedPoissonLog))
+    # no type parameter
+    @eval function WrenCore.batched(iters, ::Val{$D}, indexed::WrenCore.Indexed; _kwargs...)
+        return $B(indexed.data)
+    end
+    @eval function WrenCore.batched(
+        iters,
+        ::Val{$D{R}},
+        indexed::WrenCore.Indexed;
+        _kwargs...,
+    ) where {R}
+        return $B{R}(indexed.data)
     end
 end
 

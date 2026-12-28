@@ -9,7 +9,7 @@ function get_top_level_symbol(expr::Expr)
     elseif Meta.isexpr(expr, :.)
         get_top_level_symbol(expr.args[1])
     else
-        WrenCore._issue_error("get_top_level_symbol: unhandled expression $(expr)")
+        WrenCore.@_issue_error("get_top_level_symbol: unhandled expression $(expr)")
     end
 end
 
@@ -28,6 +28,16 @@ handle, so that we can dispatch on them, but also so that users can create model
 easily without dealing with Julia's Expr internals.
 """
 abstract type AbstractWrenExpr end
+
+"""
+    WrenStmts
+
+A collection of either [`AbstractWrenExpr`](@ref)s or [`LineNumberNode`]s. This is used to
+represent the body of a model.
+"""
+struct WrenStmts
+    stmts::Vector{Union{AbstractWrenExpr,LineNumberNode}}
+end
 
 """
     Sample
@@ -90,13 +100,15 @@ end
 Representation of
 
 ```julia
-@batch [name=NAME] [size=SIZE] for LOOP_IDX in LOOP_ITERS
+@batch [name=NAME] [size=SIZE] [force=FORCE] for LOOP_IDX in LOOP_ITERS
     BODY
 end
 ```
 
-`name` must be a single Symbol. If not specified, a gensym'd name is used.
-If `size` is not specified, it will be `nothing`.
+`name` must be a single Symbol. If not specified, a gensym'd name is used. If `size` is not
+specified, it will be `nothing` (i.e. inferred from `loop_iters`). If a sample may depend
+on another iteration, Wren keeps the original loop. `force=true` disables this and the
+`independent(dists)` fallback.
 """
 struct Batch{I,S,B} <: AbstractWrenExpr
     name::Symbol
@@ -104,6 +116,8 @@ struct Batch{I,S,B} <: AbstractWrenExpr
     loop_iters::I
     size::S
     body::B
+    force::Bool
+    has_explicit_name::Bool
 end
 
 """
@@ -327,15 +341,23 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@batch")
         statement_position || error("@batch must be used as a statement")
-        plate_args = filter(a -> !(a isa LineNumberNode), expr.args[2:end])
+
+        # Parse and validate arguments to the macro.
+        batch_args = filter(a -> !(a isa LineNumberNode), expr.args[2:end])
         size_expr = nothing
         name_expr = nothing
+        force_expr = nothing
         for_expr = nothing
-        for arg in plate_args
+        for arg in batch_args
             if arg isa Expr && arg.head == :(=) && arg.args[1] == :size
                 size_expr = arg.args[2]
             elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :name
                 name_expr = _name_option(expr.args[1], arg)
+            elseif arg isa Expr && arg.head == :(=) && arg.args[1] == :force
+                force_expr = arg.args[2]
+                if !(force_expr isa Bool)
+                    error("@batch: `force` must be a boolean literal")
+                end
             elseif arg isa Expr && arg.head == :for
                 for_expr = arg
             else
@@ -343,15 +365,44 @@ function lower_to_wren(expr::Expr, mod::Module, statement_position::Bool=false)
             end
         end
         for_expr !== nothing || error("@batch: expected a for loop")
-        loop_spec = for_expr.args[1]
+        loop_spec = for_expr.args[1] # e.g. `:(i = 1:N)`
         loop_spec isa Expr && loop_spec.head == :(=) ||
-            error("@batch: expected `for VAR in ITER`")
+            error("@batch: expected `for VAR in ITERS`")
         loop_idx = loop_spec.args[1]
         loop_idx isa Symbol || error("@batch: loop variable must be a single identifier")
         loop_iters = loop_spec.args[2]
-        body = lower_to_wren(for_expr.args[2], mod, true)
-        plate_name = name_expr === nothing ? gensym(:batch) : name_expr
-        return Batch(plate_name, loop_idx, loop_iters, size_expr, body)
+        loop = lower_to_wren(for_expr, mod, true)
+        loop_body = loop.args[2]
+        force = force_expr === nothing ? false : force_expr
+        for stmt in loop_body.args
+            stmt isa Union{Sample,Observe,LineNumberNode} || error(
+                "@batch loop body can only contain `~` statements, but got `$(_wren_expr_to_display_expr(stmt))`",
+            )
+        end
+
+        # Check for possible dependencies between iterations of the loop
+        dep = WrenCore.find_loop_carried_symbol(loop_body.args, loop_idx)
+        if dep !== nothing
+            reason = WrenCore.LoopDependency(dep)
+            force && throw(WrenCore.CannotBatch(for_expr, reason))
+            @info "`@batch` annotation was ignored because $(WrenCore.batch_info(reason))."
+            # TODO(penelopeysm): This returns the IR corresponding to the original for loop.
+            # However, we should probably return a 'disabled' version of Batch instead, so
+            # that we retain the information about the user's intent.
+            return loop
+        end
+
+        has_explicit_name = name_expr !== nothing
+        name = has_explicit_name ? name_expr : gensym(:batch)
+        return Batch(
+            name,
+            loop_idx,
+            loop_iters,
+            size_expr,
+            loop_body,
+            force,
+            has_explicit_name,
+        )
     end
 
     if expr.head == :macrocall && expr.args[1] == Symbol("@addloglikelihood")
@@ -432,9 +483,14 @@ function _wren_expr_to_display_expr(stmt::Batch)
     body = _wren_expr_to_display_expr(stmt.body)
     for_expr = Expr(:for, Expr(:(=), stmt.loop_idx, stmt.loop_iters), body)
     args = Any[Symbol("@batch"), nothing]
-    push!(args, Expr(:(=), :name, QuoteNode(stmt.name)))
+    if stmt.has_explicit_name
+        push!(args, Expr(:(=), :name, QuoteNode(stmt.name)))
+    end
     if stmt.size !== nothing
         push!(args, Expr(:(=), :size, stmt.size))
+    end
+    if stmt.force
+        push!(args, Expr(:(=), :force, stmt.force))
     end
     push!(args, for_expr)
     return Expr(:macrocall, args...)
@@ -511,6 +567,13 @@ end
 function _show_wren_expr(io::IO, stmt::AbstractWrenExpr, indent::Int=0)
     expr = deepcopy(_wren_expr_to_display_expr(stmt))
     expr isa Expr && Base.remove_linenums!(expr)
+    if stmt isa Batch
+        # Print the loop separately so its `end` aligns with `@batch`.
+        loop = pop!(expr.args)
+        Base.show_unquoted(io, expr, indent, -1)
+        print(io, ' ')
+        return Base.show_unquoted(io, loop, indent, 0)
+    end
     return Base.show_unquoted(io, expr, indent, 0)
 end
 

@@ -263,6 +263,42 @@ function test_ad(
     return result
 end
 
+# A child may have been reduced in isolation, where its return value does not contribute
+# to the gradient. Start from the dataflow analysis again when embedding it in a parent.
+function _copy_reference(model::Model, names=_copied_args(model))
+    args = map(model.args) do arg
+        arg isa Model || return arg
+        argnames = Set{Symbol}(keys(arg.args))
+        _, candidates = get_required_syms_and_args(_model_stmts(arg), argnames)
+        return _copy_reference(arg, candidates)
+    end
+    return _with_copied_args(model, names; args)
+end
+
+# Test every change on the whole model. Each level substitutes the trial child into
+# its parent, keeping all previously accepted changes, including those in siblings.
+function _reduce_copies(passes, model::Model, removed, prefix="")
+    names = _copied_args(model)
+    for k in names
+        _needs_copy(typeof(model.args[k])) || continue
+        trial = filter(!=(k), names)
+        if passes(_with_copied_args(model, trial))
+            names = trial
+            push!(removed, string(prefix, k))
+        end
+    end
+
+    args = model.args
+    for (k, child) in pairs(args)
+        child isa Model || continue
+        reduced = _reduce_copies(child, removed, string(prefix, k, ".")) do trial
+            passes(_with_copied_args(model, names; args=Base.setindex(args, trial, k)))
+        end
+        args = Base.setindex(args, reduced, k)
+    end
+    return _with_copied_args(model, names; args)
+end
+
 """
     reduce_copies(
         model::Model,
@@ -278,20 +314,17 @@ end
     ) -> Model
 
 Return a copy of `model` which skips copying any arguments whose copies turn out not to
-affect the log density or gradient computed with `adtype`.
+affect the log density or gradient computed with `adtype`. For submodels passed as
+arguments, this includes the effect of their return values on the parent model.
 
 The copies are only made when differentiating with Enzyme (see [the docs](@ref
 enzyme-copyargs)), so for any other `adtype` this returns `model` unchanged.
 """
-function reduce_copies(
-    model::Model{A,C,F,Val{S}},
-    ::Union{DI.AbstractADType,Nothing};
-    kwargs...,
-) where {A,C,F,S}
+function reduce_copies(model::Model, ::Union{DI.AbstractADType,Nothing}; kwargs...)
     model
 end
 function reduce_copies(
-    model::Model{A,C,F,Val{S}},
+    model::Model,
     adtype::DI.AutoEnzyme;
     n_points::Int=10,
     rng::AbstractRNG=Xoshiro(468),
@@ -301,7 +334,7 @@ function reduce_copies(
     latent_source::AbstractLatentSource=FromPrior(),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     verbose::Bool=true,
-) where {A,C,F,S}
+)
     atol, rtol = promote(atol, rtol)
     function lp_and_collected_grad(vecmodel, params)
         lp, grad = lp_and_grad(vecmodel, params)
@@ -309,8 +342,9 @@ function reduce_copies(
         return lp, collect(grad)
     end
 
+    reference = any(arg -> arg isa Model, model.args) ? _copy_reference(model) : model
     ref_vecmodel = VecModel(
-        model,
+        reference,
         adtype;
         latent_source,
         lp_function,
@@ -321,39 +355,25 @@ function reduce_copies(
     points = [vector_parameters(ref_vecmodel, rng) for _ in 1:n_points]
     expected = [lp_and_collected_grad(ref_vecmodel, p) for p in points]
 
-    # Arguments in the copy set are only really copied if `_needs_copy` says so, so
-    # skipping the others would make no difference.
-    candidates = filter(k -> _needs_copy(typeof(model.args[k])), S)
-
-    # Try removing each candidate in turn. Each attempt keeps the removals that already
-    # passed, so this doesn't rely on arguments being independent of each other (for
-    # example, two arguments might share memory).
-    #
     # TODO(penelopeysm): Each attempt is a new model type, so Enzyme has to compile a new
     # gradient for it (roughly 1 second each on the posteriordb models). This could be made
     # cheaper by first trying to remove all candidates at once, and if that fails, splitting
     # the candidates in half and recursing (like a binary search). Usually almost all copies
     # can be removed, so the first attempt would often be the only one needed.
-    copy_argnames = S
-    removed = Symbol[]
-    for k in candidates
-        trial_argnames = filter(!=(k), copy_argnames)
+    removed = String[]
+    reduced = _reduce_copies(reference, removed) do trial
         trial_vecmodel = VecModel(
-            _with_copied_args(model, trial_argnames),
+            trial,
             adtype,
             ref_vecmodel.lp_function,
             ref_vecmodel.parameter_space,
             ref_vecmodel.vecinfo,
             ref_vecmodel.sample,
         )
-        passed = all(zip(points, expected)) do (params, (lp_expected, grad_expected))
+        return all(zip(points, expected)) do (params, (lp_expected, grad_expected))
             lp_actual, grad_actual = lp_and_collected_grad(trial_vecmodel, params)
             return _check_passed(lp_expected, lp_actual, atol, rtol) &&
                    _check_passed(grad_expected, grad_actual, atol, rtol)
-        end
-        if passed
-            copy_argnames = trial_argnames
-            push!(removed, k)
         end
     end
 
@@ -364,7 +384,7 @@ function reduce_copies(
             @info "reduce_copies: these arguments no longer need to be copied: $(join(removed, ", "))"
         end
     end
-    return _with_copied_args(model, copy_argnames)
+    return reduced
 end
 
 """
@@ -378,10 +398,10 @@ $(TYPEDFIELDS)
 struct BenchmarkResult{M<:VecModel}
     "The vectorised model that was benchmarked. The parameters used are in `vecmodel.sample`."
     vecmodel::M
-    "Benchmark for drawing a sample from the model with [`parameters`](@ref)."
-    parameters_bench::Chairmarks.Sample
-    "Benchmark for evaluating the log-joint density with [`logjoint`](@ref)."
-    logjoint_bench::Chairmarks.Sample
+    "Benchmark for drawing a sample from the model with [`parameters`](@ref), or `nothing` if `extras=false`."
+    parameters_bench::Union{Nothing,Chairmarks.Sample}
+    "Benchmark for evaluating the log-joint density with [`logjoint`](@ref), or `nothing` if `extras=false`."
+    logjoint_bench::Union{Nothing,Chairmarks.Sample}
     "Benchmark for evaluating the vectorised log-density with [`lp`](@ref)."
     lp_bench::Chairmarks.Sample
     "Benchmark for [`lp_and_grad`](@ref), or `nothing` if no AD backend was given."
@@ -403,8 +423,12 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::BenchmarkResult)
     lines = _model_lines(result.vecmodel)
-    push!(lines, "parameters" => _show_sample(result.parameters_bench))
-    push!(lines, "logjoint" => _show_sample(result.logjoint_bench))
+    if result.parameters_bench !== nothing
+        push!(lines, "parameters" => _show_sample(result.parameters_bench))
+    end
+    if result.logjoint_bench !== nothing
+        push!(lines, "logjoint" => _show_sample(result.logjoint_bench))
+    end
     push!(lines, "lp" => _show_sample(result.lp_bench))
     if result.lp_and_grad_bench !== nothing
         push!(lines, "lp_and_grad" => _show_sample(result.lp_and_grad_bench))
@@ -423,15 +447,16 @@ end
         latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
         parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
         seconds::Real=1,
-        verbose::Bool=(!isinteractive()),
+        extras::Bool=false,
     ) -> BenchmarkResult
 
-Benchmark a model at multiple levels:
+Benchmark a model. By default this benchmarks:
 
-- **Model level**: [`parameters`](@ref) (sampling from the prior) and [`logjoint`](@ref)
-  (log-joint density evaluation).
-- **VecModel level**: [`lp`](@ref) (log-density of the vectorised model) and, if `adtype`
-  is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+- [`lp`](@ref) (log-density of the vectorised model), and
+- if `adtype` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+
+If `extras=true`, it also benchmarks [`parameters`](@ref) (sampling from the prior) and
+[`logjoint`](@ref) (log-joint density evaluation without vectorisation).
 
 Note that if `adtype` is given, the corresponding backend package must be loaded first.
 
@@ -452,7 +477,7 @@ function benchmark_model(
     latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     seconds::Real=1,
-    verbose::Bool=(!isinteractive()),
+    extras::Bool=false,
 )
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
@@ -464,10 +489,16 @@ function benchmark_model(
     )
     params = vecmodel.sample
 
-    # Model level
-    rng = Xoshiro(468) # avoid mutating global RNG
-    parameters_bench = _min_bench(() -> parameters(model, rng), seconds)
-    logjoint_bench = _min_bench(() -> logjoint(model, vnt_params), seconds)
+    # Model level (optional)
+    parameters_bench, logjoint_bench = if extras
+        rng = Xoshiro(468) # avoid mutating global RNG
+        (
+            _min_bench(() -> parameters(model, rng), seconds),
+            _min_bench(() -> logjoint(model, vnt_params), seconds),
+        )
+    else
+        nothing, nothing
+    end
 
     # VecModel level
     lp_bench = _min_bench(() -> lp(vecmodel, params), seconds)
@@ -477,31 +508,56 @@ function benchmark_model(
         _min_bench(() -> lp_and_grad(vecmodel, params), seconds)
     end
 
-    result = BenchmarkResult(
+    return BenchmarkResult(
         vecmodel,
         parameters_bench,
         logjoint_bench,
         lp_bench,
         lp_and_grad_bench,
     )
-    if verbose
-        show(stdout, MIME"text/plain"(), result)
-        println()
-    end
-    return result
 end
 
 """
-    @bmodel model
-    @bmodel model adtype
+    @bmodel model [key=value ...]
+    @bmodel model adtype [key=value ...]
 
 Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument form
-benchmarks `parameters`, `logjoint`, and `lp` only. The two-argument form also benchmarks
-`lp_and_grad` with the given AD backend.
+benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
+backend.
+
+Two keyword arguments are accepted, and passed on to `benchmark_model`:
+
+- `seconds=5` to run each benchmark for roughly 5 seconds
+- `extras=true` to also benchmark `parameters` and `logjoint`
+
+For the other keyword arguments, use [`benchmark_model`](@ref) directly.
 """
-macro bmodel(model)
-    return :(benchmark_model($(esc(model))))
-end
-macro bmodel(model, adtype)
-    return :(benchmark_model($(esc(model)), $(esc(adtype))))
+macro bmodel(model, args...)
+    positional = Any[]
+    kwargs = Any[]
+    for arg in args
+        if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
+            key = arg.args[1]
+            key in (:seconds, :extras) || throw(
+                ArgumentError(
+                    "@bmodel: unsupported keyword argument `$key`; only `seconds` and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
+                ),
+            )
+            push!(kwargs, Expr(:kw, key, esc(arg.args[2])))
+        else
+            push!(positional, esc(arg))
+        end
+    end
+    length(positional) <= 1 || throw(
+        ArgumentError(
+            "@bmodel: expected at most one positional argument (the AD type) after the model",
+        ),
+    )
+    return Expr(
+        :call,
+        :benchmark_model,
+        Expr(:parameters, kwargs...),
+        esc(model),
+        positional...,
+    )
 end

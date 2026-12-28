@@ -13,7 +13,7 @@ using WrenDists
 
     @testset "batched: LogNormal(mu[i], sigma[i]) -> BatchedLogNormal" begin
         @wren function both_batch(x, mu, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.LogNormal(mu[i], sigma[i])
             end
         end
@@ -30,7 +30,7 @@ using WrenDists
 
     @testset "batched: LogNormal(mu[i], const_sigma) -> BatchedLogNormal" begin
         @wren function mu_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.LogNormal(mu[i], 2.0)
             end
         end
@@ -44,7 +44,7 @@ using WrenDists
 
     @testset "batched: LogNormal(mu[i]) -> BatchedLogNormal" begin
         @wren function mu_only_batch(x, mu)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.LogNormal(mu[i])
             end
         end
@@ -58,7 +58,7 @@ using WrenDists
 
     @testset "batched: LogNormal(const_mu, sigma[i]) -> BatchedLogNormal" begin
         @wren function sigma_batch(x, sigma)
-            @batch for i in 1:3
+            @batch force=true for i in 1:3
                 x[i] ~ WrenDists.LogNormal(0.0, sigma[i])
             end
         end

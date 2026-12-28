@@ -91,12 +91,21 @@ end
             chn1 = sampler(Xoshiro(468), model)
             chn2 = sampler(Xoshiro(468), model)
             @test FlexiChains.has_same_data(chn1, chn2)
-            displayed = redirect_stdout(devnull) do
-                redirect_stderr(devnull) do
-                    sampler(Xoshiro(468), model; progress=true)
+            progress_specs = [
+                true,
+                TermBackend(),
+                ProgressLoggingBackend(),
+                PlainTextBackend(),
+                (TermBackend(), PlainTextBackend()),
+            ]
+            @testset "$progress_spec" for progress_spec in progress_specs
+                displayed = redirect_stdout(devnull) do
+                    redirect_stderr(devnull) do
+                        sampler(Xoshiro(468), model; progress=progress_spec)
+                    end
                 end
+                @test FlexiChains.has_same_data(chn1, displayed)
             end
-            @test FlexiChains.has_same_data(chn1, displayed)
             chn3 = sampler(Xoshiro(469), model)
             @test !FlexiChains.has_same_data(chn1, chn3)
             x = chn1[@vn(x)]
@@ -108,10 +117,33 @@ end
     @testset "failed chain waits for its sibling" begin
         @test_throws CompositeException redirect_stdout(devnull) do
             redirect_stderr(devnull) do
-                prior(Xoshiro(468), failing_prior_model(), 1, 2; progress=true)
+                prior(Xoshiro(468), failing_prior_model(), 1, 2)
             end
         end
         @test sibling_finished[]
+    end
+
+    @testset "setting default backends" begin
+        try
+            # Disabling backends
+            set_progress_backend!(())
+            @test Wren.progress_backends(true) == ()
+            disable_progress_backend!()
+            @test Wren.progress_backends(true) == ()
+            # A single backend as default
+            set_progress_backend!(PlainTextBackend())
+            @test only(Wren.progress_backends(true)) isa PlainTextBackend
+            # A tuple as default
+            set_progress_backend!((TermBackend(), PlainTextBackend()))
+            @test Wren.progress_backends(true) isa Tuple{TermBackend,PlainTextBackend}
+            # Test `progress_backends` (and a bit of `reset_progress_backend`)
+            reset_progress_backend!()
+            @test length(Wren.progress_backends(true)) == 1
+            @test only(Wren.progress_backends(ProgressLoggingBackend())) isa
+                  ProgressLoggingBackend
+        finally
+            reset_progress_backend!()
+        end
     end
 end
 

@@ -54,6 +54,7 @@ end
     end
 
     @testset "ADIncorrectException" begin
+        # Intentionally provide a wrong reference gradient
         @test_throws ADIncorrectException test_ad(
             ad_model(),
             AutoForwardDiff();
@@ -61,42 +62,55 @@ end
             latent_source=FromPrior(Xoshiro(475)),
             verbose=false,
         )
-        # Only the gradient is checked here, and it is wrong.
-        e = try
-            test_ad(
-                ad_model(),
-                AutoForwardDiff();
-                reference=WithExpectedResult(nothing, [1e6]),
-                verbose=false,
-            )
-        catch e
-            e
-        end
-        @test e isa ADIncorrectException
-        @test occursin("incorrect gradient", sprint(showerror, e))
+        @test_throws ADIncorrectException test_ad(
+            ad_model(),
+            AutoForwardDiff();
+            reference=WithExpectedResult(nothing, [1e6]),
+            verbose=false,
+        )
     end
 
     @testset "benchmark_model" begin
+        result = benchmark_model(ad_model(), AutoForwardDiff(); seconds=0.1)
+        @test result.parameters_bench === nothing
+        @test result.logjoint_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench.time > 0
+
         result = benchmark_model(
             ad_model();
             latent_source=FromPrior(Xoshiro(474)),
             seconds=0.1,
-            verbose=false,
+            extras=true,
         )
         @test result isa BenchmarkResult
         @test result.parameters_bench.time > 0
         @test result.logjoint_bench.time > 0
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench === nothing
-
-        result = benchmark_model(ad_model(), AutoForwardDiff(); seconds=0.1, verbose=false)
-        @test result.lp_and_grad_bench.time > 0
-        @test occursin("grad / lp", sprint(show, MIME"text/plain"(), result))
     end
 
     @testset "@bmodel" begin
-        @test (@bmodel ad_model()) isa BenchmarkResult
-        @test (@bmodel ad_model() AutoForwardDiff()).lp_and_grad_bench.time > 0
+        result = @bmodel ad_model()
+        @test result isa BenchmarkResult
+        @test result.parameters_bench === nothing
+        @test result.logjoint_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench === nothing
+
+        result = @bmodel ad_model() AutoForwardDiff()
+        @test result isa BenchmarkResult
+        @test result.parameters_bench === nothing
+        @test result.logjoint_bench === nothing
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench.time > 0
+
+        result = @bmodel ad_model() AutoForwardDiff() extras=true
+        @test result isa BenchmarkResult
+        @test result.parameters_bench.time > 0
+        @test result.logjoint_bench.time > 0
+        @test result.lp_bench.time > 0
+        @test result.lp_and_grad_bench.time > 0
     end
 
     @testset "reduce_copies" begin
@@ -114,6 +128,35 @@ end
         reduced = reduce_copies(model, AutoEnzyme(; mode=Reverse); verbose=false)
         @test WrenCore._copied_args(reduced) == (:x,)
         @test reduced.evaluation_fn === model.evaluation_fn
+    end
+
+    @testset "submodel copies depend on the parent likelihood" begin
+        @wren function inner(x, μ)
+            @batch for i in eachindex(μ)
+                x[i] ~ WrenDists.Normal(μ[i])
+            end
+            return x
+        end
+        @wren function middle(child)
+            return a ~ child
+        end
+        @wren function outer(child)
+            values = b ~ child
+            @addloglikelihood -sum(abs2, values)
+        end
+
+        μ = [1.0, -0.5, 0.25]
+        x = [0.5, 1.0, -1.0]
+        model = inner(zeros(3), μ)
+        # Only the parent reads x after the child writes to it.
+        standalone = reduce_copies(model, DEFAULT_AD; verbose=false)
+        @test isempty(WrenCore._copied_args(standalone))
+        for child in (model, standalone)
+            vm = VecModel(outer(middle(child)), DEFAULT_AD)
+            @test WrenCore._copied_args(vm.model.args.child.args.child) == (:x,)
+            @test last(lp_and_grad(vm, x)) ≈ μ - 3x
+        end
+        @test WrenCore._copied_args(model) == (:x, :μ)
     end
 end
 

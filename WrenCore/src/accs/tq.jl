@@ -27,15 +27,37 @@ See also: [`AllQuantities`](@ref), [`SomeQuantities`](@ref)
 struct NoQuantities <: TrackedQuantitySpec end
 
 """
-    SomeQuantities(names::Tuple{Vararg{Symbol}})
+    SomeQuantities{names}()
 
-Select the tracked quantities named in `names`. The name of a submodel, such as `:a` in
-`a ~ sub(...)`, selects every tracked quantity of that submodel.
+Select the tracked quantities named in `names`, which must be a tuple of `Symbol`s.
+
+Including the name of a submodel selects all tracked quantities in that submodel. For
+example, if `a ~ some_submodel`, then `SomeQuantities{(:a,)}()` will select all tracked
+quantities in `some_submodel`. There is currently no way to select only some of the tracked
+quantities in a submodel.
 
 See also: [`AllQuantities`](@ref), [`NoQuantities`](@ref)
 """
-struct SomeQuantities{names} <: TrackedQuantitySpec
-    SomeQuantities(names::Tuple{Vararg{Symbol}}) = new{names}()
+struct SomeQuantities{names} <: TrackedQuantitySpec end
+# TODO(penelopeysm): Get rid of this. It's type unstable for no good reason.
+SomeQuantities(names::Tuple{Vararg{Symbol}}) = SomeQuantities{names}()
+
+"""
+    to_tq_spec(track)::TrackedQuantitySpec
+
+Converts `true` to `AllQuantities()`, `false` to `NoQuantities()`, and wraps a `Symbol` or
+tuple of `Symbol`s in `SomeQuantities()`.
+"""
+to_tq_spec(spec::TrackedQuantitySpec) = spec
+to_tq_spec(track::Bool) = track ? AllQuantities() : NoQuantities()
+to_tq_spec(name::Symbol) = SomeQuantities{(name,)}()
+to_tq_spec(names::Tuple{Vararg{Symbol}}) = SomeQuantities{names}()
+function to_tq_spec(track)
+    throw(
+        ArgumentError(
+            "`track` must be a `Bool`, `Symbol`, tuple of `Symbol`s, or `TrackedQuantitySpec`",
+        ),
+    )
 end
 
 _tq_requested(::AllQuantities, ::Val) = true

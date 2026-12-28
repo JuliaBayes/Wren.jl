@@ -21,13 +21,14 @@ using Test
     include("batch/two_parameter.jl")
     include("batch/typestability.jl")
     include("ext/flexichains.jl")
+    include("ext/reactant.jl")
     include("aliasing.jl")
     include("submodel.jl")
     include("tq.jl")
     include("enzyme_conditioning.jl")
     include("vecmodel.jl")
+    include("allocs.jl")
     include("ad.jl")
-    include("reactant.jl")
     include("posteriordb.jl")
     include("optimization.jl")
     include("issues/55.jl")
@@ -35,6 +36,7 @@ using Test
     include("issues/132.jl")
     include("issues/146.jl")
     include("issues/155.jl")
+    include("issues/471.jl")
 end
 
 end # module WrenCoreTests

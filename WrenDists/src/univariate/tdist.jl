@@ -44,7 +44,7 @@ end
     if abs(z) <= sqrt(floatmax(typeof(z)))
         q = abs2(z)
         # Leave a rounding margin before division can overflow.
-        q <= (floatmax(typeof(z)) / 2) * ν && return log(one(q) + q / ν)
+        q <= (floatmax(typeof(z)) / 2) * ν && return log1p(q / ν)
     end
     return tdist_logkernel_tail(z, ν)
 end
@@ -102,9 +102,8 @@ Base.size(d::BatchedTDist) = size(d.μ)
 
 function Base.rand(rng::AbstractRNG, d::BatchedTDist)
     F = rngtype(d)
-    N = length(d.μ)
-    z = randn(rng, F, N)
-    u = rand(rng, F, N)
+    z = randn(rng, F, size(d))
+    u = rand(rng, F, size(d))
     logv = gammalogquantile.(d.ν ./ 2, u)
     t = z ./ sqrt.(exp.(logv) ./ (d.ν ./ 2))
     return d.μ .+ d.σ .* t

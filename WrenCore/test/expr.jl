@@ -130,17 +130,19 @@ end
 
         @testset "batch_expr" begin
             function test_batch(expr, expected, expected_info_log)
+                # Set force_batching=false so that the errors appear as info
                 if expected_info_log === nothing
-                    @test_logs WrenCore.batch_expr(expr, :i, :(1:J), :s)
+                    @test_logs WrenCore.batch_expr(expr, :i, :(1:J), :s, false)
                 else
                     @test_logs (:info, expected_info_log) WrenCore.batch_expr(
                         expr,
                         :i,
                         :(1:J),
                         :s,
+                        false,
                     )
                 end
-                actual = WrenCore.batch_expr(expr, :i, :(1:J), :s)
+                actual = WrenCore.batch_expr(expr, :i, :(1:J), :s, false)
 
                 if _normalise_ast!(actual) != _normalise_ast!(expected)
                     dump(actual)

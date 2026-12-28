@@ -6,7 +6,7 @@ using WrenCore
 include("samplers/progress.jl")
 include("samplers/prior.jl")
 include("samplers/nuts.jl")
-export prior, nuts
+export prior, nuts, AbstractInitialization, FindFiniteDensity
 
 # Distributions
 module Dists
@@ -46,6 +46,7 @@ using WrenCore:
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,
@@ -55,11 +56,13 @@ using WrenCore:
     WithExpectedResult,
     # Initialisations for MCMC
     FromPrior,
+    FromUnconstrainedInterval,
     FromValues,
     # Optimisation
     optimize,
     MAP,
     MLE,
+    PointEstimate,
     # PosteriorDB
     posteriordb_model,
     available_posteriordb_models
@@ -94,6 +97,7 @@ export WrenCore,
     lp_and_grad,
     lp_and_grad!,
     DEFAULT_AD,
+    REACTANT_AD,
     reduce_copies,
     # Benchmark and test
     @bmodel,
@@ -103,11 +107,13 @@ export WrenCore,
     WithExpectedResult,
     # Initialisations for MCMC
     FromPrior,
+    FromUnconstrainedInterval,
     FromValues,
     # Optimisation
     optimize,
     MAP,
     MLE,
+    PointEstimate,
     # PosteriorDB
     posteriordb_model,
     available_posteriordb_models
@@ -132,6 +138,14 @@ export Forward, Reverse
 
 using LinearAlgebra: I, Diagonal, Symmetric
 export I, Diagonal, Symmetric
+
+using MCMCProgress: TermBackend, ProgressLoggingBackend, PlainTextBackend
+export TermBackend,
+    ProgressLoggingBackend,
+    PlainTextBackend,
+    set_progress_backend!,
+    reset_progress_backend!,
+    disable_progress_backend!
 
 using FlexiChains:
     Wide,
