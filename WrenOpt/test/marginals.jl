@@ -117,3 +117,28 @@ end
     rng=Xoshiro(24)
     @test abs(mean(restore(rng, point)[@vn(θ)][1, 2] for _ in 1:1500)-0.6)<0.04
 end
+
+@testset "Gaussian coefficients in predictor space" begin
+    @wren function shrinkage(X, y)
+        d=size(X, 2)
+        @iid z ~ Normal() size=d
+        @iid w ~ Exponential() size=d
+        @track b=z .* w
+        @track f=X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ BernoulliLogit(f[i])
+        end
+        return f
+    end
+    X=[1.0 0.0 1.0; 0.0 2.0 1.0]
+    m=shrinkage(X, [0, 1])
+    small, restore=marginalize(m, :z)
+    point=VarNamedTuple(z=[0.25, 0.5], w=[1.0, 0.5, 2.0])
+    p=restore(Xoshiro(1), point)
+    q=restore(Xoshiro(2), point)
+    @test length(p[@vn(z)])==3
+    @test p[@vn(z)]!=q[@vn(z)]
+    @test return_value(m, p)≈return_value(m, q)
+    @test loglikelihood(m, p)≈loglikelihood(small, point)
+    check_marginal(small)
+end

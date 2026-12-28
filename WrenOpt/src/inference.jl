@@ -309,6 +309,8 @@ the original parameters, tracked quantities, return values and scores.
 function marginalize(model::Model, names::Symbol...)
     series = series_marginal(model, names)
     series === nothing || return series
+    projection = projection_marginal(model, names)
+    projection === nothing || return projection
     panel = panel_marginal(model, names)
     panel === nothing || return panel
     graph = inference_sites(model; specialize=true)
