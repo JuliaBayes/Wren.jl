@@ -19,6 +19,7 @@ include("models/logistic_rhs.jl")
 include("models/losscurve.jl")
 include("models/mesquite.jl")
 include("models/mh.jl")
+include("models/mixtures.jl")
 include("models/nes.jl")
 include("models/pilots.jl")
 include("models/presidential_gp.jl")
@@ -75,6 +76,9 @@ const MODELS = Dict(
     "mesquite-logmesquite_logvolume" => Mesquite.logmesquite_logvolume,
     "mesquite-mesquite" => Mesquite.mesquite,
     "Mh_data-Mh_model" => Mh.model,
+    "normal_2-normal_mixture" => Mixtures.normal_2,
+    "normal_5-normal_mixture_k" => Mixtures.normal_5,
+    "low_dim_gauss_mix_collapse-low_dim_gauss_mix_collapse" => Mixtures.gauss_mix,
     "nes1972-nes" => NES.nes1972,
     "nes1976-nes" => NES.nes1976,
     "nes1980-nes" => NES.nes1980,

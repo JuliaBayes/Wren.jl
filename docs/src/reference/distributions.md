@@ -57,6 +57,12 @@ WrenDists.Categorical
 WrenDists.Geometric
 ```
 
+### Mixtures
+
+```@docs
+WrenDists.Mixture
+```
+
 ## Multivariate
 
 ```@docs

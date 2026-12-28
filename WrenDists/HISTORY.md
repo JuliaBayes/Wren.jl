@@ -4,6 +4,8 @@ Allow `rand` on iid univariate distributions to work under Reactant when the sca
 
 Support sampling from a `Dirichlet` with constant concentrations under Reactant.
 
+Add `Mixture` for univariate distributions and use it in three PosteriorDB models. (#459)
+
 # 0.1.8
 
 Allow `rand` on iid `Flat` to work under Reactant. (#451, #469)

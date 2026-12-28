@@ -20,6 +20,9 @@ Plaice.is_continuous(::WrenDists.DiscreteMultivariateDist) = false
 Plaice.test_name(d::WrenDists.WrenDist) = repr(d)
 Plaice.rand_safe_ad(d::WrenDists.WrenDist) = rand(d)
 Plaice.can_test_in_support(::WrenDists.UnivariateDist, x) = true
+function Plaice.test_in_support(d::WrenDists.Mixture, x)
+    @test isfinite(logdensityof(d, x))
+end
 function Plaice.test_in_support(::WrenDists.UnconstrainedUnivariateDist, x)
     @test isfinite(x)
 end

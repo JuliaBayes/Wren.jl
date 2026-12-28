@@ -4,6 +4,7 @@ module WrenPosteriorDBTests
 
 import DifferentiationInterface as DI
 import ForwardDiff
+import Enzyme
 using PosteriorDB: PosteriorDB
 using StableRNGs
 using Test
@@ -30,6 +31,14 @@ const SKIPPED_MODELS = ("prideprejudice_paragraph-ldaK5",)
     end
 
     @test_throws ArgumentError posteriordb_model("not-a-posterior")
+
+    @testset "equal mixture components split the gradient" begin
+        model = posteriordb_model("normal_2-normal_mixture")
+        vm = VecModel(model, DEFAULT_AD)
+        # At equal means and weights each component gets half the score.
+        score = sum(conditioned(model).y) / 2
+        @test last(lp_and_grad(vm, zeros(3))) ≈ [0, score, score]
+    end
 end
 
 end # module WrenPosteriorDBTests
