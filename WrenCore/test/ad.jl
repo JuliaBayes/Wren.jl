@@ -112,29 +112,6 @@ end
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench.time > 0
     end
-
-    @testset "Enzyme gradient when a parent reads what its submodel wrote" begin
-        @wren function inner(x, μ)
-            @batch for i in eachindex(μ)
-                x[i] ~ WrenDists.Normal(μ[i])
-            end
-            return x
-        end
-        @wren function middle(child)
-            return a ~ child
-        end
-        @wren function outer(child)
-            values = b ~ child
-            @addloglikelihood -sum(abs2, values)
-        end
-
-        μ = [1.0, -0.5, 0.25]
-        x = [0.5, 1.0, -1.0]
-        model = inner(zeros(3), μ)
-        # Only the parent reads x after the child writes to it.
-        vm = VecModel(outer(middle(model)), DEFAULT_AD)
-        @test last(lp_and_grad(vm, x)) ≈ μ - 3x
-    end
 end
 
 end # module WrenADTests

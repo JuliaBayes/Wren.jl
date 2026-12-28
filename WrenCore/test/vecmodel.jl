@@ -113,6 +113,39 @@ end
         end
     end
 
+    @testset "AD correctness when logp depends on submodel return value" begin
+        @wren function inner(x, μ)
+            @batch for i in eachindex(μ)
+                x[i] ~ WrenDists.Normal(μ[i])
+            end
+            return x
+        end
+        @wren function middle(child)
+            return a ~ child
+        end
+        @wren function outer(child)
+            values = b ~ child
+            @addloglikelihood -sum(abs2, values)
+        end
+
+        μ = [1.0, -0.5, 0.25]
+        x = [0.5, 1.0, -1.0]
+        model = outer(middle(inner(zeros(3), μ)))
+
+        expected_lp = sum(logpdf.(Normal.(μ), x)) - sum(abs2, x)
+        # (µ - x) comes from the prior, and -2x comes from the sum(abs2) likelihood
+        expected_grad = μ - 3x
+
+        @testset "$name" for (name, adtype) in TESTED_ADTYPES
+            @test test_ad(
+                model,
+                adtype;
+                latent_source=FromValues(@vnt b.a.x := x),
+                reference=WithExpectedResult(expected_lp, expected_grad),
+            ) isa ADTestResult
+        end
+    end
+
     @testset "construction without ad" begin
         @wren function f()
             x ~ Beta(2, 2)

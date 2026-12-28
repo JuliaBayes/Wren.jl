@@ -3,8 +3,7 @@ module WrenSubmodelTests
 @info "testing submodel.jl"
 
 using WrenCore
-using Enzyme
-using ForwardDiff
+import Enzyme, Mooncake, ReverseDiff, ForwardDiff
 using Test
 using Distributions
 using VarNames
