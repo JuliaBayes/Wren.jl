@@ -1,11 +1,11 @@
-# https://github.com/JuliaBayes/Wren.jl/issues/471.
+# https://github.com/JuliaBayes/Wren.jl/issues/471
 module Submodel
 
 using WrenCore, WrenDists
 
 @wren function inner(y)
     @iid x ~ Normal(0.0, 1.0) size = (1, size(y, 1))
-    return x * Y
+    return x * y
 end
 
 @wren function outer(submodel)
