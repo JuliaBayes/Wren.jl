@@ -318,6 +318,8 @@ function marginalize(model::Model, names::Symbol...)
     projection === nothing || return projection
     panel = panel_marginal(model, names)
     panel === nothing || return panel
+    profile = profile_marginal(model, names)
+    profile === nothing || return profile
     graph = inference_sites(model; specialize=true)
     mixture = mixture_marginal(model, graph, names)
     mixture === nothing || return mixture

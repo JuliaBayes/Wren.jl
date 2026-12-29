@@ -186,6 +186,7 @@ include("arma_draws.jl")
 include("gp_draws.jl")
 include("mixtures.jl")
 include("word_mixture.jl")
+include("profiles.jl")
 include("mixture_draws.jl")
 include("wide.jl")
 include("panels.jl")
@@ -244,8 +245,14 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
     existing && previous.aggressive == aggressive && return model
     code = WrenCore._conditioning_code(model)
     original = first(code).stmts
-    scope = analyze(model.mod, model.args, model.conditioned, original; aggressive)
-    if scope === nothing
+    profile=profile_terms(model, original; aggressive)
+    scope=profile===nothing ?
+          analyze(model.mod, model.args, model.conditioned, original; aggressive) :
+          profile.scope
+    if profile!==nothing
+        args=model.args
+        stmts=rewrite_profile(profile, original)
+    elseif scope === nothing
         parts = independent_statements(model, original)
         parts === nothing && return model
         scope = analyze(

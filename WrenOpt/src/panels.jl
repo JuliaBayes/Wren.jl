@@ -1,3 +1,13 @@
+# A thin QR factor preserves the sum of squares under any subsequent
+# whitening of the rows. Center relative to a real column first.
+function panel_contrasts(Y)
+    origin=Y[:, 1]
+    centered=Y .- origin
+    offset=vec(mean(centered; dims=2))
+    centered .-= offset
+    return origin, offset, qr!(permutedims(centered)).R
+end
+
 # In a complete panel each unit has the same observation times. Rotate
 # the units within each group into one normalized mean and n-1 contrasts.
 # Only the mean sees the group effect and the common time effect.
@@ -24,11 +34,7 @@ function panel_data(y, time, unit, group, membership, t, k)
     contrasts = zeros(t, t, k)
     for (g, cols) in pairs(members)
         isempty(cols) && return nothing
-        origins[:, g] = Y[:, first(cols)]
-        centered = Y[:, cols] .- origins[:, g]
-        offsets[:, g] = vec(mean(centered; dims=2))
-        centered .-= offsets[:, g]
-        R = qr!(permutedims(centered)).R
+        origins[:, g], offsets[:, g], R = panel_contrasts(view(Y, :, cols))
         contrasts[:, axes(R, 1), g] = transpose(R)
     end
     all(isfinite, contrasts) && all(isfinite, offsets) || return nothing

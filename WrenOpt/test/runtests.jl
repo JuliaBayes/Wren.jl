@@ -1177,6 +1177,7 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
     include("conjugacy.jl")
     include("predictor_outputs.jl")
+    include("profiles.jl")
     include("marginals.jl")
     include("mixture_axes.jl")
     include("group_draws.jl")

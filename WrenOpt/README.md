@@ -1163,6 +1163,35 @@ WrenOpt combines each group's average and its slope contrast in a joint two-para
 Groups with the same design moments share a determinant. A constant predictor contributes only the group average.
 This also works with a shared intercept and varying slopes. Another score that uses a population mean can prevent the joint update.
 
+### Groups that share a response curve
+
+A patient's response over time can have a common shape and a different amplitude for each patient.
+The [profile rule](src/profiles.jl) leaves the curve function in Julia.
+It only needs to recognize the calculation that uses the curve.
+
+```julia
+curve = response.(times, speed)
+levels = peak[group] .* curve[visit]
+@batch for i in eachindex(y)
+    @observe y[i] ~ Normal(levels[i], noise)
+end
+```
+
+With fixed group and visit indices, native scoring can read each level directly.
+If a positive exposure multiplies both the mean and the noise, WrenOpt also keeps the exposure's log density correction.
+Tracking a level still returns its original value.
+
+Suppose `μ` has a fixed Normal prior and the amplitudes have independent `Normal(μ, s)` priors.
+When the curve and other scores use neither `μ` nor the amplitudes, `marginalize(model)` can integrate both.
+Each reading updates the population mean and one conditional amplitude. Missing visits and empty groups work too.
+When more groups than visits share one schedule, only the average curve depends on the population mean.
+A QR factor stores the differences between groups. Each proposal then costs the same for 100 and 1,000 groups on that schedule.
+Reconstruction still returns every amplitude.
+
+With `LogNormal(μ, s)` amplitudes the readings depend on the amplitudes themselves.
+WrenOpt integrates only `μ` and shifts each log amplitude by the size of its group’s curve relative to the noise.
+The shift changes sampler coordinates. Returned amplitudes stay in the original units.
+
 ### Integrate shared slopes or crossed effects
 
 When groups share slopes, their sizes can differ. After integrating the intercepts, group `g` has mean error
