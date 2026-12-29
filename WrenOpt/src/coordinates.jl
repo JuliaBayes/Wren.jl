@@ -391,7 +391,7 @@ function sampled_scale(scope, σ)
     σ isa Symbol && haskey(scope.samples, σ) && !haskey(scope.conditioned, σ) ||
         return false
     parameter_shape(scope, σ) == () || return false
-    scale = site_call(scope, scope.samples[σ])
+    scale = site_call(scope, scope.samples[σ]; inference=true)
     scale === nothing && return false
     if scale.D === WD.Uniform
         args = scale.rhs.args

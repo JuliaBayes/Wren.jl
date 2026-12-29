@@ -888,9 +888,25 @@ WrenOpt draws that scale from its half-Cauchy prior and uses the marginal likeli
 The observation errors and the prior on the mean determine a fixed covariance.
 Adding the squared scale shifts all its eigenvalues by the same amount, so one factorization serves every proposal.
 
-Each rejection sampler requires a bound over the full support and a lower bound of 1% on average acceptance.
+Each proposal needs a bound over the full support. Poor bounds can make rejection sampling impractical.
+WrenOpt normally requires at least 1% average acceptance and allows 10,000 attempts per draw.
+For the Laplace slopes below it accepts a lower bound of 0.2% and allows 50,000 attempts.
+In both cases the chance of exhausting the budget is at most `exp(-100)` per draw under the bound.
 If no direct method applies, `posterior_draws` throws `ArgumentError`. Try `marginalize` and sample the remaining parameters.
 Use `posterior` when you need a model that scores the normalized posterior.
+
+#### Gaussian regression with Laplace slopes
+
+A trend can have a Gaussian intercept and Laplace changes in slope. The [Gaussian integral](#integrate-only-the-gaussian-coefficients)
+leaves the changes and the noise scale. With one vector of up to 64 independent, zero-centered Laplace slopes
+and a zero-centered half-Normal noise prior, [the sampler](src/laplace_draws.jl) can sometimes draw all of them directly.
+
+The design tells us which slopes the data measure well. Use a Gaussian proposal for those slopes.
+For the rest, tilt the two exponential tails toward the data. A triangular factorization lets us check
+one residual at a time and reject a poor proposal before drawing all the slopes.
+The test includes the prior penalties and the determinant from the Gaussian integral.
+A separate lower bound from Jensen's inequality decides whether to try the method.
+An exact fit, a nearly singular Gaussian block or an inadequate bound rules it out.
 
 #### Logistic and Poisson regression
 

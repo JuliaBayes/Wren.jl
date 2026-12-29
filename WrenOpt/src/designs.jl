@@ -297,16 +297,20 @@ end
 retained_value(values, x) = x isa Symbol ? values[WrenCore.VarName{x}()] : x
 
 function restore_block(block, rng, values)
-    (; score, V, μ, τ, keep, take, indices) = block
     σ = retained_value(values, block.σ)
-    xs = map(b -> retained_value(values, b), keep)
+    xs = map(b -> retained_value(values, b), block.keep)
     # The last augmented coefficient is -1, so the data residual is -B*v.
-    z = score.B*augmented_slopes(xs...)
+    z = block.score.B*augmented_slopes(xs...)
+    draws = NamedTuple{block.take}(conditional_coefficients(block, rng, σ, z))
+    return merge(values, WrenCore.VarNamedTuple(; draws...))
+end
+
+function conditional_coefficients(block, rng, σ, z)
+    (; score, V, μ, τ, indices) = block
     sd = hypot.(score.d, σ)
     draw = (σ ./ sd) .* randn(rng, length(z)) .- (score.d ./ sd) .* (z ./ sd)
     x = μ .+ τ .* (V*draw)
-    draws = NamedTuple{take}(map(j -> x[j], indices))
-    return merge(values, WrenCore.VarNamedTuple(; draws...))
+    return map(j -> x[j], indices)
 end
 
 function regression_block!(graph, i, obs, names, retained, blocks, eliminated)
@@ -372,7 +376,16 @@ function regression_block!(graph, i, obs, names, retained, blocks, eliminated)
     retained[i] = AddLogLikelihood(obs.site.name, evidence)
     push!(
         blocks,
-        (; fit..., σ, μ, τ, take=Tuple(take), keep=Tuple(keep), indices=Tuple(indices)),
+        (;
+            fit...,
+            σ,
+            μ,
+            τ,
+            bound=design.bound,
+            take=Tuple(take),
+            keep=Tuple(keep),
+            indices=Tuple(indices),
+        ),
     )
     return true
 end

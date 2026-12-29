@@ -13,7 +13,7 @@ function parameter_shape(scope, name)
     if sample isa Sample && sample.rhs isa Symbol && !haskey(scope.writes, sample.rhs)
         scalar_prior(get(scope.args, sample.rhs, nothing)) && return ()
     end
-    info = site_call(scope, sample)
+    info = site_call(scope, sample; inference=true)
     info === nothing && return nothing
     if info.D === WD.MvNormalScale
         prior = diagonal_prior(scope, info)
