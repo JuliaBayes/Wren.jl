@@ -4,6 +4,40 @@ struct WordConditional{S}
     data::S
 end
 
+function word_cells(counts, k, ::Type{T}=Int) where {T}
+    m=size(counts, 2)
+    rows, cols, weights = findnz(counts)
+    # Group four cells with the same multiplicity under one logarithm.
+    offsets=counts.colptr
+    order, tail = Int[], Int[]
+    cut = Vector{Int}(undef, m)
+    for d in 1:m
+        idx = collect(offsets[d]:(offsets[d+1]-1))
+        sort!(idx; by=t -> weights[t])
+        empty!(tail)
+        t = 1
+        while t <= length(idx)
+            if t+3 <= length(idx) && weights[idx[t]] == weights[idx[t+3]]
+                append!(order, view(idx, t:(t+3)))
+                t += 4
+            else
+                push!(tail, idx[t])
+                t += 1
+            end
+        end
+        cut[d] = length(order)
+        append!(order, tail)
+    end
+    return (;
+        rows=rows[order],
+        cols=cols[order],
+        weights=T.(view(weights, order)),
+        offsets,
+        cut,
+        width=Val(k),
+    )
+end
+
 function word_marginal(model, graph, terms, lengths)
     (; θ, φ, α, docs, obs, k, v, m) = terms
     # The new dimension is (k-1)v + km. We save v-m-k coordinates.
@@ -27,34 +61,8 @@ function word_marginal(model, graph, terms, lengths)
         sum(lg, totals) - k*sum(lg, β) + m*lg(sum(α)) - sum(lg, lengths .+ sum(α)) +
         k*lg(B) - sum(lg, prior) + v*log1p((k-1)*c)
     isfinite(constant) || return nothing
-    rows, cols, weights = findnz(counts)
-    # Group four cells with the same multiplicity under one logarithm.
-    offsets=counts.colptr
-    order, tail = Int[], Int[]
-    cut = Vector{Int}(undef, m)
-    for d in 1:m
-        idx = collect(offsets[d]:(offsets[d+1]-1))
-        sort!(idx; by=t -> weights[t])
-        empty!(tail)
-        t = 1
-        while t <= length(idx)
-            if t+3 <= length(idx) && weights[idx[t]] == weights[idx[t+3]]
-                append!(order, view(idx, t:(t+3)))
-                t += 4
-            else
-                push!(tail, idx[t])
-                t += 1
-            end
-        end
-        cut[d] = length(order)
-        append!(order, tail)
-    end
     cells = (;
-        rows=rows[order],
-        cols=cols[order],
-        weights=Float64.(weights[order]),
-        offsets,
-        cut,
+        word_cells(counts, k, Float64)...,
         totals,
         β=copy(β),
         prior,
@@ -62,7 +70,6 @@ function word_marginal(model, graph, terms, lengths)
         constant,
         B,
         c,
-        width=Val(k),
     )
     flat(x) = WrenCore._with_rhs(graph.priors[x].site, QuoteNode(WD.Flat()))
     score = :($word_score($φ, $θ, $(QuoteNode(cells))))

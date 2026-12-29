@@ -519,8 +519,7 @@ function categorical_product(scope, name, product, parameter, idx, y)
     # Bound its workspace by the data size even for very large label spaces.
     if 0 < left[2] <= 8 && max(left[1], right[2]) <= length(y)
         counts = sparse(y, cols, 1, left[1], right[2])
-        rows, columns, weights = findnz(counts)
-        cells = (; rows, cols=columns, weights, offsets=counts.colptr, width=Val(left[2]))
+        cells = word_cells(counts, left[2])
         return :($selected_logmass($a, $b, $(QuoteNode(cells))))
     end
     counts = Dict{Tuple{Int,Int},Int}()
@@ -532,12 +531,23 @@ function categorical_product(scope, name, product, parameter, idx, y)
     return :($selected_logmass($a, $b, $(QuoteNode(cells))))
 end
 
+# Four dot products share one log. Bound each factor first. A product
+# of four then lies above 2^-800, including on the reverse pass.
+function bounded_masses(A)
+    for x in A
+        0x1p-100 <= x <= 1.0 || return false
+    end
+    return true
+end
 function selected_logmass(A, B, cells)
     (; rows, cols, weights) = cells
     if WD.within_compile()
         terms = A[rows, :] .* permutedims(B[:, cols])
         return sum(weights .* log.(vec(sum(terms; dims=2))))
     elseif hasproperty(cells, :width)
+        if eltype(A)===eltype(B)===Float64 && bounded_masses(A) && bounded_masses(B)
+            return grouped_logmass(transpose(B), transpose(A), cells, cells.width)
+        end
         return column_logmass(A, B, cells, cells.width)
     end
     T = float(promote_type(eltype(A), eltype(B)))

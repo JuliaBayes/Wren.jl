@@ -158,14 +158,54 @@ Plaice.from_vec(d::SimplexColumns) = Plaice.from_vec(original_law(d))
 Plaice.from_unconstrained_vec(d::SimplexColumns) = Restore(d)
 Plaice.inverse(t::Restore{<:SimplexColumns}) =
     Plaice.to_unconstrained_vec(original_law(t.dist))
+# Plaice's stick-breaking Jacobian clips each factor at machine
+# epsilon. Four sticks contribute at most twelve such factors, so the
+# product stays above 2^-624 even if the remaining mass rounds to zero.
+@inline function stick_factor(s, x)
+    e=eps(Float64)
+    remaining=max(1.0-s, e)
+    u=x/remaining
+    return s+x, (max(u, e)*max(1.0-u, e))*remaining
+end
+function simplex_logjac(X)
+    n=size(X, 1)-1
+    stop=n-mod(n, 4)
+    jac=0.0
+    @inbounds for j in axes(X, 2)
+        s=0.0
+        value=0.0
+        for i in 1:4:stop
+            s, a=stick_factor(s, X[i, j])
+            s, b=stick_factor(s, X[i+1, j])
+            s, c=stick_factor(s, X[i+2, j])
+            s, d=stick_factor(s, X[i+3, j])
+            value+=log((a*b)*(c*d))
+        end
+        for i in (stop+1):n
+            s, a=stick_factor(s, X[i, j])
+            value+=log(a)
+        end
+        jac+=value
+    end
+    return jac
+end
+
 function Plaice.with_logabsdet_jacobian(t::Restore{<:SimplexColumns}, z::AbstractVector)
     d = t.dist
     shape = size(original_law(d))
     f = Plaice.from_unconstrained_vec(d.prior)
-    x, jac = Plaice.with_logabsdet_jacobian(
-        f,
-        reshape(z, first(shape) - 1, prod(Base.tail(shape))),
-    )
+    Z=reshape(z, first(shape)-1, prod(Base.tail(shape)))
+    if eltype(z)===Float64 &&
+       !WD.within_compile() &&
+       f===Plaice.inverse(Plaice.SimplexBijector())
+        x=f(Z)
+        # Near a depleted stick, reverse derivatives cancel at the
+        # scale of the reciprocal remainder. Preserve Plaice's order.
+        if all(r->r>=sqrt(eps(Float64)), view(x, lastindex(x, 1), :))
+            return reshape(x, shape), simplex_logjac(x)
+        end
+    end
+    x, jac=Plaice.with_logabsdet_jacobian(f, Z)
     return reshape(x, shape), jac
 end
 

@@ -693,8 +693,10 @@ For `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)`, each column is a draw. Wr
 Multinomial observations keep the original score for Float32 probabilities to preserve factorial rounding.
 
 For latent draws such as `@iid p ~ Dirichlet(α) size=n`, each column has its own simplex coordinates.
-The [native Float64 score](src/coordinates.jl) asks Plaice to restore all columns and compute their combined log Jacobian in one call.
-This avoids allocating and stacking a vector per draw. With `α` written as `ones(k)`, each valid column contributes `loggamma(k)`.
+The [native Float64 score](src/coordinates.jl) asks Plaice to restore all columns at once.
+It combines up to four stick lengths under one logarithm in the Jacobian.
+When any final stick is tiny, Plaice computes the full Jacobian to preserve reverse derivatives.
+With `α` written as `ones(k)`, each valid column contributes `loggamma(k)`.
 A sampled concentration that happens to equal one still needs its derivative, so it keeps the full prior score.
 
 The [predictor rules](src/predictors.jl) group repeated pairs in `a[g] .+ b .* x` or identical rows of a fixed Float64 design.

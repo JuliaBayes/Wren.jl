@@ -206,8 +206,7 @@ function mixture_marginal(model, graph, names)
     else
         retained[pos] = IID(stmts[pos].tilde, length(keep))
         counts = sparse(obs.y, docs, 1, v, m)[:, keep]
-        rows, cols, weights = findnz(counts)
-        cells = (; rows, cols, weights, offsets=counts.colptr, width=Val(k))
+        cells = word_cells(counts, k)
         score = :($score + $selected_logmass($φ, $θ, $(QuoteNode(cells))))
     end
     retained[i] = AddLogLikelihood(obs.site.name, score)
