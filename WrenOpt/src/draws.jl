@@ -46,8 +46,8 @@ function direct_parameters(
     values = regression_draw(r.original, r.conditional, rng, propose(rng, plan))
     return ordered_draw(plan.order, values)
 end
-function ordered_draw(order::Val{names}, values) where {names}
-    return named_draw(order, map(name->retained_value(values, name), names)...)
+function ordered_draw(::Val{names}, values) where {names}
+    return WrenCore.VarNamedTuple(; NamedTuple{names}(NamedTuple(values))...)
 end
 
 # Rejection must cover the entire remaining target. An unrecognized reader,

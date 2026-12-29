@@ -131,13 +131,24 @@ function line_effect(graph, name, predictor, groups, names)
 end
 
 function intercept_conditional(s, β, d, σ, mult, shift)
-    δ = mean_errors(s, β, mult * d.μ + shift)
+    return WrenCore.independent(map_intercepts(identity, s, β, d, σ, mult, shift))
+end
+
+function map_intercepts(f, s, β, d, σ, mult, shift)
     centered = WD.Normal(0.0, d.σ)
-    laws = map(δ, s.counts) do error, n
+    μ = mult * d.μ + shift
+    return map(eachindex(s.counts)) do i
+        n = s.counts[i]
+        iszero(n) && return f(d)
+        a = b = zero(μ)
+        for j in eachindex(β)
+            a += s.X[i, j]*β[j]
+            b += s.dx[i, j]*β[j]
+        end
+        error = (μ-s.y[i]) + a + (b-s.dy[i])
         step = normal_step(centered, -error, σ / sqrt(n), mult, 0.0)
-        WD.Normal(d.μ + step.μ, step.σ)
+        f(WD.Normal(d.μ + step.μ, step.σ))
     end
-    return WrenCore.independent(laws)
 end
 
 # For balanced groups an orthogonal column gives one estimate per group.
@@ -386,7 +397,7 @@ end
 # the cross products with the response as the last column.
 function shared_classes(B, counts, ::Val{K}) where {K}
     within = size(B, 1)-length(counts)
-    groups = Dict(0 => collect(1:within))
+    groups = Dict(zero(eltype(counts)) => collect(1:within))
     for (j, n) in pairs(counts)
         push!(get!(Vector{Int}, groups, n), within+j)
     end
@@ -396,7 +407,38 @@ function shared_classes(B, counts, ::Val{K}) where {K}
     end
 end
 
-function shared_penalty(classes, σ, τ)
+# A varying slope gives one measurement per group along its covariate.
+# Rotate the mean and centered projection into that direction. The
+# orthogonal row measures only the shared intercept. After scaling, this
+# is the same problem as a varying intercept with weight dot(x,x).
+function slope_stats(rows)
+    m = length(rows)
+    counts, X, y = zeros(m), zeros(m, 1), zeros(m)
+    within = zeros(m+1, 2)
+    within[end, 2] = norm(s.residual for s in rows)
+    for (i, s) in pairs(rows)
+        n = sqrt(s.n)
+        x = n*(s.x0+s.mx)
+        v = n*(s.y0+s.my)
+        r = hypot(x, s.scale)
+        if iszero(r)
+            # There is no information about this group's slope.
+            within[i, 1], within[i, 2] = n, v
+            continue
+        end
+        c, t = x/r, s.scale/r
+        counts[i] = r^2
+        iszero(counts[i]) && return nothing
+        X[i] = n*c/r
+        y[i] = (c*v+t*s.projection)/r
+        within[i, 1], within[i, 2] = n*t, t*v-c*s.projection
+    end
+    all(small_design, (counts, X, y, within)) || return nothing
+    R = qr!(within).R
+    return (; n=sum(s->s.n, rows), R, counts, X, y, dx=zeros(m, 1), dy=zeros(m))
+end
+
+function shared_system(classes, σ, τ)
     G = zero(first(classes).gram) * one(σ+τ)
     value = zero(σ+τ)
     for c in classes
@@ -404,6 +446,11 @@ function shared_penalty(classes, σ, τ)
         G += c.gram / v
         value += c.count*log(v)
     end
+    return G, value
+end
+
+function shared_penalty(classes, σ, τ)
+    G, value = shared_system(classes, σ, τ)
     # Eliminate a standard Normal coefficient at each pivot. For very
     # narrow errors or near cancellation use the augmented design instead.
     bound = sqrt(eps(Float64))*maximum(abs, G)
@@ -428,28 +475,50 @@ function shared_evidence(s, σ, τ)
     return projected_score(transpose(X), y, 1.0) - sum(log, sd) + s.df*group_normalizer(σ)
 end
 
-struct SharedRegression{T}
+struct SharedRegression{sites,T}
     fit::T
 end
 
-function restore_block(block::SharedRegression, rng, values)
-    (; s, data, α, β, m, scalar, raw) = block.fit
-    σ = retained_value(values, block.fit.σ)
-    τ = retained_value(values, block.fit.τ)
+# These sites are fixed when the block is formed. Keep their names
+# available to inference when indexing and rebuilding every draw.
+function SharedRegression(fit)
+    name(x) = x isa Symbol ? x : nothing
+    sites = (name(fit.σ), name(fit.τ), fit.α, fit.β, name(fit.m), fit.scalar)
+    return SharedRegression{sites,typeof(fit)}(fit)
+end
+
+function shared_factor(s, σ, τ)
+    # The score already groups equal observation counts. The same small
+    # normal equations give the conditional mean and precision. A unit
+    # ridge on the final response column never enters the coefficient solve.
+    G, _ = shared_system(s.classes, σ, τ)
+    if sqrt(eps())*maximum(abs, G) < 1
+        factor = cholesky(Symmetric(G+I); check=false)
+        issuccess(factor) && return factor.U
+    end
     sd = hypot.(σ, s.n .* τ)
     X = s.A ./ sd
     k = size(X, 2)
-    R = qr!([X s.b ./ sd; Matrix{Float64}(I, k, k) zeros(k)]).R
+    return qr!([X s.b ./ sd; Matrix{Float64}(I, k, k) zeros(k)]).R
+end
+
+function restore_block(block::SharedRegression{sites}, rng, values) where {sites}
+    (; s, data, raw) = block.fit
+    noise, effect, α, β, m, scalar = sites
+    σ = noise === nothing ? block.fit.σ : values[WrenCore.VarName{noise}()]
+    τ = effect === nothing ? block.fit.τ : values[WrenCore.VarName{effect}()]
+    k = size(s.A, 2)
+    R = shared_factor(s, σ, τ)
     z = UpperTriangular(R[1:k, 1:k]) \ (R[1:k, end] .+ randn(rng, k))
     draw = s.μ .+ s.τ .* z
     slopes = draw[1:size(data.X, 2)]
-    μ = m isa Symbol ? last(draw) : m
+    μ = m === nothing ? block.fit.m : last(draw)
     d, mult, shift = raw ? (WD.Normal(), τ, μ) : (WD.Normal(μ, τ), 1.0, 0.0)
-    a = rand(rng, intercept_conditional(data, slopes, d, σ, mult, shift))
-    values = merge(values, WrenCore.VarNamedTuple(; α => a))
-    m isa Symbol && (values = merge(values, WrenCore.VarNamedTuple(; m => μ)))
+    a = map_intercepts(law -> rand(rng, law), data, slopes, d, σ, mult, shift)
+    values = merge(values, named_draw(Val((α,)), a))
+    m === nothing || (values = merge(values, named_draw(Val((m,)), μ)))
     β === nothing && return values
-    return merge(values, WrenCore.VarNamedTuple(; β => (scalar ? only(slopes) : slopes)))
+    return merge(values, named_draw(Val((β,)), scalar ? only(slopes) : slopes))
 end
 
 function shared_block!(graph, α, β, data, σ, i, j, names, retained, blocks, eliminated)
@@ -628,6 +697,30 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
     end
     rows = centered_lines(x, y, selector)
     (rows === nothing || any(isnothing, rows)) && return false
+    if ga===nothing &&
+       gb!==nothing &&
+       β!==nothing &&
+       β.take &&
+       y isa Vector{Float64} &&
+       a isa Symbol &&
+       shared_column(graph, a, x)
+        data=slope_stats(rows)
+        if data!==nothing
+            shared_block!(
+                graph,
+                β,
+                a,
+                data,
+                σ,
+                i,
+                j,
+                names,
+                retained,
+                blocks,
+                eliminated,
+            ) && return true
+        end
+    end
     am, ac, da = α === nothing ? (1.0, 0.0, a) : (α.mult, α.shift, α.law)
     bm, bc, db = β === nothing ? (1.0, 0.0, something(b, 0.0)) : (β.mult, β.shift, β.law)
     stats = QuoteNode(rows)

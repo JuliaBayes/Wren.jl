@@ -5,7 +5,7 @@ using Random: Xoshiro
 using WrenCore
 using WrenDists
 using WrenOpt
-using WrenOpt: mean, cholesky, Symmetric, I, Diagonal
+using WrenOpt: mean, cholesky, Symmetric, I, Diagonal, diag
 import Enzyme, ForwardDiff, Mooncake, Reactant
 
 const IntegerPoisson = Poisson{Int}
@@ -1156,6 +1156,7 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
     include("conjugacy.jl")
     include("marginals.jl")
+    include("group_draws.jl")
     include("glm_draws.jl")
     include("crossed_counts.jl")
     include("shared_widths.jl")

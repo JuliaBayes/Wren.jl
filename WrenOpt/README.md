@@ -1024,6 +1024,10 @@ WrenOpt combines these means with the within-group regression and the Normal pri
 Groups with the same count can share a weight. Reconstruction draws the population coefficients jointly, then the intercepts.
 The hierarchical Radon example leaves two scales in NUTS. Use `marginalize(model, :alpha)` to retain the population coefficients.
 
+A shared intercept and varying slopes give the same calculation after rotating each group's observations along its predictor.
+The sum of squared predictor values replaces the group count. If all those values are zero, the group supplies no slope information.
+Its observations still inform the intercept. Reconstruction draws its slope from the conditional prior.
+
 For crossed effects such as `a[row] .+ b[column]`, the rule needs equal replication in every cell.
 Subtract the grand mean. Row contrasts now contain no column effects, and column contrasts contain no row effects.
 Only the grand mean couples the two families. WrenOpt integrates it once and keeps the remaining measurement error.
