@@ -208,7 +208,8 @@ function benchmark_direct(N, mu, x)
 end
 
 function checked_vecmodel(model, adtype, z, expected, expected_grad)
-    vm = VecModel(model, adtype)
+    lp_adtype = adtype isa AutoReactant ? adtype : nothing
+    vm = VecModel(model; lp=lp_adtype, lp_and_grad=adtype)
     value, grad = lp_and_grad(vm, z)
     @assert isapprox(lp(vm, z), expected; rtol=1e-8)
     @assert isapprox(value, expected; rtol=1e-8)

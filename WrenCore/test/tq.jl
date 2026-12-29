@@ -243,7 +243,7 @@ end
 
     @testset "track shorthands match their specs" begin
         model = tq_demo([1.0, 2.0])
-        vecmodel = VecModel(model, AutoForwardDiff())
+        vecmodel = VecModel(model; lp_and_grad=AutoForwardDiff())
         params = vector_parameters(vecmodel, StableRNG(468))
         shorthands_and_specs = [
             true => AllQuantities(),

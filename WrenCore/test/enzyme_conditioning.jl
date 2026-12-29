@@ -42,8 +42,8 @@ end
         for data in (data, view(data, :)), reduce_copies in (false, true)
             model = sequence(data)
             vm = VecModel(
-                model,
-                AutoEnzyme(; mode=Reverse);
+                model;
+                lp_and_grad=AutoEnzyme(; mode=Reverse),
                 latent_source=FromValues(values),
                 reduce_copies,
             )
@@ -80,8 +80,8 @@ Base.getindex(x::IndexOnly, i::Int) = x.data[i]
     )
     for model in models
         vm = VecModel(
-            model,
-            AutoEnzyme(; mode=Reverse);
+            model;
+            lp_and_grad=AutoEnzyme(; mode=Reverse),
             latent_source=FromValues(VarNamedTuple(theta=0.3)),
             reduce_copies=false,
         )

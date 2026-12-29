@@ -230,7 +230,7 @@ function bench(mod, pdb_name)
         _try() do
             # Benchmarked separately from the gradient, so that we still get a primal time
             # even if the gradient fails.
-            vecmodel = VecModel(wren_model, reactant)
+            vecmodel = VecModel(wren_model; lp=reactant)
             params = vecmodel.sample
             # Timed the same way as in `benchmark_model`.
             Wren.WrenCore._min_bench(() -> lp(vecmodel, params), 1).time

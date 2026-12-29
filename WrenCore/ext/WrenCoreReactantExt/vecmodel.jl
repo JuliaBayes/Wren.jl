@@ -1,11 +1,12 @@
 """
-    ReactantPrep
+    ReactantPrep(adtype, compiled)
 
-Stores the Reactant-compiled functions.
+Stores a Reactant-compiled function of the (device) parameter vector. This is used for both
+`lp` and `lp_and_grad`.
 """
-struct ReactantPrep{P,G}
-    primal::P
-    value_and_gradient::G
+struct ReactantPrep{A<:AutoReactant,F}
+    adtype::A
+    compiled::F
 end
 struct ValueAndGradientCallable{F,A}
     f::F
@@ -20,76 +21,60 @@ function (f::ValueAndGradientCallable)(params)
     result = Enzyme.gradient(_with_primal(f.adtype.mode), f.f, params)
     return result.val, only(result.derivs)
 end
-function WrenCore.VecModel(
-    model::WrenCore.Model,
-    adtype::AutoReactant;
-    latent_source::WrenCore.AbstractLatentSource=WrenCore.FromPrior(),
-    lp_function=WrenCore.logjoint_transformed,
-    parameter_space::WrenCore.AbstractParameterSpace=WrenCore.UnconstrainedSpace(),
-    # Reactant doesn't use `WrenCore.reduce_copies`, but we still need this kwarg
-    # to avoid a MethodError
-    reduce_copies::Bool=true,
-)
-    vecinfo, sample = WrenCore._prepare_vecmodel_info(model, latent_source, parameter_space)
+
+# The log-density function that is compiled by Reactant.
+function _reactant_lp_func(vm::WrenCore.VecModel)
     # Model arguments should be constant data, with only parameters traced. However,
     # untraced arrays make some matmuls very slow, so we convert all model arguments.
     # https://github.com/EnzymeAD/Reactant.jl/issues/3167
     # https://github.com/EnzymeAD/Reactant.jl/issues/3195
-    # Args and conditioned values are converted in one call so that aliasing relationships
-    # between them are preserved.
-    reactant_model = Reactant.to_rarray(model)
-
-    accs = WrenCore.AccumulatorTuple(
-        WrenCore.LogPriorAccumulator(),
-        WrenCore.LogJacobianAccumulator(),
-        WrenCore.LogLikelihoodAccumulator(),
-    )
-
-    lp_func = WrenCore._VecModelLP(
+    # The whole model is converted in one call so that aliasing relationships between args
+    # and conditioned values are preserved.
+    reactant_model = Reactant.to_rarray(vm.model)
+    return WrenCore._VecModelLP(
         reactant_model,
         # TODO(penelopeysm): We'll conservatively copy the model args here just like we do
         # with Enzyme. However, I'm unsure if Enzyme-MLIR requires it.
         WrenCore.EvalContext{true}(),
-        lp_function,
-        parameter_space,
-        vecinfo,
-        accs,
-    )
-
-    reactant_sample = Reactant.to_rarray(sample)
-    value_and_gradient_at = ValueAndGradientCallable(lp_func, adtype)
-    compiled_lp = Reactant.@compile lp_func(reactant_sample)
-    compiled_value_and_gradient = Reactant.@compile value_and_gradient_at(reactant_sample)
-    adprep = ReactantPrep(compiled_lp, compiled_value_and_gradient)
-
-    return WrenCore.VecModel(
-        model,
-        adtype,
-        lp_function,
-        parameter_space,
-        vecinfo,
-        accs,
-        length(sample),
-        lp_func,
-        adprep,
-        sample,
+        vm.lp_function,
+        vm.parameter_space,
+        vm.vecinfo,
+        vm.accs,
     )
 end
 
-const ReactantWrenModel = WrenCore.VecModel{M,A} where {M<:WrenCore.Model,A<:AutoReactant}
+function WrenCore._prepare_lp(adtype::AutoReactant, vm::WrenCore.VecModel)
+    lp_func = _reactant_lp_func(vm)
+    reactant_sample = Reactant.to_rarray(vm.sample)
+    return ReactantPrep(adtype, Reactant.@compile lp_func(reactant_sample))
+end
+function WrenCore._prepare_lp_and_grad(adtype::AutoReactant, vm::WrenCore.VecModel)
+    value_and_gradient_at = ValueAndGradientCallable(_reactant_lp_func(vm), adtype)
+    reactant_sample = Reactant.to_rarray(vm.sample)
+    return ReactantPrep(adtype, Reactant.@compile value_and_gradient_at(reactant_sample))
+end
+
 _to_host(x::Reactant.ConcreteRNumber{T}) where {T} = T(x)
-function WrenCore.lp(vecmodel::ReactantWrenModel, params::AbstractVector)
+function WrenCore._lp_impl(
+    p::ReactantPrep,
+    vecmodel::WrenCore.VecModel,
+    params::AbstractVector,
+)
     prepared_params = Reactant.to_rarray(convert(typeof(vecmodel.sample), params))
-    return _to_host(vecmodel.adprep.primal(prepared_params))
+    return _to_host(p.compiled(prepared_params))
 end
-function WrenCore.lp_and_grad(vecmodel::ReactantWrenModel, params::AbstractVector)
-    prepared_params = Reactant.to_rarray(convert(typeof(vecmodel.sample), params))
-    value, grad = vecmodel.adprep.value_and_gradient(prepared_params)
+function WrenCore._lp_and_grad_impl(
+    p::ReactantPrep,
+    ::WrenCore.VecModel,
+    params::AbstractVector,
+)
+    value, grad = p.compiled(Reactant.to_rarray(params))
     return _to_host(value), Array(grad)
 end
-function WrenCore.lp_and_grad!(
+function WrenCore._lp_and_grad_impl!(
     grad::AbstractVector,
-    vecmodel::ReactantWrenModel,
+    p::ReactantPrep,
+    vecmodel::WrenCore.VecModel,
     params::AbstractVector,
 )
     length(grad) == vecmodel.dimension || throw(
@@ -98,7 +83,7 @@ function WrenCore.lp_and_grad!(
             "received one of length $(length(grad)).",
         ),
     )
-    value, allocating_grad = WrenCore.lp_and_grad(vecmodel, params)
+    value, allocating_grad = WrenCore._lp_and_grad_impl(p, vecmodel, params)
     copyto!(grad, allocating_grad)
     return value, grad
 end

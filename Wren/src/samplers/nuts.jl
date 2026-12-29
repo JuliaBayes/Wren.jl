@@ -137,7 +137,9 @@ function nuts(
         t = time()
         print(stderr, "Doing AD preparation... ")
     end
-    vm_single = WrenCore.VecModel(model, adtype; reduce_copies, latent_source=source)
+    # DynamicHMC only uses `lp_and_grad`, so there's no need to prepare `lp`.
+    vm_single =
+        WrenCore.VecModel(model; lp_and_grad=adtype, reduce_copies, latent_source=source)
     if print_progress_statements
         println(stderr, "done in $(round(time() - t, digits=2)) seconds.")
         t = time()

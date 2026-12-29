@@ -65,7 +65,7 @@ end
 
 # Median time for one log-density-and-gradient evaluation.
 function grad_time(model, adtype)
-    vecmodel = VecModel(model, adtype)
+    vecmodel = VecModel(model; lp_and_grad=adtype)
     params = vecmodel.sample
     lp_and_grad(vecmodel, params) # warmup
     return median(@be lp_and_grad($vecmodel, $params)).time

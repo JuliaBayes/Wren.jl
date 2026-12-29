@@ -120,8 +120,9 @@ end
 # Lines describing the model and vectorised model, shared by both result types.
 function _model_lines(vecmodel::VecModel)
     lines = Pair{String,String}["model"=>string(vecmodel.model.name)]
-    if vecmodel.adtype !== nothing
-        push!(lines, "backend" => string(vecmodel.adtype))
+    adtype = _adtype(vecmodel.lp_and_grad_prep)
+    if adtype !== nothing
+        push!(lines, "backend" => string(adtype))
     end
     push!(lines, "n_params" => string(length(vecmodel.sample)))
     return lines
@@ -199,7 +200,8 @@ function test_ad(
     end
     atol, rtol = promote(atol, rtol)
 
-    vecmodel = VecModel(model, adtype; latent_source, lp_function, parameter_space)
+    vecmodel =
+        VecModel(model; lp_and_grad=adtype, latent_source, lp_function, parameter_space)
     params = vecmodel.sample
 
     lp_actual, grad_actual = lp_and_grad(vecmodel, params)
@@ -210,26 +212,19 @@ function test_ad(
     lp_expected, grad_expected = if reference isa WithExpectedResult
         reference.lp, reference.grad === nothing ? nothing : collect(reference.grad)
     else
-        # The expected lp is computed without any backend. This usually doesn't really
-        # need to be tested, except for Reactant where the computation graph is different.
-        no_ad_vecmodel = VecModel(
-            vecmodel.model,
-            nothing,
-            vecmodel.lp_function,
-            vecmodel.parameter_space,
-            vecmodel.vecinfo,
-            vecmodel.sample,
-        )
         ref_vecmodel = VecModel(
             vecmodel.model,
-            reference.adtype,
             vecmodel.lp_function,
             vecmodel.parameter_space,
             vecmodel.vecinfo,
-            vecmodel.sample,
+            vecmodel.sample;
+            lp_and_grad=reference.adtype,
         )
         _, grad = lp_and_grad(ref_vecmodel, params)
-        lp(no_ad_vecmodel, params), collect(grad)
+        # `lp` was not prepared, so the expected lp is computed without any backend. This
+        # usually doesn't really need to be tested, except for Reactant where the computation
+        # graph is different.
+        lp(ref_vecmodel, params), collect(grad)
     end
 
     lp_passed = _check_passed(lp_expected, lp_actual, atol, rtol)
@@ -328,8 +323,8 @@ function reduce_copies(
     end
 
     ref_vecmodel = VecModel(
-        model,
-        adtype;
+        model;
+        lp_and_grad=adtype,
         latent_source,
         lp_function,
         parameter_space,
@@ -347,11 +342,11 @@ function reduce_copies(
     return _reduce_copies(model) do trial
         trial_vecmodel = VecModel(
             trial,
-            adtype,
             ref_vecmodel.lp_function,
             ref_vecmodel.parameter_space,
             ref_vecmodel.vecinfo,
-            ref_vecmodel.sample,
+            ref_vecmodel.sample;
+            lp_and_grad=adtype,
         )
         return all(zip(points, expected)) do (params, (lp_expected, grad_expected))
             lp_actual, grad_actual = lp_and_collected_grad(trial_vecmodel, params)
@@ -455,8 +450,9 @@ function benchmark_model(
 )
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
-        model,
-        adtype;
+        model;
+        lp=_lp_adtype(adtype),
+        lp_and_grad=adtype,
         latent_source=FromValues(vnt_params),
         lp_function,
         parameter_space,

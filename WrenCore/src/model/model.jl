@@ -200,7 +200,7 @@ _copy_model_arg(model::Model) = _copy_for_thread(model)
 # the evaluation function, and the statements never change, so they are shared; the
 # arguments and conditioned values are deepcopied. The constructor's `_dealias` step is
 # skipped so that the copied arguments stay the same objects as those in `stackdict` (e.g.
-# a `VecModel`'s log-density function refers to the model's arguments too).
+# a `VecModel` prepared with compiled ReverseDiff refers to the same arguments twice).
 function Base.deepcopy_internal(model::Model, stackdict::IdDict)
     haskey(stackdict, model) && return stackdict[model]::typeof(model)
     copied = Model(

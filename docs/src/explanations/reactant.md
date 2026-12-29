@@ -284,15 +284,16 @@ Because this struct obeys the LogDensityProblems.jl interface, this does still a
     To do so, just call `nuts(model, ...; adtype=REACTANT_AD)`; the rest will be handled for you.
     (But please *do* read the 'limitations' section below.)
 
-To enable Reactant, you have to pass an `AutoReactant{<:AutoEnzyme}` as the second argument to `VecModel` (i.e., as the `AbstractADType` argument).
+To enable Reactant, you have to pass an `AutoReactant{<:AutoEnzyme}` as the `lp` and/or `lp_and_grad` keyword arguments to `VecModel`.
+Each of these is compiled separately, so if you only need one of the functions (for example, NUTS only needs `lp_and_grad`) you can save time by only specifying that one.
 Wren exports `REACTANT_AD` which is a convenient shorthand for `AutoReactant(DEFAULT_AD)`.
 Note that the first compilation can take a while as Reactant has to trace the model execution and generate code.
 
 ```@example reactant
-vm = VecModel(model, REACTANT_AD)
+vm = VecModel(model; lp=REACTANT_AD, lp_and_grad=REACTANT_AD)
 ```
 
-If you got this far, you should be able to call both `lp` and `lp_and_grad` on the `VecModel` object:
+If you got this far, you should be able to call both `lp` and `lp_and_grad` with Reactant on the `VecModel` object:
 
 ```@example reactant
 p = vector_parameters(vm)  # Draw random sample
@@ -306,7 +307,7 @@ res1 = lp_and_grad(vm, p)  # Evaluate log density and gradient with Reactant
 When using Reactant we recommend that you check the results against a non-Reactant implementation, to make sure that the results are consistent.
 
 ```@example reactant
-vm_base = VecModel(model, DEFAULT_AD) # For comparison.
+vm_base = VecModel(model; lp_and_grad=DEFAULT_AD) # For comparison.
 res2 = lp_and_grad(vm_base, p)
 (res1[1] ≈ res2[1], res1[2] ≈ res2[2])
 ```

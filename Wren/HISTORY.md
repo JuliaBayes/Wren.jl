@@ -2,6 +2,16 @@
 
 ## Breaking changes
 
+The interface of `VecModel` has been reworked.
+Instead of a single positional `adtype` argument, there are now separate `lp` and `lp_and_grad` keyword arguments, which specify how each of those functions should be prepared.
+For example, this means that you can compile only `lp_and_grad` with Reactant, without also compiling `lp`. (#480, #492)
+
+To migrate:
+
+  - `VecModel(model, AutoReactant(...))` -> `VecModel(model; lp=AutoReactant(...), lp_and_grad=AutoReactant(...))`
+  - `VecModel(model, adtype)` -> `VecModel(model; lp_and_grad=adtype)`
+  - `VecModel(model, nothing)` -> `VecModel(model)`
+
 `reduce_copies` is now internal and is no longer exported. (#482, #485)
 
 # 0.3.3

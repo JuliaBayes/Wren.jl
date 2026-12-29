@@ -32,7 +32,11 @@ using WrenCore
         ("vector indices", indexed_sites(i -> [i], (m, s) -> MvNormal([m], s)), identity),
     )
         initial = wrap(VarNamedTuple(; switch=1.0, x=[1.0, 2.0]))
-        vm = VecModel(model, AutoForwardDiff(); latent_source=FromValues(initial))
+        vm = VecModel(
+            model;
+            lp_and_grad=AutoForwardDiff(),
+            latent_source=FromValues(initial),
+        )
         @testset "switch=$switch" for switch in (1.0, -1.0)
             p = [switch, 1.0, 2.0]
             named = wrap(VarNamedTuple(; switch, x=[1.0, 2.0]))
@@ -71,7 +75,11 @@ using WrenCore
         model =
             indexed_parent(indexed_blocks(wrap_indices([1, 2, 3]), wrap_indices([4, 5, 6])))
         initial = VarNamedTuple(; a=[VarNamedTuple(; x=collect(1.0:6.0))])
-        vm = VecModel(model, AutoForwardDiff(); latent_source=FromValues(initial))
+        vm = VecModel(
+            model;
+            lp_and_grad=AutoForwardDiff(),
+            latent_source=FromValues(initial),
+        )
         p = vector_parameters(vm, initial)
         for (a, b) in (
             ([1, 2, 3], [4, 5, 6]),

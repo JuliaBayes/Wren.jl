@@ -10,7 +10,7 @@ using Enzyme: Enzyme, Reverse, Forward, set_runtime_activity
 @inline Enzyme.EnzymeRules.inactive(::typeof(WrenCore.target_transform), args...) = nothing
 
 """
-    _handle_enzyme(vm::VecModel{M,<:AutoEnzyme})
+    _handle_enzyme(prep::DIPrep{<:AutoEnzyme}, vm::VecModel)
 
 Handle Enzyme-specific quirks so that end users don't have to deal with it.
 
@@ -23,11 +23,14 @@ Specifically, this:
 - If Enzyme requires runtime activity, and `WrenCore.AUTO_RUNTIME_ACTIVITY[]` is true, then it
   will enable runtime activity (with a warning).
 """
-function WrenCore._handle_enzyme(vm::WrenCore.VecModel{M,<:DI.AutoEnzyme}) where {M<:Model}
+function WrenCore._handle_enzyme(
+    prep::WrenCore.DIPrep{<:DI.AutoEnzyme},
+    vm::WrenCore.VecModel,
+)
     err, bt = try
-        lp_and_grad(vm, vm.sample)
+        WrenCore._lp_and_grad_impl(prep, vm, vm.sample)
         # Successful
-        return vm
+        return prep
     catch e
         e, catch_backtrace()
     end
@@ -36,14 +39,7 @@ function WrenCore._handle_enzyme(vm::WrenCore.VecModel{M,<:DI.AutoEnzyme}) where
         if WrenCore.AUTO_RUNTIME_ACTIVITY[] === nothing
             @info "enabling Enzyme runtime activity for model $(vm.model.name)"
         end
-        return WrenCore.VecModel(
-            vm.model,
-            enable_runtime_activity(vm.adtype),
-            vm.lp_function,
-            vm.parameter_space,
-            vm.vecinfo,
-            vm.sample,
-        )
+        return WrenCore._prepare_lp_and_grad(enable_runtime_activity(prep.adtype), vm)
     end
     # Throw outside the `catch` block so that the error isn't shown with Enzyme's
     # internal stacktrace, or printed a second time as "caused by".

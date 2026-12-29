@@ -45,8 +45,8 @@ end
 """
     _VecModelLP
 
-Callable struct that is used for AD backends that require a closure (i.e. compiled ReverseDiff).
-This is equivalent to `_vecmodel_lp` but with the inactive arguments stored in the struct.
+Callable struct that is used for AD backends that require a closure (i.e. compiled
+ReverseDiff and Reactant). This is equivalent to `_vecmodel_lp` but with the inactive arguments stored in the struct.
 """
 struct _VecModelLP{
     M<:Model,
@@ -96,8 +96,9 @@ end
 
 """
     VecModel(
-        model::Model,
-        adtype::Union{ADTypes.AbstractADType,Nothing};
+        model::Model;
+        lp::Union{ADTypes.AutoReactant,Nothing}=nothing,
+        lp_and_grad::Union{ADTypes.AbstractADType,Nothing}=nothing,
         lp_function=logjoint_transformed,
         latent_source=FromPrior(),
         parameter_space=UnconstrainedSpace(),
@@ -141,9 +142,18 @@ since the mapping is invariant to the order in which the latent variables are en
 
 - `model::Model`: The model to vectorise.
 
-- `adtype::Union{ADTypes.AbstractADType,Nothing}`: The automatic differentiation backend to
-  use for gradient calculations. You can pass `nothing` to construct a log-density-only
-  model that is not capable of computing gradients.
+## Keyword arguments
+
+The first two keyword arguments specify how each function of the `VecModel` should be
+prepared. They are independent of each other, so you only need to prepare what you will use.
+
+- `lp::Union{ADTypes.AutoReactant,Nothing}`: How to prepare [`lp`](@ref). Pass an
+  `AutoReactant` to compile it with Reactant. If this is `nothing`, `lp` can still be called,
+  and evaluates the model as usual.
+
+- `lp_and_grad::Union{ADTypes.AbstractADType,Nothing}`: The automatic differentiation backend
+  to use for [`lp_and_grad`](@ref) and [`lp_and_grad!`](@ref). If this is `nothing`, calling
+  those functions will throw an error.
 
   In Wren, we recommend using reverse-mode Enzyme as the default backend as that offers the
   most performance. This can be specified with `AutoEnzyme(; mode=Reverse)` (these identifiers
@@ -155,7 +165,7 @@ since the mapping is invariant to the order in which the latent variables are en
   [DifferentiationInterface.jl](https://github.com/JuliaDiff/DifferentiationInterface.jl) so
   you can plug in any `AbstractADType`.
 
-## Keyword arguments
+The remaining keyword arguments apply to the `VecModel` as a whole:
 
 - `latent_source::AbstractLatentSource`: when preparing a `VecModel`, Wren requires
   information about the model's latent variables in order to construct the mapping from
@@ -193,121 +203,118 @@ since the mapping is invariant to the order in which the latent variables are en
 """
 struct VecModel{
     M<:Model,
-    A<:Union{DI.AbstractADType,Nothing},
+    # This comes early so that it's easy to dispatch on whether gradients are available.
+    GP,
+    LP,
     F,
     S<:AbstractParameterSpace,
     R<:VecInfo,
     AC<:AccumulatorTuple,
-    L<:_VecModelLP,
-    P,
     X<:AbstractVector,
 }
     model::M
-    adtype::A
     lp_function::F
     parameter_space::S
     vecinfo::R
     accs::AC
     dimension::Int
-    lp_func::L
-    adprep::P
     sample::X
+    # The preps determine how `lp` and `lp_and_grad(!)` are evaluated. `nothing` means that
+    # the function was not prepared.
+    lp_prep::LP
+    lp_and_grad_prep::GP
+
+    function VecModel(
+        model::M,
+        lp_function::F,
+        parameter_space::S,
+        vecinfo::R,
+        accs::AC,
+        sample::X,
+        lp_prep::LP,
+        lp_and_grad_prep::GP,
+    ) where {
+        M<:Model,
+        F,
+        S<:AbstractParameterSpace,
+        R<:VecInfo,
+        AC<:AccumulatorTuple,
+        X<:AbstractVector,
+        LP,
+        GP,
+    }
+        return new{M,GP,LP,F,S,R,AC,X}(
+            model,
+            lp_function,
+            parameter_space,
+            vecinfo,
+            accs,
+            length(sample),
+            sample,
+            lp_prep,
+            lp_and_grad_prep,
+        )
+    end
 end
 
 # This is the main constructor. All callers of VecModel should go through this constructor!
-#
-# Unlike in DynamicPPL, this has to be an outer constructor because the ReactantExt requires
-# access to the direct (generated) constructor.
 function VecModel(
-    model::M,
-    adtype::A,
-    lp_function::F,
-    parameter_space::S,
-    vecinfo::R,
-    params::X,
-) where {
-    M<:Model,
-    A<:Union{DI.AbstractADType,Nothing},
-    F,
-    S<:AbstractParameterSpace,
-    R<:VecInfo,
-    X<:AbstractVector,
-}
+    model::Model,
+    lp_function,
+    parameter_space::AbstractParameterSpace,
+    vecinfo::VecInfo,
+    sample::AbstractVector;
+    lp::Union{AutoReactant,Nothing}=nothing,
+    lp_and_grad::Union{DI.AbstractADType,Nothing}=nothing,
+)
     # TODO: make accs customisable
     accs = AccumulatorTuple(
         LogPriorAccumulator(),
         LogJacobianAccumulator(),
         LogLikelihoodAccumulator(),
     )
-    lp_func = _VecModelLP(
+    make_vm(lp_prep, lp_and_grad_prep) = VecModel(
         model,
-        # Safe to avoid the copy because for Enzyme (where the copy is needed) we will call
-        # `DI.prepare_gradient` with the correct EvalContext below.
-        EvalContext{false}(),
         lp_function,
         parameter_space,
         vecinfo,
         accs,
+        sample,
+        lp_prep,
+        lp_and_grad_prep,
     )
-    adprep = if adtype === nothing || adtype isa NoAutoDiff
-        nothing
-    elseif _use_closure(adtype)
-        # Compiled ReverseDiff mandates the closure, otherwise preparation is repeated on
-        # each evaluation.
-        DI.prepare_gradient(lp_func, adtype, params)
-    else
-        # Other AD backends can directly take multiple arguments, which can often be
-        # slightly better for performance.
-        DI.prepare_gradient(
-            _vecmodel_lp,
-            adtype,
-            params,
-            DI.Constant(model),
-            DI.Constant(_eval_context(adtype)),
-            DI.Constant(lp_function),
-            DI.Constant(parameter_space),
-            DI.Constant(vecinfo),
-            DI.Constant(accs),
-        )
-    end
-    vm = VecModel(
-        model,
-        adtype,
-        lp_function,
-        parameter_space,
-        vecinfo,
-        accs,
-        length(params),
-        lp_func,
-        adprep,
-        params,
+    unprepared = make_vm(nothing, nothing)
+    return make_vm(
+        _prepare_lp(lp, unprepared),
+        _prepare_lp_and_grad(lp_and_grad, unprepared),
     )
-    return _handle_enzyme(vm)
 end
 
 # Convenience constructor that calls the main one.
 function VecModel(
-    model::Model,
-    adtype::Union{DI.AbstractADType,Nothing};
+    model::Model;
+    lp::Union{AutoReactant,Nothing}=nothing,
+    lp_and_grad::Union{DI.AbstractADType,Nothing}=nothing,
     latent_source::AbstractLatentSource=FromPrior(),
     lp_function=logjoint_transformed,
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     reduce_copies::Bool=true,
 )
     model = if reduce_copies
-        WrenCore.reduce_copies(model, adtype; lp_function, latent_source, parameter_space)
+        WrenCore.reduce_copies(model, lp_and_grad; lp_function, latent_source, parameter_space)
     else
         model
     end
     vecinfo, sample = _prepare_vecmodel_info(model, latent_source, parameter_space)
-    return VecModel(model, adtype, lp_function, parameter_space, vecinfo, sample)
+    return VecModel(model, lp_function, parameter_space, vecinfo, sample; lp, lp_and_grad)
 end
 
 function Base.show(io::IO, ::MIME"text/plain", vm::VecModel)
     printstyled(io, "VecModel ", vm.model.name; bold=true)
     println(io)
     entries = Any[
-        "adtype"=>vm.adtype,
+        "lp"=>_adtype(vm.lp_prep),
+        "lp_and_grad"=>_adtype(vm.lp_and_grad_prep),
         "dimension"=>vm.dimension,
         "parameter space"=>vm.parameter_space,
         "model"=>vm.model,
@@ -349,28 +356,110 @@ _eval_context(::DI.AutoEnzyme) = EvalContext{true}()
 
 _copied_args(vm::VecModel) = _copied_args(vm.model)
 
-# overloaded in EnzymeExt as it depends on runtime activity error which isn't in Core
-_handle_enzyme(@nospecialize(vm::VecModel)) = vm
+"""
+    DIPrep(adtype, prep)
 
-# Create a copy of a VecModel with its own model arguments and a deepcopied adprep. This is
+Gradient preparation for backends that are called through DifferentiationInterface.
+"""
+struct DIPrep{A<:DI.AbstractADType,P}
+    adtype::A
+    prep::P
+end
+
+"""
+    DIClosurePrep(adtype, lp_func, prep)
+
+Like [`DIPrep`](@ref), but for backends that have to differentiate a closure (see
+[`_VecModelLP`](@ref)).
+"""
+struct DIClosurePrep{A<:DI.AbstractADType,F<:_VecModelLP,P}
+    adtype::A
+    lp_func::F
+    prep::P
+end
+
+# The adtype that was used to construct a prep.
+_adtype(::Nothing) = nothing
+_adtype(prep) = prep.adtype
+
+# Functions like `optimize` take a single `adtype` but also call `lp`. This gives the adtype
+# to prepare `lp` with: if gradients use Reactant, `lp` should too.
+_lp_adtype(adtype::AutoReactant) = adtype
+_lp_adtype(::Union{DI.AbstractADType,Nothing}) = nothing
+
+"""
+    _prepare_lp(adtype, vm::VecModel)
+
+Prepare `lp` for an unprepared `VecModel`. The result is stored in the `lp_prep` field, and
+is what `_lp_impl` dispatches on. The method for `AutoReactant` is in the Reactant extension.
+"""
+_prepare_lp(::Nothing, ::VecModel) = nothing
+function _prepare_lp(::DI.AbstractADType, ::VecModel)
+    throw(ArgumentError("Reactant must be loaded to prepare `lp` with `AutoReactant`."))
+end
+
+"""
+    _prepare_lp_and_grad(adtype, vm::VecModel)
+
+Prepare `lp_and_grad` and `lp_and_grad!` for an unprepared `VecModel`. The result is stored in
+the `lp_and_grad_prep` field, and is what `_lp_and_grad_impl` and `_lp_and_grad_impl!`
+dispatch on.
+"""
+_prepare_lp_and_grad(::Union{Nothing,NoAutoDiff}, ::VecModel) = nothing
+function _prepare_lp_and_grad(adtype::DI.AbstractADType, vm::VecModel)
+    prep = if _use_closure(adtype)
+        # Compiled ReverseDiff mandates the closure, otherwise preparation is repeated on
+        # each evaluation.
+        lp_func = _VecModelLP(
+            vm.model,
+            _eval_context(adtype),
+            vm.lp_function,
+            vm.parameter_space,
+            vm.vecinfo,
+            vm.accs,
+        )
+        DIClosurePrep(adtype, lp_func, DI.prepare_gradient(lp_func, adtype, vm.sample))
+    else
+        # Other AD backends can directly take multiple arguments, which can often be
+        # slightly better for performance.
+        di_prep = DI.prepare_gradient(
+            _vecmodel_lp,
+            adtype,
+            vm.sample,
+            _di_constants(adtype, vm)...,
+        )
+        DIPrep(adtype, di_prep)
+    end
+    return _handle_enzyme(prep, vm)
+end
+
+# The inactive arguments to `_vecmodel_lp`.
+@inline _di_constants(adtype::DI.AbstractADType, vm::VecModel) = (
+    DI.Constant(vm.model),
+    DI.Constant(_eval_context(adtype)),
+    DI.Constant(vm.lp_function),
+    DI.Constant(vm.parameter_space),
+    DI.Constant(vm.vecinfo),
+    DI.Constant(vm.accs),
+)
+
+# overloaded in EnzymeExt as it depends on runtime activity error which isn't in Core
+_handle_enzyme(prep, ::VecModel) = prep
+
+# Create a copy of a VecModel with its own model arguments and deepcopied preps. This is
 # necessary for multithreaded sampling because models may write into their arguments, and
 # AD preparation objects are not thread-safe.
 # https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading
 function _copy_for_thread(vm::VecModel)
-    model = _copy_for_thread(vm.model)
-    f = vm.lp_func
-    lp_func = _VecModelLP(model, f.ctx, f.lp_function, f.parameter_space, f.vecinfo, f.accs)
     return VecModel(
-        model,
-        vm.adtype,
+        _copy_for_thread(vm.model),
         vm.lp_function,
         vm.parameter_space,
         vm.vecinfo,
         vm.accs,
-        vm.dimension,
-        lp_func,
-        deepcopy(vm.adprep),
         copy(vm.sample),
+        deepcopy(vm.lp_prep),
+        deepcopy(vm.lp_and_grad_prep),
     )
 end
 
@@ -418,7 +507,21 @@ Calculate the log-density of `vecmodel` at `params`.
     into a latent variable (e.g. `x ~ MvNormal(...); x[1] += 1`) is therefore not
     supported: it may change `params` and give inconsistent results.
 """
-lp(vecmodel::VecModel, params::AbstractVector) = vecmodel.lp_func(params)
+lp(vecmodel::VecModel, params::AbstractVector) =
+    _lp_impl(vecmodel.lp_prep, vecmodel, params)
+
+function _lp_impl(::Nothing, vecmodel::VecModel, params::AbstractVector)
+    return _vecmodel_lp(
+        params,
+        vecmodel.model,
+        # Safe to avoid the copy because it is only needed when differentiating with Enzyme.
+        EvalContext{false}(),
+        vecmodel.lp_function,
+        vecmodel.parameter_space,
+        vecmodel.vecinfo,
+        vecmodel.accs,
+    )
+end
 
 """
     lp_and_grad(vecmodel::VecModel, params::AbstractVector)
@@ -433,30 +536,23 @@ Returns a tuple (log_density, grad) where `log_density` is the log-density of `v
 """
 function lp_and_grad(vecmodel::VecModel, params::AbstractVector)
     prepared_params = convert(typeof(vecmodel.sample), params)
-    return if _use_closure(vecmodel.adtype)
-        DI.value_and_gradient(
-            vecmodel.lp_func,
-            vecmodel.adprep,
-            vecmodel.adtype,
-            prepared_params,
-        )
-    else
-        DI.value_and_gradient(
-            _vecmodel_lp,
-            vecmodel.adprep,
-            vecmodel.adtype,
-            prepared_params,
-            DI.Constant(vecmodel.model),
-            DI.Constant(_eval_context(vecmodel.adtype)),
-            DI.Constant(vecmodel.lp_function),
-            DI.Constant(vecmodel.parameter_space),
-            DI.Constant(vecmodel.vecinfo),
-            DI.Constant(vecmodel.accs),
-        )
-    end
+    return _lp_and_grad_impl(vecmodel.lp_and_grad_prep, vecmodel, prepared_params)
 end
-function lp_and_grad(::VecModel{M,Nothing}, ::AbstractVector) where {M<:Model}
+
+function _lp_and_grad_impl(::Nothing, ::VecModel, ::AbstractVector)
     throw(ArgumentError("This VecModel was constructed without an AD backend."))
+end
+function _lp_and_grad_impl(p::DIPrep, vecmodel::VecModel, params::AbstractVector)
+    return DI.value_and_gradient(
+        _vecmodel_lp,
+        p.prep,
+        p.adtype,
+        params,
+        _di_constants(p.adtype, vecmodel)...,
+    )
+end
+function _lp_and_grad_impl(p::DIClosurePrep, ::VecModel, params::AbstractVector)
+    return DI.value_and_gradient(p.lp_func, p.prep, p.adtype, params)
 end
 
 """
@@ -472,36 +568,34 @@ into `grad`. Returns a tuple (log_density, grad).
 """
 function lp_and_grad!(grad::AbstractVector, vecmodel::VecModel, params::AbstractVector)
     prepared_params = convert(typeof(vecmodel.sample), params)
-    return if _use_closure(vecmodel.adtype)
-        DI.value_and_gradient!(
-            vecmodel.lp_func,
-            grad,
-            vecmodel.adprep,
-            vecmodel.adtype,
-            prepared_params,
-        )
-    else
-        DI.value_and_gradient!(
-            _vecmodel_lp,
-            grad,
-            vecmodel.adprep,
-            vecmodel.adtype,
-            prepared_params,
-            DI.Constant(vecmodel.model),
-            DI.Constant(_eval_context(vecmodel.adtype)),
-            DI.Constant(vecmodel.lp_function),
-            DI.Constant(vecmodel.parameter_space),
-            DI.Constant(vecmodel.vecinfo),
-            DI.Constant(vecmodel.accs),
-        )
-    end
+    return _lp_and_grad_impl!(grad, vecmodel.lp_and_grad_prep, vecmodel, prepared_params)
 end
-function lp_and_grad!(
-    ::AbstractVector,
-    ::VecModel{M,Nothing},
-    ::AbstractVector,
-) where {M<:Model}
+
+function _lp_and_grad_impl!(::AbstractVector, ::Nothing, ::VecModel, ::AbstractVector)
     throw(ArgumentError("This VecModel was constructed without an AD backend."))
+end
+function _lp_and_grad_impl!(
+    grad::AbstractVector,
+    p::DIPrep,
+    vecmodel::VecModel,
+    params::AbstractVector,
+)
+    return DI.value_and_gradient!(
+        _vecmodel_lp,
+        grad,
+        p.prep,
+        p.adtype,
+        params,
+        _di_constants(p.adtype, vecmodel)...,
+    )
+end
+function _lp_and_grad_impl!(
+    grad::AbstractVector,
+    p::DIClosurePrep,
+    ::VecModel,
+    params::AbstractVector,
+)
+    return DI.value_and_gradient!(p.lp_func, grad, p.prep, p.adtype, params)
 end
 
 """
@@ -510,9 +604,7 @@ end
 LogDensityProblems.LogDensityOrder{0} if the `VecModel` was constructed without an AD
 backend, and LogDensityProblems.LogDensityOrder{1} otherwise.
 """
-function LogDensityProblems.capabilities(
-    ::Type{<:VecModel{M,A}},
-) where {M<:Model,A<:Union{Nothing,NoAutoDiff}}
+function LogDensityProblems.capabilities(::Type{<:VecModel{M,Nothing}}) where {M<:Model}
     return LogDensityProblems.LogDensityOrder{0}()
 end
 function LogDensityProblems.capabilities(::Type{<:VecModel})

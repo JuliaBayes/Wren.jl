@@ -61,7 +61,7 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
             :prior,
             :trailing_likelihood,
         )
-        vm = VecModel(named_sites(), nothing; latent_source=FromValues(values))
+        vm = VecModel(named_sites(); latent_source=FromValues(values))
         x = vector_parameters(vm, values)
         @test lp(vm, x) ≈ logjoint(accs)
     end

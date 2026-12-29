@@ -29,8 +29,8 @@ function test_model_equivalence(
     @test llk1 ≈ llk2
 
     # Test vectorisation
-    vm1 = VecModel(model1, adtype)
-    vm2 = VecModel(model2, adtype)
+    vm1 = VecModel(model1; lp_and_grad=adtype)
+    vm2 = VecModel(model2; lp_and_grad=adtype)
     @test vm1.dimension == vm2.dimension
     vparams = vector_parameters(vm1, params)
     if adtype === nothing

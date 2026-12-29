@@ -175,12 +175,30 @@ end
         @wren function prep_model()
             x ~ Normal()
         end
-        vecmodel = VecModel(prep_model(), REACTANT_AD)
+        vecmodel = VecModel(prep_model(); lp=REACTANT_AD, lp_and_grad=REACTANT_AD)
         params = vector_parameters(vecmodel)
         @test lp(vecmodel, view(params, :)) isa Float64
         @test lp_and_grad(vecmodel, view(params, :)) isa Tuple{Float64,Vector{Float64}}
         @test lp(vecmodel, Fill(1.0, 1)) isa Float64
         @test lp_and_grad(vecmodel, Fill(1.0, 1)) isa Tuple{Float64,Vector{Float64}}
+    end
+
+    @testset "lp and lp_and_grad can be prepared separately" begin
+        @wren function separate_preps()
+            x ~ Normal()
+        end
+        params = [0.5]
+        expected = logdensityof(Normal(), 0.5)
+
+        vm_lp_only = VecModel(separate_preps(); lp=REACTANT_AD)
+        @test lp(vm_lp_only, params) ≈ expected
+        @test_throws ArgumentError lp_and_grad(vm_lp_only, params)
+
+        vm_grad_only = VecModel(separate_preps(); lp_and_grad=REACTANT_AD)
+        @test lp(vm_grad_only, params) ≈ expected
+        value, grad = lp_and_grad(vm_grad_only, params)
+        @test value ≈ expected
+        @test grad ≈ [-0.5]
     end
 
     @testset "lp without a backend can be traced" begin
@@ -192,7 +210,7 @@ end
                 @observe y ~ Normal(x)
             end
         end
-        vm = VecModel(traced_if_no_backend(2.0), nothing)
+        vm = VecModel(traced_if_no_backend(2.0))
         vm_lp(params) = lp(vm, params)
         lp_rx = @compile vm_lp(Reactant.to_rarray([1.0]))
         for x in [-2.0, 2.0]
@@ -214,8 +232,17 @@ end
         # we prepare the VecModel at a specific point
         for prep_x in [-1.0, 2.0]
             initial = FromValues(VarNamedTuple(x=prep_x))
-            vm_rx = VecModel(traced_if_again(2.0), REACTANT_AD; latent_source=initial)
-            vm_ref = VecModel(traced_if_again(2.0), REF_ADTYPE; latent_source=initial)
+            vm_rx = VecModel(
+                traced_if_again(2.0);
+                lp=REACTANT_AD,
+                lp_and_grad=REACTANT_AD,
+                latent_source=initial,
+            )
+            vm_ref = VecModel(
+                traced_if_again(2.0);
+                lp_and_grad=REF_ADTYPE,
+                latent_source=initial,
+            )
 
             # the lp/grad should match ForwardDiff regardless of which branch we take.
             for x in [-2.0, 2.0]
