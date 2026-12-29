@@ -26,7 +26,7 @@ using Test
     @testset "copies are independent" begin
         copied = WrenCore._copy_for_thread(vm)
         @test copied.model.args.x !== vm.model.args.x
-        @test copied.lp_func.model_args.x !== vm.lp_func.model_args.x
+        @test copied.lp_func.model.args.x !== vm.lp_func.model.args.x
         @test copied.model.evaluation_fn === vm.model.evaluation_fn
 
         outer = wraps_arg(writes_arg(zeros(n), zeros(n)))
@@ -37,7 +37,7 @@ using Test
         copied = deepcopy(vm)
         @test copied.model.args.x !== vm.model.args.x
         # The model and the log-density function must still share the copied arguments.
-        @test copied.lp_func.model_args.x === copied.model.args.x
+        @test copied.lp_func.model.args.x === copied.model.args.x
         @test copied.model.evaluation_fn === vm.model.evaluation_fn
         p = randn(Xoshiro(1), n)
         @test lp(copied, p) == lp(vm, p)

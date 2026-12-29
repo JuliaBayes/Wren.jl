@@ -183,6 +183,23 @@ end
         @test lp_and_grad(vecmodel, Fill(1.0, 1)) isa Tuple{Float64,Vector{Float64}}
     end
 
+    @testset "lp without a backend can be traced" begin
+        # The @trace is important: Reactant can't trace it inside the model's usual
+        # evaluation function, so this checks that the Reactant-compatible one is used.
+        @wren function traced_if_no_backend(y)
+            x ~ Normal()
+            @trace if x > 0
+                @observe y ~ Normal(x)
+            end
+        end
+        vm = VecModel(traced_if_no_backend(2.0), nothing)
+        vm_lp(params) = lp(vm, params)
+        lp_rx = @compile vm_lp(Reactant.to_rarray([1.0]))
+        for x in [-2.0, 2.0]
+            @test Float64(lp_rx(Reactant.to_rarray([x]))) ≈ lp(vm, [x])
+        end
+    end
+
     @testset "traced if is independent of VecModel preparation" begin
         # This model is already tested elsewhere in this file, but the point of this testset
         # is to additionally make sure that the result does not depend on the point at which

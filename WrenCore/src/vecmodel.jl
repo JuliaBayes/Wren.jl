@@ -49,20 +49,14 @@ Callable struct that is used for AD backends that require a closure (i.e. compil
 This is equivalent to `_vecmodel_lp` but with the inactive arguments stored in the struct.
 """
 struct _VecModelLP{
-    E,
-    A<:NamedTuple,
-    C<:NamedTuple,
-    CA<:Val,
+    M<:Model,
     X<:EvalContext,
     F,
     S<:AbstractParameterSpace,
     R<:VecInfo,
     AC<:AccumulatorTuple,
 }
-    evaluation_fn::E
-    model_args::A
-    conditioned::C
-    enzyme_copy_argnames::CA
+    model::M
     ctx::X
     lp_function::F
     parameter_space::S
@@ -72,10 +66,7 @@ end
 function (f::_VecModelLP)(params::AbstractVector)
     return _vecmodel_lp(
         params,
-        f.evaluation_fn,
-        f.model_args,
-        f.conditioned,
-        f.enzyme_copy_argnames,
+        f.model,
         f.ctx,
         f.lp_function,
         f.parameter_space,
@@ -91,10 +82,7 @@ The function that calculates the log-density at `params`.
 """
 function _vecmodel_lp(
     params::AbstractVector,
-    evaluation_fn,
-    model_args::NamedTuple,
-    conditioned::NamedTuple,
-    enzyme_copy_argnames::Val,
+    model::Model,
     ctx::EvalContext,
     lp_function,
     parameter_space::AbstractParameterSpace,
@@ -102,15 +90,7 @@ function _vecmodel_lp(
     accs::AccumulatorTuple,
 )
     source = FromVector(params, vecinfo)
-    _, accs = evaluation_fn(
-        source,
-        parameter_space,
-        accs,
-        model_args,
-        conditioned,
-        enzyme_copy_argnames,
-        ctx,
-    )
+    _, accs = evaluate(model, source, parameter_space, accs, ctx)
     return lp_function(accs)
 end
 
@@ -260,10 +240,7 @@ function VecModel(
         LogLikelihoodAccumulator(),
     )
     lp_func = _VecModelLP(
-        model.evaluation_fn,
-        model.args,
-        model.conditioned,
-        model.enzyme_copy_argnames,
+        model,
         # Safe to avoid the copy because for Enzyme (where the copy is needed) we will call
         # `DI.prepare_gradient` with the correct EvalContext below.
         EvalContext{false}(),
@@ -285,10 +262,7 @@ function VecModel(
             _vecmodel_lp,
             adtype,
             params,
-            DI.Constant(model.evaluation_fn),
-            DI.Constant(model.args),
-            DI.Constant(model.conditioned),
-            DI.Constant(model.enzyme_copy_argnames),
+            DI.Constant(model),
             DI.Constant(_eval_context(adtype)),
             DI.Constant(lp_function),
             DI.Constant(parameter_space),
@@ -385,17 +359,7 @@ _handle_enzyme(@nospecialize(vm::VecModel)) = vm
 function _copy_for_thread(vm::VecModel)
     model = _copy_for_thread(vm.model)
     f = vm.lp_func
-    lp_func = _VecModelLP(
-        model.evaluation_fn,
-        model.args,
-        model.conditioned,
-        model.enzyme_copy_argnames,
-        f.ctx,
-        f.lp_function,
-        f.parameter_space,
-        f.vecinfo,
-        f.accs,
-    )
+    lp_func = _VecModelLP(model, f.ctx, f.lp_function, f.parameter_space, f.vecinfo, f.accs)
     return VecModel(
         model,
         vm.adtype,
@@ -482,10 +446,7 @@ function lp_and_grad(vecmodel::VecModel, params::AbstractVector)
             vecmodel.adprep,
             vecmodel.adtype,
             prepared_params,
-            DI.Constant(vecmodel.model.evaluation_fn),
-            DI.Constant(vecmodel.model.args),
-            DI.Constant(vecmodel.model.conditioned),
-            DI.Constant(vecmodel.model.enzyme_copy_argnames),
+            DI.Constant(vecmodel.model),
             DI.Constant(_eval_context(vecmodel.adtype)),
             DI.Constant(vecmodel.lp_function),
             DI.Constant(vecmodel.parameter_space),
@@ -526,10 +487,7 @@ function lp_and_grad!(grad::AbstractVector, vecmodel::VecModel, params::Abstract
             vecmodel.adprep,
             vecmodel.adtype,
             prepared_params,
-            DI.Constant(vecmodel.model.evaluation_fn),
-            DI.Constant(vecmodel.model.args),
-            DI.Constant(vecmodel.model.conditioned),
-            DI.Constant(vecmodel.model.enzyme_copy_argnames),
+            DI.Constant(vecmodel.model),
             DI.Constant(_eval_context(vecmodel.adtype)),
             DI.Constant(vecmodel.lp_function),
             DI.Constant(vecmodel.parameter_space),
