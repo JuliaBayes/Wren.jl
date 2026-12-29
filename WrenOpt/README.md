@@ -897,6 +897,17 @@ Most proposals need no pass over the observations. A cubic expansion bounds the 
 When those bounds disagree on acceptance, WrenOpt computes the change from the original rows and uses the same uniform variate.
 Separation, an ill-conditioned design or a poor acceptance bound can rule out this method.
 
+#### Grouped Normal regression
+
+The [group sampler](src/group_draws.jl) can also draw the two unknown scales in a regression with varying intercepts and shared slopes.
+Write `σ` for the measurement error and `τ` for variation between groups.
+After the coefficients are integrated out, the design weights depend on the ratio `τ/σ`.
+Within each interval of ratios, the two endpoints bound the determinant and residual sum of squares.
+These bounds give a proposal for `σ²`. A Pareto tail covers arbitrarily large ratios.
+The acceptance test uses the actual ratio, both priors and the exact integrated likelihood.
+
+With [fixed group priors](src/county_draws.jl), a least squares fit supplies the proposal for the noise variance and all coefficients.
+
 ### Integrate out part of a model
 
 ```julia
