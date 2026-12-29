@@ -90,7 +90,9 @@ include("model/emit.jl")
 include("latents/vector.jl")
 include("accs/vectorised_params.jl")
 include("accs/vec_sample.jl")
-include("vecmodel.jl")
+include("vecmodel/lp.jl")
+include("vecmodel/lp_and_grad.jl")
+include("vecmodel/vecmodel.jl")
 include("initialization.jl")
 
 # User-facing interface
