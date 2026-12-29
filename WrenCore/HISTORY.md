@@ -1,3 +1,8 @@
+# Unreleased
+
+Fix excessive memory use when collecting matrix- or `NamedTuple`-valued parameters from a `VecModel`.
+Previously, each draw returned by e.g. `nuts` could hold a copy of the entire posterior. (#495)
+
 # 0.3.4
 
 Improve AD performance on submodels. (#486, #489, #490)

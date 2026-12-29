@@ -205,6 +205,66 @@ using Random: Xoshiro
             @test int_arg(z).args.z !== z
         end
     end
+
+    @testset "collected parameters are independent copies: $name" for (name, dist, get_array) in
+                                                                      (
+        ("vector", MvNormal(zeros(6), I), identity),
+        ("matrix", MatrixNormal(3, 2), identity),
+        (
+            "NamedTuple",
+            product_distribution((a=MvNormal(zeros(6), I), b=Normal())),
+            x -> x.a,
+        ),
+    )
+        @wren function mutates_latent(dist, get_array)
+            x ~ dist
+            get_array(x)[1] = 100.0
+        end
+        vm = VecModel(mutates_latent(dist, get_array), nothing)
+        # One column per draw, like the output of a sampler.
+        draws = zeros(length(vector_parameters(vm)), 1000)
+        params = parameters(vm, view(draws, :, 1))
+
+        @testset "later mutation in the model is not visible" begin
+            @test get_array(params[@vn(x)])[1] == 0.0
+        end
+        @testset "the other draws are not retained" begin
+            @test Base.summarysize(params) < sizeof(draws) / 10
+        end
+    end
+end
+
+# A distribution over vectors whose elements are not numbers.
+struct NestedVectors <: ContinuousMultivariateDistribution end
+Base.length(::NestedVectors) = 2
+Distributions._logpdf(::NestedVectors, ::AbstractVector) = 0.0
+
+@wren function mutates_nested_latent()
+    x ~ NestedVectors()
+    x[1][1] = 100.0
+end
+
+@testset "collected parameters are independent copies: view of non-numbers" begin
+    values = [[0.0] for _ in 1:1000]
+    latents = FromValues(VarNamedTuple(; x=view(values, 1:2)))
+    params = parameters(mutates_nested_latent(), latents)
+
+    @testset "later mutation in the model is not visible" begin
+        @test params[@vn(x)][1] == [0.0]
+    end
+    @testset "the rest of the parent array is not retained" begin
+        @test Base.summarysize(params) < Base.summarysize(values) / 10
+    end
+end
+
+@wren function wishart_latent()
+    x ~ Wishart(3, [1.0 0.0; 0.0 1.0])
+end
+
+@testset "collected parameters keep the type of the supplied value" begin
+    x = Distributions.PDMat([1.0 0.5; 0.5 1.0])
+    params = parameters(wishart_latent(), VarNamedTuple(; x))
+    @test params[@vn(x)] isa typeof(x)
 end
 
 # Mutable records still need a deep copy, preserving aliases between elements while
