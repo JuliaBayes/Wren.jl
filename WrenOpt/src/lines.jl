@@ -569,7 +569,7 @@ function shared_block!(graph, α, β, data, σ, i, j, names, retained, blocks, e
     return true
 end
 
-function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
+function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated; pool=true)
     (; scope, stmts) = graph
     (; D, args, idx, y) = obs
     D === WD.Normal && idx !== nothing && length(args) == 2 || return false
@@ -722,7 +722,7 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated)
     bm, bc, db = β === nothing ? (1.0, 0.0, something(b, 0.0)) : (β.mult, β.shift, β.law)
     stats = QuoteNode(rows)
     shared = all(e -> e === nothing || e.take, (α, β))
-    data = shared ? QuoteNode(repeated_lines(rows)) : stats
+    data = shared && pool ? QuoteNode(repeated_lines(rows)) : stats
     score =
         if shared &&
            length(data.value) == 1 &&
@@ -909,17 +909,22 @@ function parent_classes(rows, a, b)
     return (; total, residual, groups=collect(groups))
 end
 
+function parent_gram(groups, v, r, s, cost)
+    gram = zero(SVector{6,Float64})
+    for ((n, x, t), (count, (G, H, J))) in groups
+        det = v*(v+n*r+x*s) + t*r*s
+        gram += (v*G+r*H+s*J)/det
+        cost += count*log(det)
+    end
+    return gram, cost
+end
+
 function parent_fit(classes, rows, σ, a, τa, b, τb)
     if σ isa Float64 && τa isa Float64 && τb isa Float64 && !WD.within_compile()
         (; total, residual, groups) = classes
         v, r, s = σ^2, τa^2, τb^2
         cost = total*WD.log2π + (total-2length(rows))*log(v) + residual/v
-        gram = zero(SVector{6,Float64})
-        for ((n, x, t), (count, (G, H, J))) in groups
-            det = v*(v+n*r+x*s) + t*r*s
-            gram += (v*G+r*H+s*J)/det
-            cost += count*log(det)
-        end
+        gram, cost=parent_gram(groups, v, r, s, cost)
         aa, ab, bb, ay, by, yy = gram
         u = 1+aa
         w = 1+bb-ab^2/u
