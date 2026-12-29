@@ -14,6 +14,7 @@
             zeros(length(ref.sample)),
             randn(rng, length(ref.sample)),
             repeat([3.0, -1.0, 35.0, 1.0], k-1),
+            fill(-80.0, length(ref.sample)),
             repeat([80.0, -80.0, 0.0, 0.1], k-1),
             repeat([900.0, -900.0, 0.0, 0.1], k-1),
         )
@@ -24,7 +25,7 @@
             @test actual ≈ expected
             # At the uniform simplex the derivative vanishes. At ±900
             # the inverse map itself can produce a NaN derivative.
-            @test result ≈ gradient atol=1e-12 nans=true
+            @test result ≈ gradient atol=1e-12 nans=maximum(abs, z)>=900
         end
     end
 end

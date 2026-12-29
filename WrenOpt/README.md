@@ -705,9 +705,11 @@ For `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)`, each column is a draw. Wr
 Multinomial observations keep the original score for Float32 probabilities to preserve factorial rounding.
 
 For latent draws such as `@iid p ~ Dirichlet(α) size=n`, each column has its own simplex coordinates.
-The [native Float64 score](src/coordinates.jl) asks Plaice to restore all columns at once.
-It combines up to four stick lengths under one logarithm in the Jacobian.
-When any final stick is tiny, Plaice computes the full Jacobian to preserve reverse derivatives.
+The [native Float64 score](src/coordinates.jl) restores the columns into one matrix.
+With Plaice 0.1.8 or later, it computes both sides of each split from the same exponential.
+This retains the remaining probability even when the fraction taken rounds to one.
+Earlier releases clip the probabilities. WrenOpt uses their matrix transform and groups four Jacobian factors per logarithm.
+If a final stick is tiny, it leaves that Jacobian to Plaice to preserve reverse derivatives.
 With `α` written as `ones(k)`, each valid column contributes `loggamma(k)`.
 A sampled concentration that happens to equal one still needs its derivative, so it keeps the full prior score.
 

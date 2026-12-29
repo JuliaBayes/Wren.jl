@@ -140,7 +140,7 @@ struct Restore{D} <: Plaice.AbstractBijector
     dist::D
 end
 
-# Plaice can invert all columns at once. The general product transform
+# Restore the simplexes in one matrix. The general product transform
 # builds a separate vector for each simplex and then stacks the results.
 struct SimplexColumns{D,S,C}
     prior::D
@@ -190,22 +190,56 @@ function simplex_logjac(X)
     return jac
 end
 
+# At a stick with r entries left after it, let p=logistic(z-log(r)).
+# Its contribution is log(p)+r*log(1-p). Form both fractions from
+# exp(-abs(t)) so a tiny remaining mass survives even when p rounds to 1.
+function simplex_columns(Z)
+    k=size(Z, 1)+1
+    X=similar(Z, k, size(Z, 2))
+    centers=log.(Float64.((k-1):-1:1))
+    jac=0.0
+    @inbounds for j in axes(Z, 2)
+        rest=1.0
+        for i in axes(Z, 1)
+            t=Z[i, j]-centers[i]
+            e=exp(ifelse(t>=0, -t, t))
+            a=inv(1+e)
+            b=a*e
+            X[i, j]=rest*ifelse(t>=0, a, b)
+            rest*=ifelse(t>=0, b, a)
+            r=k-i
+            jac+=ifelse(t>=0, -r*t, t)-(r+1)*log1p(e)
+        end
+        X[k, j]=rest
+    end
+    return X, jac
+end
+
 function Plaice.with_logabsdet_jacobian(t::Restore{<:SimplexColumns}, z::AbstractVector)
     d = t.dist
-    shape = size(original_law(d))
+    law=original_law(d)
+    shape = size(law)
     f = Plaice.from_unconstrained_vec(d.prior)
+    if eltype(z)!==Float64 ||
+       WD.within_compile() ||
+       first(shape)<2 ||
+       f!==Plaice.inverse(Plaice.SimplexBijector())
+        return Plaice.with_logabsdet_jacobian(Plaice.from_unconstrained_vec(law), z)
+    end
     Z=reshape(z, first(shape)-1, prod(Base.tail(shape)))
-    if eltype(z)===Float64 &&
-       !WD.within_compile() &&
-       f===Plaice.inverse(Plaice.SimplexBijector())
+    # Plaice 0.1.8 switched from clipped to centered logit Jacobians.
+    # From 0.1.9 the single-simplex transform accepts only vectors.
+    @static if pkgversion(Plaice)>=v"0.1.8"
+        x, jac=simplex_columns(Z)
+    else
         x=f(Z)
         # Near a depleted stick, reverse derivatives cancel at the
         # scale of the reciprocal remainder. Preserve Plaice's order.
         if all(r->r>=sqrt(eps(Float64)), view(x, lastindex(x, 1), :))
             return reshape(x, shape), simplex_logjac(x)
         end
+        x, jac=Plaice.with_logabsdet_jacobian(f, Z)
     end
-    x, jac=Plaice.with_logabsdet_jacobian(f, Z)
     return reshape(x, shape), jac
 end
 
