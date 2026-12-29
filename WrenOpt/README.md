@@ -1255,6 +1255,20 @@ With longer documents present, `marginalize(model)` removes only columns with at
 The remaining columns keep their order. Reconstruction restores the original matrix.
 When all documents are short, the rule allows up to five observations and 126 count vectors per document.
 
+For long documents with many more words than documents, WrenOpt can instead [exchange the two axes](src/word_mixture.jl).
+Write `K` for topics, `M` for documents and `V` for words in the vocabulary. The priors use topic concentrations `α`
+and word concentrations `β`. Each topic must have positive concentration left over, `ρ[k] = sum(β) - M*α[k]`.
+The remaining concentration goes to one unobserved document.
+
+The smaller model uses log ratios for the topic proportions of each word and the document proportions of each topic.
+For every assignment of tokens, the change in Dirichlet normalizers depends only on the observed word and document totals.
+It enters the score once. This saves `V - M - K` coordinates. WrenOpt requires `V ≥ 2(M + K)` and two to eight topics.
+
+Reconstruction draws one independent unit-rate Gamma mass per word with shape `K*β[w] + count[w]`.
+Split each mass by topic and normalize each topic column to recover `φ`.
+Use the topic totals to weight the document proportions and normalize within each observed document to recover `θ`.
+Only `marginalize(model)` uses this change of variables. Explicit site requests keep their usual meaning.
+
 **Wide logistic regression.** For a tracked coefficient vector `b = z .* w` with independent standard Normal `z` and positive scales,
 `marginalize(model, :z)` can retain one coordinate per design row under the name `z`.
 Reconstruction draws the remaining directions conditional on the predictor.

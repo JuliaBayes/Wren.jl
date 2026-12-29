@@ -189,7 +189,8 @@ function mixture_marginal(model, graph, names)
     limit = maximum(t for t in 1:5 if binomial(k+t-1, t)<=126)
     depth = maximum(lengths)<=limit ? limit : 2
     keep = findall(>(depth), lengths)
-    length(keep)<m && (isempty(names) || isempty(keep)) || return nothing
+    isempty(names) && length(keep)==m && return word_marginal(model, graph, terms, lengths)
+    (isempty(names) || isempty(keep)) || return nothing
     short = [
         (; ids, words=permutedims(reduce(hcat, groups[ids]))) for t in 0:depth for
         ids in (findall(==(t), lengths),) if !isempty(ids)
