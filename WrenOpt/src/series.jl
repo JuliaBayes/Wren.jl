@@ -134,9 +134,9 @@ function series_path(scope, stmt, loop, output, previous)
     step = syntax(rhs)
     newstep = replace_lag(scope, step, name, t)
     same_code(newstep, step) && return nothing
-    args = copy(syntax(site.rhs).args)
     D = distribution(scope, site.rhs)
     D !== nothing && parentmodule(D) === WD || return nothing
+    args = copy(syntax(site.rhs).args)
     slot = findfirst(a -> indexed(a, idx) === name, args)
     slot === nothing && return nothing
     for j in 2:length(args)
@@ -363,9 +363,9 @@ function filtered_law(args...)
     return WD.Normal(fit.m, fit.s)
 end
 
-function series_marginal(model, names)
+function normal_series(model)
     original = original_statements(model)
-    length(names)<=1 && any(s->isexpr(s, :for, 2), original) || return nothing
+    any(s->isexpr(s, :for, 2), original) || return nothing
     stmts = filter(is_statement, original)
     if last(stmts) isa ReturnStatement
         simple_argument(pop!(stmts).expr) || return nothing
@@ -381,8 +381,17 @@ function series_marginal(model, names)
     loop===nothing && return nothing
     path = series_path(scope, last(stmts), loop, stmts, length(stmts)-1)
     path===nothing && return nothing
-    (; D, slot, args, init, t, data, name, newstep) = path
+    (; D, slot, args) = path
     D===WD.Normal && slot==2 && length(args)==3 || return nothing
+    return (; scope, stmts, prefix, loop, path)
+end
+
+function series_marginal(model, names)
+    length(names)<=1 || return nothing
+    terms = normal_series(model)
+    terms === nothing && return nothing
+    (; scope, stmts, prefix, loop, path) = terms
+    (; args, init, t, data, name, newstep) = path
     σ = args[3]
     sampled_scale(scope, σ) || positive_scale(fixed(scope, σ)) || return nothing
     for (i, p) in pairs(prefix)

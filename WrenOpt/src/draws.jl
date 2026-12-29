@@ -10,8 +10,7 @@ the parameters that need a sampler.
 """
 function posterior_draws(rng::WrenCore.AbstractRNG, model::Model, n::Integer)
     n >= 0 || throw(ArgumentError("expected a nonnegative draw count"))
-    graph = inference_sites(model; specialize=true)
-    plan = draw_plan(graph)
+    graph, plan = draw_setup(model)
     if plan === nothing
         # A conjugate scale can precede its coefficients in the posterior
         # even when the original model declares the coefficients first.
@@ -63,7 +62,16 @@ end
 
 # Rejection must cover the entire remaining target. An unrecognized reader,
 # an additional factor or a live prior parameter invalidates the envelope.
-draw_plan(model::Model) = draw_plan(inference_sites(model; specialize=true))
+function draw_setup(model)
+    # A recurrent assignment needs the same proof as a series marginal.
+    # The ordinary site analysis rejects writes through an index.
+    series = arma_draw_plan(model)
+    series === nothing || return nothing, series
+    graph = inference_sites(model; specialize=true)
+    return graph, draw_plan(graph)
+end
+
+draw_plan(model::Model) = last(draw_setup(model))
 function draw_plan(graph)
     (; scope, priors, stmts, data) = graph
     length(data) == 1 || return nothing

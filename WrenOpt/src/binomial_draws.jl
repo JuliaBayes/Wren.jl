@@ -93,11 +93,11 @@ function logit_peak(k, n)
 end
 
 # The Gamma prior is on precision. Include the Jacobian of 1/s².
-logit_prior(law::WD.HalfCauchy, s) = -log1p((s/law.σ)^2)
-logit_prior(law::WD.HalfNormal, s) = -(s/law.σ)^2/2
-logit_prior(law::WD.Exponential, s) = -s/law.θ
-logit_prior(law::WD.Uniform, s) = s<=law.b ? 0.0 : -Inf
-logit_prior(law::WD.Gamma, s) = s==0 ? -Inf : -(2*law.α+1)*log(s)-inv(law.θ*s^2)
+noise_kernel(law::WD.HalfCauchy, s) = -log1p((s/law.σ)^2)
+noise_kernel(law::WD.HalfNormal, s) = -(s/law.σ)^2/2
+noise_kernel(law::WD.Exponential, s) = -s/law.θ
+noise_kernel(law::WD.Uniform, s) = s<=law.b ? 0.0 : -Inf
+noise_kernel(law::WD.Gamma, s) = s==0 ? -Inf : -(2*law.α+1)*log(s)-inv(law.θ*s^2)
 logit_mode(law) = 0.0
 logit_mode(law::WD.Gamma) = sqrt(2/(law.θ*(2*law.α+1)))
 
@@ -201,7 +201,7 @@ end
 function logit_bin(p, l, r)
     groups=[logit_group(p, j, l, r) for j in eachindex(p.groups)]
     any(isnothing, groups) && return nothing
-    cap=logit_prior(p.law, clamp(logit_mode(p.law), l, r))
+    cap=noise_kernel(p.law, clamp(logit_mode(p.law), l, r))
     base=p.constant+log(r-l)
     mass=base+cap+sum(g->g.table.logmass, groups)
     # Under the lower masses the groups are independent. Bound the
@@ -213,7 +213,7 @@ function logit_bin(p, l, r)
         z2=sum(g->g.z2, groups)/length(p.y)
         loss=(sqrt(loss)+r*sqrt(z2)*norm(vec(sum(p.B; dims=2)) ./ p.sd))^2
     end
-    lower=base+min(logit_prior(p.law, l), logit_prior(p.law, r))
+    lower=base+min(noise_kernel(p.law, l), noise_kernel(p.law, r))
     lower+=sum(g->g.lower, groups)-loss/2
     return (; l, r, cap, groups, mass, lower)
 end
@@ -347,7 +347,7 @@ end
 function logit_tail_draw!(rng, p, a, z)
     (; rate, power, base, inside)=p.tail
     s=p.T*exp(-log1p(-rand(rng))/rate)
-    ratio=logit_prior(p.law, s)-base+power*log(s)
+    ratio=noise_kernel(p.law, s)-base+power*log(s)
     for (j, ids) in pairs(inside)
         for i in ids
             z[i]=log(proposal_gamma(rng, p.y[i]))-log(proposal_gamma(rng, p.N[i]-p.y[i]))
@@ -378,7 +378,7 @@ function propose(rng, model::BinomialDrawPlan)
         else
             b=p.bins[k]
             s=b.r-(b.r-b.l)*rand(rng)
-            ratio=logit_prior(p.law, s)-b.cap
+            ratio=noise_kernel(p.law, s)-b.cap
             for (j, g) in pairs(b.groups)
                 a[j], r=logit_group_draw!(rng, p, g, s, z)
                 ratio+=r

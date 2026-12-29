@@ -978,6 +978,19 @@ With independent Normal priors on the two population means and zero-centered hal
 the [joint proposal](src/parent_draws.jl) can cover both scale ratios at once.
 It uses finer intervals where the bounds are loose and leaves both tails unbounded.
 
+#### Autoregressive moving averages
+
+For an ARMA(1,1) series the next prediction uses the last observation and the last prediction error.
+At a fixed moving-average coefficient `θ`, the errors follow a regression in the intercept and autoregressive coefficient.
+The [ARMA sampler](src/arma_draws.jl) bounds that regression over short intervals of `θ`.
+It draws the noise variance and regression coefficients together, then checks the actual residuals.
+The first prediction can be the intercept `μ` or `μ + ϕ*μ`, where `ϕ` is the autoregressive coefficient.
+
+The three coefficients have Normal priors. The noise scale takes a zero-centered half-Normal or half-Cauchy prior.
+These priors allow `abs(θ) > 1`. In this region, tiny changes in the first error can grow exponentially.
+WrenOpt uses `1/θ` and a correction for the first error to evaluate proposals there.
+It declines the whole method if rounding draws to the original coordinates could spoil the score for appreciable posterior mass.
+
 #### Two-component mixtures
 
 Suppose `φ` contains two word distributions and each column of `θ` gives a document's topic proportions.
