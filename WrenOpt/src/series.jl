@@ -64,6 +64,13 @@ nonnegative_factors(xs...) = all(x -> x >= 0, xs)
     return -(δ * (δ / v) + log(v) + WD.log2π) / 2
 end
 
+const SERIES_SQUARES = gensym(:squares)
+
+# Match the shared-scale BatchedNormal, including squaring before division.
+@inline function batch_normal_score(ss, σ, n)
+    return -ss / (2 * abs2(σ)) - n * (log(σ) + WD.log2π / 2)
+end
+
 function series_path(scope, stmt, loop, output, previous)
     (; site, idx, y) = loop
     site isa Observe && y isa Vector{Float64} || return nothing
@@ -139,9 +146,7 @@ function stream_observations(scope, stmt, loop, output, previous)
         WrenExpr(:for, Any[header, WrenExpr(:block, Any[step, term])])
     body = transition_loop(update, score(t))
     guard = isexpr(T, :call) ? true : :($(!)($(WD.within_compile)()))
-    if stmt isa Batch && D === WD.Normal && slot == 2 && length(args) == 3
-        guard = :($guard && $wide_slope($(args[3])))
-    elseif D === WD.Normal && slot == 3 && calls(scope, newstep, sqrt, 1)
+    if D === WD.Normal && slot == 3 && calls(scope, newstep, sqrt, 1)
         variance = last(newstep.args)
         factors = Symbol[]
         next = variance_lag(scope, variance, name, factors)
@@ -159,6 +164,22 @@ function stream_observations(scope, stmt, loop, output, previous)
         end
     end
     reduced = WrenExpr(:block, Any[first_state, score(1), body])
+    if stmt isa Batch && D === WD.Normal && slot == 2 && length(args) in (2, 3)
+        σ = length(args) == 2 ? 1.0 : args[3]
+        guard = :($guard && $wide_slope($σ))
+        # Keep each state update and store conversion in order. Only the
+        # final sum of squares needs the common scale and normalizer.
+        ss = SERIES_SQUARES
+        square(i) = :($(abs2)($(-)($data[$i], $name)))
+        start = :($ss = $(square(1)))
+        add = :($ss = $(+)($ss, $(square(t))))
+        total =
+            AddLogLikelihood(site.name, :($batch_normal_score($ss, $σ, $(length(loop.y)))))
+        fast =
+            WrenExpr(:block, Any[first_state, start, transition_loop(update, add), total])
+        native = :($T === $Float64 && $σ isa $Float64 && $(!)($(WD.within_compile)()))
+        reduced = WrenExpr(:if, Any[native, fast, reduced])
+    end
     for i in (alloc, init, previous)
         output[i] = Rewrite(output[i], OtherStatement(nothing), scope, guard)
     end
