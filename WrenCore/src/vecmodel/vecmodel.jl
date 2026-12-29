@@ -94,7 +94,7 @@ end
     "A function from `AccumulatorTuple` to a single real-valued output, most often
     [`logjoint_transformed`](@ref). This defines the meaning of 'log-density' or
     'log-probability' for this `VecModel`."
-    lp_func::F
+    lp_function::F
     "The space in which the model was evaluated. This is usually
     [`UnconstrainedSpace`](@ref)."
     parameter_space::PS
@@ -150,7 +150,7 @@ Blah
 """
 function VecModel(
     model::Model;
-    lp_func=logjoint_transformed,
+    lp_function=logjoint_transformed,
     latent_source::AbstractLatentSource=FromPrior(),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     accs::AccumulatorTuple=DEFAULT_ACCS,
@@ -161,7 +161,7 @@ function VecModel(
     vecinfo, sample = _prepare_vecmodel_info(model, latent_source, parameter_space)
     return VecModel(;
         model=model,
-        lp_func=lp_func,
+        lp_function=lp_function,
         parameter_space=parameter_space,
         vecinfo=vecinfo,
         accs=accs,
@@ -173,7 +173,7 @@ function VecModel(
             lp_and_grad,
             reduce_copies,
             sample,
-            lp_func,
+            lp_function,
             parameter_space,
             vecinfo,
             accs,
@@ -209,7 +209,7 @@ function lp(vm::VecModel, x::AbstractVector)
         x,
         vm.lp_prep,
         vm.model,
-        vm.lp_func,
+        vm.lp_function,
         vm.parameter_space,
         vm.vecinfo,
         vm.accs,
@@ -229,7 +229,7 @@ function lp_and_grad(vm::VecModel, x::AbstractVector)
         x,
         vm.lp_and_grad_prep,
         vm.model,
-        vm.lp_func,
+        vm.lp_function,
         vm.parameter_space,
         vm.vecinfo,
         vm.accs,

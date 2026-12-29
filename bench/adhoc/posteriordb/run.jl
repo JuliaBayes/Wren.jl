@@ -7,7 +7,8 @@ if !all(==("--reactant"), ARGS)
     exit(1)
 end
 
-using Wren: Wren, VecModel, lp, lp_and_grad, benchmark_model, posteriordb_model
+using Wren:
+    Wren, VecModel, WithReactant, lp, lp_and_grad, benchmark_model, posteriordb_model
 # Loaded so that WrenCore can build the PosteriorDB models.
 using PosteriorDB: PosteriorDB
 using WrenDists: WrenDists
@@ -230,7 +231,7 @@ function bench(mod, pdb_name)
         _try() do
             # Benchmarked separately from the gradient, so that we still get a primal time
             # even if the gradient fails.
-            vecmodel = VecModel(wren_model, reactant)
+            vecmodel = VecModel(wren_model; lp=WithReactant())
             params = vecmodel.sample
             # Timed the same way as in `benchmark_model`.
             Wren.WrenCore._min_bench(() -> lp(vecmodel, params), 1).time

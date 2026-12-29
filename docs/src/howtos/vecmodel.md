@@ -34,14 +34,14 @@ Conceptually, vectorising a model requires two things:
 
 The latter is *technically* not mandatory, but in practice often desirable due to the fact that many inference algorithms work best in unconstrained space.
 
-Vectorisation is done with the `VecModel` constructor, which takes a model and an `ADTypes.AbstractADType` object, constructs the above mapping, and stores it.
-The latter allows you to calculate gradients of the log-density with respect to the vectorised parameters.
+Vectorisation is done with the `VecModel` constructor, which takes a model, constructs the above mapping, and stores it.
+You can also pass an `ADTypes.AbstractADType` as the `lp_and_grad` keyword argument, which allows you to calculate gradients of the log-density with respect to the vectorised parameters.
 
 ```@example vecmodel
 using Enzyme
 
 # DEFAULT_AD is AutoEnzyme(; mode=Reverse)).
-vecmodel = VecModel(model, Wren.DEFAULT_AD)
+vecmodel = VecModel(model; lp_and_grad=Wren.DEFAULT_AD)
 ```
 
 ## Automatic differentiation
@@ -65,10 +65,10 @@ All of the following are re-exported by Wren:
 You can also use `AutoReactant` to further accelerate the model evaluation using [Reactant.jl](https://enzymead.github.io/Reactant.jl/stable/).
 Please see the [Working with Reactant](@ref reactant) page for more information.
 
-If you are only interested in vectorisation and not AD, you can pass `nothing` as the second argument:
+If you are only interested in vectorisation and not AD, you can omit the `lp_and_grad` argument:
 
 ```@example vecmodel
-noad_vecmodel = VecModel(model, nothing)
+noad_vecmodel = VecModel(model)
 ```
 
 ## Interacting with `VecModel`
@@ -152,7 +152,7 @@ The easiest way to trigger this behaviour is if your model explicitly mutates ar
     @info x
 end
 
-vm = VecModel(with_mutation(), nothing)
+vm = VecModel(with_mutation())
 ```
 
 ```@example vecmodel

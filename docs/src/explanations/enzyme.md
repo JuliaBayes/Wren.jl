@@ -41,7 +41,7 @@ using WrenCore, Enzyme
 # Wren enables runtime activity automatically when it is needed, so we just
 # check whether the resulting VecModel's adtype has it turned on.
 function needs_runtime_activity(model)
-    vm = VecModel(model, DEFAULT_AD)
+    vm = VecModel(model; lp_and_grad=DEFAULT_AD)
     return Enzyme.runtime_activity(vm.adtype.mode)
 end
 ```
@@ -259,7 +259,7 @@ WrenCore._copied_args(new_model)
 This costs very little time compared to Enzyme's first compilation, and so in fact when constructing a `VecModel` with Enzyme, this will be done automatically:
 
 ```@example enzyme-copyargs
-vm = VecModel(model, DEFAULT_AD)
+vm = VecModel(model; lp_and_grad=DEFAULT_AD)
 WrenCore._copied_args(vm)
 ```
 
@@ -275,7 +275,7 @@ In general, parameter-dependent control flow already does not work well with vec
 However, if desired, the trial-and-error copy elision can be disabled with
 
 ```@example enzyme-copyargs
-vm = VecModel(model, DEFAULT_AD; reduce_copies=false)
+vm = VecModel(model; lp_and_grad=DEFAULT_AD, reduce_copies=false)
 WrenCore._copied_args(vm)
 ```
 

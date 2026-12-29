@@ -83,8 +83,9 @@ end
 
 function benchmark_pair(models, backend, seed)
     wren_model = WrenCore.VecModel(
-        models.wren,
-        backend.wren;
+        models.wren;
+        lp=backend.wren isa ADTypes.AutoReactant ? WrenCore.WithReactant() : nothing,
+        lp_and_grad=backend.wren,
         latent_source=WrenCore.FromPrior(Xoshiro(seed)),
     )
     # A bit hacky to extract the internal field, but it is a vector already in the right
@@ -95,8 +96,8 @@ function benchmark_pair(models, backend, seed)
 
     if backend.dppl === nothing
         reference = WrenCore.VecModel(
-            models.wren,
-            ADTypes.AutoForwardDiff();
+            models.wren;
+            lp_and_grad=ADTypes.AutoForwardDiff(),
             latent_source=FromPrior(Xoshiro(seed)),
         )
         reference_value, reference_grad = WrenCore.lp_and_grad(reference, params)

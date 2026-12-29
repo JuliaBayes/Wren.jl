@@ -25,7 +25,7 @@ end
             @wren function f()
                 x ~ Beta(2, 2)
             end
-            vm = VecModel(f(), nothing)
+            vm = VecModel(f())
             @test vm.parameter_space isa UnconstrainedSpace
             @test vm.lp_function == logjoint_transformed
             @test vm.sample isa AbstractVector{<:Real}
@@ -38,7 +38,7 @@ end
         @wren function f()
             x ~ Beta(2, 2)
         end
-        vm = VecModel(f(), DI.AutoForwardDiff())
+        vm = VecModel(f(); lp_and_grad=DI.AutoForwardDiff())
         y = vector_parameters(vm)
 
         @test LDP.capabilities(typeof(vm)) == LDP.LogDensityOrder{1}()
@@ -57,7 +57,7 @@ end
         model = f()
 
         for noad in (nothing, DI.ADTypes.NoAutoDiff())
-            vm = VecModel(model, noad)
+            vm = VecModel(model; lp_and_grad=noad)
             yvec = vector_parameters(vm)
             # Should still be able to calculate logp
             @test LDP.capabilities(typeof(vm)) == LDP.LogDensityOrder{0}()
@@ -77,7 +77,7 @@ end
         end
         model = fexp()
 
-        vm = VecModel(model, nothing)
+        vm = VecModel(model)
 
         x = @inferred vector_parameters(vm)
         @test x isa AbstractVector{<:Real}
@@ -106,21 +106,25 @@ end
     model = poisson_rate(3)
     initial = FromValues(VarNamedTuple(rate=1.5))
     x = [log(1.5)]
-    posterior = VecModel(model, DI.AutoForwardDiff(); latent_source=initial)
+    posterior = VecModel(model; lp_and_grad=DI.AutoForwardDiff(), latent_source=initial)
     value, gradient = LDP.logdensity_and_gradient(posterior, x)
     @test value ≈ 5log(1.5) - 3.0 - log(6.0)
     @test gradient ≈ [5 - 2 * 1.5]
-    @test LDP.logdensity(VecModel(model, nothing; latent_source=initial), x) ≈ value
+    @test LDP.logdensity(VecModel(model; latent_source=initial), x) ≈ value
 
-    map_density =
-        VecModel(model, DI.AutoForwardDiff(); latent_source=initial, lp_function=logjoint)
+    map_density = VecModel(
+        model;
+        lp_and_grad=DI.AutoForwardDiff(),
+        latent_source=initial,
+        lp_function=logjoint,
+    )
     value, gradient = LDP.logdensity_and_gradient(map_density, x)
     @test value ≈ 4log(1.5) - 3.0 - log(6.0)
     @test gradient ≈ [4 - 2 * 1.5]
 
     likelihood = VecModel(
-        model,
-        DI.AutoForwardDiff();
+        model;
+        lp_and_grad=DI.AutoForwardDiff(),
         latent_source=initial,
         lp_function=loglikelihood,
     )

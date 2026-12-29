@@ -21,7 +21,7 @@ using Test
     end
 
     n = 1000
-    vm = VecModel(writes_arg(zeros(n), zeros(n)), AutoForwardDiff())
+    vm = VecModel(writes_arg(zeros(n), zeros(n)); lp_and_grad=AutoForwardDiff())
 
     @testset "copies are independent" begin
         copied = WrenCore._copy_for_thread(vm)

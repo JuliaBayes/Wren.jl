@@ -28,7 +28,7 @@ function impl_lp_and_grad(
     ::AbstractVector, # x
     ::Nothing, # lp_and_grad_prep
     ::Model, # model
-    ::Any, # lp_func
+    ::Any, # lp_function
     ::AbstractParameterSpace, # parameter_space
     ::VecInfo, # vecinfo
     ::AccumulatorTuple, # accs
@@ -51,7 +51,7 @@ function prep_lp_and_grad(
     adtype::DI.AbstractADType,
     reduce_copies::Bool,
     sample::AbstractVector,
-    lp_func::Any,
+    lp_function::Any,
     parameter_space::AbstractParameterSpace,
     vecinfo::VecInfo,
     accs::AccumulatorTuple,
@@ -63,7 +63,7 @@ function prep_lp_and_grad(
         adtype,
         sample,
         DI.Constant(model),
-        DI.Constant(lp_func),
+        DI.Constant(lp_function),
         DI.Constant(parameter_space),
         DI.Constant(vecinfo),
         DI.Constant(accs),
@@ -75,7 +75,7 @@ function impl_lp_and_grad(
     x::AbstractVector,
     lp_and_grad_prep::DILpAndGradPrep,
     model::Model,
-    lp_func::Any,
+    lp_function::Any,
     parameter_space::AbstractParameterSpace,
     vecinfo::VecInfo,
     accs::AccumulatorTuple,
@@ -87,7 +87,7 @@ function impl_lp_and_grad(
         adtype,
         x,
         DI.Constant(model),
-        DI.Constant(lp_func),
+        DI.Constant(lp_function),
         DI.Constant(parameter_space),
         DI.Constant(vecinfo),
         DI.Constant(accs),
@@ -100,7 +100,7 @@ end
 struct LpAndGradClosure{M,E,L,P,V,A}
     model::M
     eval_context::E
-    lp_func::L
+    lp_function::L
     parameter_space::P
     vecinfo::V
     accs::A
@@ -108,7 +108,7 @@ end
 (l::LpAndGradClosure)(x) = vectorised_lp(
     x,
     l.model,
-    l.lp_func,
+    l.lp_function,
     l.parameter_space,
     l.vecinfo,
     l.accs,
@@ -124,7 +124,7 @@ function prep_lp_and_grad(
     adtype::DI.AutoReverseDiff{true},
     ::Bool, # reduce_copies - irrelevant for ReverseDiff
     sample::AbstractVector,
-    lp_func::Any,
+    lp_function::Any,
     parameter_space::AbstractParameterSpace,
     vecinfo::VecInfo,
     accs::AccumulatorTuple,
@@ -134,7 +134,7 @@ function prep_lp_and_grad(
     closure = LpAndGradClosure(
         model,
         _eval_context(adtype),
-        lp_func,
+        lp_function,
         parameter_space,
         vecinfo,
         accs,

@@ -175,7 +175,7 @@ end
         @wren function prep_model()
             x ~ Normal()
         end
-        vecmodel = VecModel(prep_model(), REACTANT_AD)
+        vecmodel = VecModel(prep_model(); lp=WithReactant(), lp_and_grad=REACTANT_AD)
         params = vector_parameters(vecmodel)
         @test lp(vecmodel, view(params, :)) isa Float64
         @test lp_and_grad(vecmodel, view(params, :)) isa Tuple{Float64,Vector{Float64}}
@@ -197,8 +197,17 @@ end
         # we prepare the VecModel at a specific point
         for prep_x in [-1.0, 2.0]
             initial = FromValues(VarNamedTuple(x=prep_x))
-            vm_rx = VecModel(traced_if_again(2.0), REACTANT_AD; latent_source=initial)
-            vm_ref = VecModel(traced_if_again(2.0), REF_ADTYPE; latent_source=initial)
+            vm_rx = VecModel(
+                traced_if_again(2.0);
+                lp=WithReactant(),
+                lp_and_grad=REACTANT_AD,
+                latent_source=initial,
+            )
+            vm_ref = VecModel(
+                traced_if_again(2.0);
+                lp_and_grad=REF_ADTYPE,
+                latent_source=initial,
+            )
 
             # the lp/grad should match ForwardDiff regardless of which branch we take.
             for x in [-2.0, 2.0]

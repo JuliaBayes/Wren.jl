@@ -3,7 +3,7 @@
 function vectorised_lp(
     x::AbstractVector,
     model::Model,
-    lp_func,
+    lp_function,
     parameter_space::AbstractParameterSpace,
     vecinfo::VecInfo,
     accs::AccumulatorTuple,
@@ -20,7 +20,7 @@ function vectorised_lp(
         model.enzyme_copy_argnames,
         eval_context,
     )
-    return lp_func(accs)
+    return lp_function(accs)
 end
 
 prep_lp(::Model, nothing) = nothing
@@ -29,7 +29,7 @@ prep_lp(::Model, nothing) = nothing
     x::AbstractVector,
     ::Nothing, # lp_prep
     model::Model,
-    lp_func,
+    lp_function,
     parameter_space::AbstractParameterSpace,
     vecinfo::VecInfo,
     accs::AccumulatorTuple,
@@ -37,7 +37,7 @@ prep_lp(::Model, nothing) = nothing
     return vectorised_lp(
         x,
         model,
-        lp_func,
+        lp_function,
         parameter_space,
         vecinfo,
         accs,

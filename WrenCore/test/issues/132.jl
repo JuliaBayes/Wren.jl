@@ -15,7 +15,7 @@ using WrenCore, WrenDists, Enzyme, Test
         end
     end
     model = outer(inner(11), zeros(Int, 10)) | (; cases=rand(1:20, 10))
-    @test VecModel(model, WrenCore.DEFAULT_AD) isa Any
+    @test VecModel(model; lp_and_grad=WrenCore.DEFAULT_AD) isa Any
 end
 
 end

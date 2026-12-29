@@ -98,7 +98,7 @@ using Random: Xoshiro
             AutoEnzyme(; mode=Forward),
             AutoEnzyme(; mode=Reverse),
         )
-            vm = VecModel(model, adtype)
+            vm = VecModel(model; lp_and_grad=adtype)
 
             x_orig = vm.model.args.x[1]
             params = vector_parameters(vm)
@@ -136,13 +136,13 @@ using Random: Xoshiro
         model = f_redundant_copy(Y)
 
         # Test that without `reduce_copies`, the copy is performed.
-        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=false)
+        vm = VecModel(model; lp_and_grad=WrenCore.DEFAULT_AD, reduce_copies=false)
         params = vector_parameters(vm)
         bm = @b lp_and_grad($vm, $params)
         @test bm.bytes >= sizeof(Y)
 
         # Test that with `reduce_copies`, the copy is elided.
-        vm = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=true)
+        vm = VecModel(model; lp_and_grad=WrenCore.DEFAULT_AD, reduce_copies=true)
         bm = @b lp_and_grad($vm, $params)
         @info bm.bytes
         @test bm.bytes < sizeof(Y)

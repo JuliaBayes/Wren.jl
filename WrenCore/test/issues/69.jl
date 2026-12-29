@@ -20,11 +20,12 @@ using DifferentiationInterface
     x, y = randn(N), randn(N)
     model = f(x, y, N)
 
-    vm_fd = VecModel(model, AutoFiniteDifferences(; fdm=central_fdm(5, 1)))
+    vm_fd = VecModel(model; lp_and_grad=AutoFiniteDifferences(; fdm=central_fdm(5, 1)))
 
     # Make sure that `reduce_copies` doesn't jeopardise correctness.
     for reduce_copies in (true, false)
-        vm_enz = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=reduce_copies)
+        vm_enz =
+            VecModel(model; lp_and_grad=WrenCore.DEFAULT_AD, reduce_copies=reduce_copies)
 
         for i in 1:5
             params = vector_parameters(vm_enz)
@@ -45,7 +46,7 @@ using DifferentiationInterface
         # intentional behaviour in Enzyme, I think this should be reasonably reliable to
         # keep.
         model_nocopy = WrenCore._with_copied_args(model, ())
-        vm_nocopy = VecModel(model_nocopy, WrenCore.DEFAULT_AD)
+        vm_nocopy = VecModel(model_nocopy; lp_and_grad=WrenCore.DEFAULT_AD)
         params = vector_parameters(vm_nocopy)
 
         _, grad_nocopy = lp_and_grad(vm_nocopy, params)

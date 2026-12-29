@@ -199,7 +199,8 @@ function test_ad(
     end
     atol, rtol = promote(atol, rtol)
 
-    vecmodel = VecModel(model, adtype; latent_source, lp_function, parameter_space)
+    vecmodel =
+        VecModel(model; lp_and_grad=adtype, latent_source, lp_function, parameter_space)
     params = vecmodel.sample
 
     lp_actual, grad_actual = lp_and_grad(vecmodel, params)
@@ -328,8 +329,8 @@ function reduce_copies(
     end
 
     ref_vecmodel = VecModel(
-        model,
-        adtype;
+        model;
+        lp_and_grad=adtype,
         latent_source,
         lp_function,
         parameter_space,
@@ -455,8 +456,9 @@ function benchmark_model(
 )
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
-        model,
-        adtype;
+        model;
+        lp=adtype isa AutoReactant ? WithReactant() : nothing,
+        lp_and_grad=adtype,
         latent_source=FromValues(vnt_params),
         lp_function,
         parameter_space,
