@@ -29,6 +29,21 @@
     @test abs(mean(abs2, residuals)-1)<5sqrt(2/length(draws))
     @test_throws ArgumentError posterior_draws(Xoshiro(23), regression(X, ones(12)), 1)
 
+    @wren function unknown_scale(X, y)
+        @iid b ~ Flat() size=size(X, 2)
+        σ ~ PositiveFlat()
+        μ = X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    m=unknown_scale(X, y)
+    draw=only(posterior_draws(Xoshiro(33), m, 1))
+    expected=parameters(posterior(m), Xoshiro(33))
+    @test keys(NamedTuple(draw)) == (:b, :σ)
+    @test draw[@vn(σ)] == expected[@vn(σ)]
+    @test draw[@vn(b)] == expected[@vn(b)]
+
     @wren function location(X, y)
         @iid b ~ Normal(0.25, 1.5) size=size(X, 2)
         a ~ TDist(4.0, 1.0, 3.0)

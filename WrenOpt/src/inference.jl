@@ -214,10 +214,11 @@ Build a Wren model whose prior is the normalized joint posterior at the
 current observations. Draw with `parameters(posterior(model), rng)`.
 Throw `ArgumentError` if any factor cannot be accounted for exactly.
 """
-function posterior(model::Model)
-    graph = inference_sites(model)
+posterior(model::Model) = posterior_model(model, inference_sites(model))
+
+function posterior_model(model, graph)
     (; stmts, priors, data) = graph
-    any(s -> s isa AddLogLikelihood, stmts) &&
+    any(s -> s isa AddLogLikelihood || latent_observation(s, priors), stmts) &&
         throw(ArgumentError("unmatched likelihood term"))
     result = copy(stmts)
     remaining = Set(keys(data))

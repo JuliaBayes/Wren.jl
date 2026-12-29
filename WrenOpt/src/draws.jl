@@ -10,10 +10,14 @@ the parameters that need a sampler.
 """
 function posterior_draws(rng::WrenCore.AbstractRNG, model::Model, n::Integer)
     n >= 0 || throw(ArgumentError("expected a nonnegative draw count"))
-    plan = draw_plan(model)
+    graph = inference_sites(model; specialize=true)
+    plan = draw_plan(graph)
     if plan === nothing
-        post = posterior(model)
-        return [WrenCore.parameters(post, rng) for _ in 1:n]
+        # A conjugate scale can precede its coefficients in the posterior
+        # even when the original model declares the coefficients first.
+        post = posterior_model(model, graph)
+        order = source_order(graph.priors)
+        return [ordered_draw(order, WrenCore.parameters(post, rng)) for _ in 1:n]
     end
     return independent_draws(rng, model, plan, n)
 end
@@ -59,8 +63,8 @@ end
 
 # Rejection must cover the entire remaining target. An unrecognized reader,
 # an additional factor or a live prior parameter invalidates the envelope.
-function draw_plan(model)
-    graph = inference_sites(model; specialize=true)
+draw_plan(model::Model) = draw_plan(inference_sites(model; specialize=true))
+function draw_plan(graph)
     (; scope, priors, stmts, data) = graph
     length(data) == 1 || return nothing
     any(s -> s isa AddLogLikelihood || latent_observation(s, priors), stmts) &&
