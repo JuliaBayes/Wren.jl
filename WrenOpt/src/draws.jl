@@ -2,8 +2,9 @@
     posterior_draws(rng, model, n)
 
 Return a vector of `n` independent parameter draws given the current observations.
-Use the normalized conjugate posterior when available. Some Gaussian models also
-admit direct simulation by rejection without a known normalizing constant.
+Use the normalized conjugate posterior when available. For some Gaussian,
+logistic and Poisson regressions, rejection sampling also gives independent
+draws without a known normalizing constant.
 Throw `ArgumentError` when neither method applies. Use `marginalize` to retain
 the parameters that need a sampler.
 """
@@ -14,11 +15,21 @@ function posterior_draws(rng::WrenCore.AbstractRNG, model::Model, n::Integer)
         post = posterior(model)
         return [WrenCore.parameters(post, rng) for _ in 1:n]
     end
+    return independent_draws(rng, model, plan, n)
+end
+
+function independent_draws(rng, model::Model, plan, n)
     return independent_draws(rng, marginalize(model).reconstruct, plan, n)
 end
 
-function independent_draws(rng, restore, plan, n)
+function independent_draws(rng, restore::Reconstruction, plan, n)
     return [direct_parameters(restore, rng, plan) for _ in 1:n]
+end
+
+# These proposals already supply every parameter in source order.
+abstract type JointProposal end
+function independent_draws(rng, model::Model, plan::JointProposal, n)
+    return [propose(rng, plan) for _ in 1:n]
 end
 
 named_draw(::Val{names}, xs...) where {names} =
@@ -44,13 +55,16 @@ end
 function draw_plan(model)
     graph = inference_sites(model; specialize=true)
     (; scope, priors, stmts, data) = graph
-    length(data) == 1 && length(priors) in (2, 3) || return nothing
+    length(data) == 1 || return nothing
     any(s -> s isa AddLogLikelihood || latent_observation(s, priors), stmts) &&
         return nothing
     i, obs = only(data)
     (; idx, args, y) = obs
+    obs.D in (WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog) &&
+        return glm_draw_plan(graph, i, obs)
     obs.D === WD.Normal && idx !== nothing && length(args) == 2 && all(isfinite, y) ||
         return nothing
+    length(priors) in (2, 3) || return nothing
     alias = indexed(first(args), idx)
     alias isa Symbol || return nothing
     if !haskey(priors, last(args))

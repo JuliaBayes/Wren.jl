@@ -414,8 +414,11 @@ A match reuses the compiled code. Each fit retains its own data. Changing which 
 **Treat input data as read-only.** Optimize the original model again after changing data, conditioning or a conversion.
 Chain copies, deep copies and device transfers keep the summaries and sampler coordinates.
 Calling `condition` or `decondition` restores the original statements and evaluator together.
-When a parent supplies observations to a separately optimized child, Wren evaluates the original child.
-Optimize the conditioned parent to specialize the whole model.
+When a parent supplies observations to a separately optimized child, Wren selects the original child.
+Optimize the conditioned parent to prepare a summary for each use of the child.
+For example, two groups can share a model argument but observe different arrays.
+Each group gets its own sufficient statistics. A sampled parent argument stays live.
+WrenOpt skips this step if a child could change another group's data.
 
 Time setup separately. Saving 10 µs per gradient recovers 5 ms of setup in 500 calls.
 Measure on your backend and data sizes. Transfers or other model terms can dominate the cost.
@@ -861,9 +864,38 @@ WrenOpt draws that scale from its half-Cauchy prior and uses the marginal likeli
 The observation errors and the prior on the mean determine a fixed covariance.
 Adding the squared scale shifts all its eigenvalues by the same amount, so one factorization serves every proposal.
 
-The sampler requires a bound over the full support and a lower bound of 1% on average acceptance.
-If neither direct method applies, `posterior_draws` throws `ArgumentError`. Try `marginalize` and sample the remaining parameters.
+Each rejection sampler requires a bound over the full support and a lower bound of 1% on average acceptance.
+If no direct method applies, `posterior_draws` throws `ArgumentError`. Try `marginalize` and sample the remaining parameters.
 Use `posterior` when you need a model that scores the normalized posterior.
+
+#### Logistic and Poisson regression
+
+For example, a logistic regression can have a proper posterior even with flat priors.
+
+```julia
+@wren function votes(X, y)
+    a ~ Flat()
+    @iid b ~ Flat() size=size(X, 2)
+    η = a .+ X*b
+    @batch for i in eachindex(y)
+        @observe y[i] ~ BernoulliLogit(η[i])
+    end
+end
+
+X = reshape([zeros(80); ones(80)], :, 1)
+y = repeat([1, 0, 0, 0], 20)
+draws = posterior_draws(Xoshiro(42), votes(X, [y; 1 .- y]), 1_000)
+```
+
+The [regression sampler](src/glm_draws.jl) supports small fixed designs with Bernoulli or Binomial logits and Poisson log rates.
+Each of the 16 or fewer coefficients needs a fixed Normal, flat or bounded uniform prior.
+WrenOpt finds a center near the mode and uses the local curvature to rescale the coefficients.
+In these coordinates, a bound on how fast the curvature can change gives a proposal with exponential tails.
+The center only helps choose the proposal. The acceptance test corrects for the full posterior.
+
+Most proposals need no pass over the observations. A cubic expansion bounds the change in log density from both sides.
+When those bounds disagree on acceptance, WrenOpt computes the change from the original rows and uses the same uniform variate.
+Separation, an ill-conditioned design or a poor acceptance bound can rule out this method.
 
 ### Integrate out part of a model
 

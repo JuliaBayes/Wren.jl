@@ -1156,6 +1156,7 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 
     include("conjugacy.jl")
     include("marginals.jl")
+    include("glm_draws.jl")
     include("crossed_counts.jl")
     include("shared_widths.jl")
 

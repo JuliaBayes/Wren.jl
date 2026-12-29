@@ -1,0 +1,63 @@
+@testset "Independent logit and log-rate regressions" begin
+    # In the two groups the flat measures are d(logit p) and d(logit q).
+    # Returning to probability gives independent Beta(successes, failures).
+    @wren function votes(y, X)
+        a ~ Flat()
+        @iid b ~ Flat() size=size(X, 2)
+        η = a .+ X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ BernoulliLogit(η[i])
+        end
+    end
+    X = reshape([zeros(80); ones(80)], :, 1)
+    y = repeat([1, 0, 0, 0], 20)
+    model = votes([y; 1 .- y], X)
+    draws = posterior_draws(Xoshiro(29), model, 2500)
+    p = [WrenDists.logistic(d[@vn(a)]) for d in draws]
+    q = [WrenDists.logistic(d[@vn(a)]+only(d[@vn(b)])) for d in draws]
+    variance = 0.25*0.75/81
+    @test abs(mean(p)-0.25) < 5sqrt(variance/length(p))
+    @test abs(mean(q)-0.75) < 5sqrt(variance/length(q))
+    @test abs(mean((p .- 0.25) .* (q .- 0.75))) < 5variance/sqrt(length(p))
+    @test_throws ArgumentError posterior_draws(Xoshiro(29), votes(ones(Int, 160), X), 1)
+    @test_throws ArgumentError posterior_draws(Xoshiro(29), votes([y; y], hcat(X, X)), 1)
+
+    @wren function scalar_sum(y)
+        @iid b ~ Normal() size=2
+        η = b[1] .+ b[2]
+        @batch for i in eachindex(y)
+            @observe y[i] ~ BernoulliLogit(η[i])
+        end
+    end
+    @test_throws ArgumentError posterior_draws(Xoshiro(29), scalar_sum(y), 1)
+
+    @wren function counts(y, penalty)
+        δ ~ Uniform(-1.0, 0.12)
+        @observe @iid y ~ PoissonLog(δ)
+        if penalty
+            @addloglikelihood -δ^2
+        end
+    end
+    @wren function trials(y, n)
+        b ~ Normal(-0.2, 0.7)
+        @batch for i in eachindex(y)
+            @observe y[i] ~ BinomialLogit(n[i], b)
+        end
+    end
+    data = repeat([2, 0, 1], 16)
+    @test_throws ArgumentError posterior_draws(Xoshiro(4), counts(data, true), 1)
+    @test_throws ArgumentError posterior_draws(Xoshiro(4), trials(data, ones(Int, 48)), 1)
+    for (m, name, grid) in (
+        (counts(data, false), :δ, -0.9995:0.001:0.1195),
+        (trials(data, repeat([2, 3, 4], 16)), :b, -4.0:0.001:3.0),
+    )
+        law = map(x->logjoint(m, VarNamedTuple(; name=>x)), grid)
+        weight = exp.(law .- maximum(law))
+        μ = sum(weight .* grid)/sum(weight)
+        variance = sum(weight .* (grid .- μ) .^ 2)/sum(weight)
+        sample = posterior_draws(Xoshiro(21), m, 1500)
+        xs = [d[WrenCore.VarName{name}()] for d in sample]
+        @test all(d->isfinite(logjoint(m, d)), sample)
+        @test abs(mean(xs)-μ) < 5sqrt(variance/length(xs))
+    end
+end
