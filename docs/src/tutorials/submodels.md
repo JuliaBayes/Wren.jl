@@ -195,8 +195,10 @@ In the second case, it's clear that the value of `a` is never needed.
 (To be clear: the submodel itself and its log-density contributions will still be evaluated, and the symbol `a` will still be used as the prefix — but the actual `VarNamedTuple` will never be materialised, since it is never accessed.)
 
 This often does not really save much time when calling e.g. `rand`, because `rand` forces the construction of a `VarNamedTuple` anyway.
-However, this makes a big difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms.
+However, this can make a big difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms.
 If you make the log-density term dependent on the `VarNamedTuple` of latents, then the AD backend has to differentiate through all of that!
+
+For submodels which only contain scalar parameters there is not much performance difference (we have optimised Wren to avoid performance penalties here).
 
 ```@example submodel
 using Enzyme
@@ -205,11 +207,33 @@ using Enzyme
 @bmodel outer_with_latent() DEFAULT_AD
 ```
 
-Most of the benchmarks above (`parameters(model)`, `logjoint(model, params)`, and `lp` i.e. a vectorised log-density) will not be very different when we use the `retval` version.
-However, `lp_and_grad` i.e. the gradient of the vectorised log-density) will be *much* faster!
-
 ```@example submodel
 @bmodel outer_with_retval() DEFAULT_AD
+```
+
+However, if the submodel contains an array-valued parameter, then accessing the latent variables can become more expensive:
+
+```@example submodel
+@wren function inner_with_array()
+    @iid x ~ Normal() size=10
+    return sum(x)
+end
+
+@wren function outer_with_array_latent()
+    a ~ inner_with_array()
+    b ~ Normal(sum(a[@vn(x)]))
+end
+
+@wren function outer_with_array_retval()
+    a_sum = (a ~ inner_with_array())
+    b ~ Normal(a_sum)
+end
+
+@bmodel outer_with_array_latent() DEFAULT_AD
+```
+
+```@example submodel
+@bmodel outer_with_array_retval() DEFAULT_AD
 ```
 
 Thus, if you are the author of the submodel, you should always try to return any values that the parent model may need.
