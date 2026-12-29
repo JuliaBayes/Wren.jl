@@ -35,6 +35,7 @@
     grid = crossed(y .+ b[h], g, h)
     for (model, limit) in ((lines, Inf), (grid, 2.0))
         draws = posterior_draws(Xoshiro(43), model, 1500)
+        @test keys(NamedTuple(first(draws))) == (:ma, :mb, :σ, :τa, :τb, :a, :b)
         small = marginalize(model).model
         # Integrate the reduced density in angle coordinates so that the
         # unbounded scales and the region near zero are both covered.

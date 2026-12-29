@@ -64,7 +64,7 @@ function county_draw_plan(graph, fit)
         groups,
         proposal=WD.InverseGamma(a, scale),
     )
-    order = Val(Tuple(sort!(collect(keys(priors)); by=x -> priors[x].i)))
+    order = source_order(priors)
     return CountyDrawPlan(order, Val((σ, α, β)), plan)
 end
 

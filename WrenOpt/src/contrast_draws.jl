@@ -1,7 +1,8 @@
 # Two orthogonal sets of Gaussian contrasts share the measurement
 # variance v. Draw the three scales and let the existing marginal
 # reconstruction restore the population means and group coefficients.
-struct ContrastDrawPlan{S,P}
+struct ContrastDrawPlan{O,S,P}
+    order::O
     sites::S
     plan::P
 end
@@ -55,7 +56,8 @@ function contrast_draw_plan(graph, term, eliminated)
     tol = s.n*eps()*norm(obs.y)
     min(s.residual, last(left), last(right)) > tol || return nothing
     plan = contrast_envelope((df-1)/2, unit, left, right, means, limits ./ unit)
-    return plan === nothing ? nothing : ContrastDrawPlan(Val(sites), plan)
+    return plan === nothing ? nothing :
+           ContrastDrawPlan(source_order(graph.priors), Val(sites), plan)
 end
 
 function contrast_ratio(means, v, t, u)

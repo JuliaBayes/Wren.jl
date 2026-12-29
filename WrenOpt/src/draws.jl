@@ -34,7 +34,14 @@ end
 
 named_draw(::Val{names}, xs...) where {names} =
     WrenCore.VarNamedTuple(; NamedTuple{names}(xs)...)
-direct_parameters(r, rng, plan) = r(rng, propose(rng, plan))
+source_order(priors) = Val(Tuple(sort!(collect(keys(priors)); by=x->priors[x].i)))
+
+function direct_parameters(r, rng, plan)
+    # The proposal supplies all retained parameters. Only the conditional
+    # needs to run. Its sampling order can differ from the source order.
+    values = restore(r.original, r.conditional, rng, propose(rng, plan))
+    return ordered_draw(plan.order, values)
+end
 
 # A regression draw already contains every parameter. Replaying a full
 # predictor just to order those sites can dominate the cost of simulation.
@@ -113,7 +120,7 @@ function draw_plan(model)
             isfinite(intercept.μ)
         ) &&
         return nothing
-    order=Val(Tuple(sort!(collect(keys(priors)); by=x->priors[x].i)))
+    order=source_order(priors)
     return noise_plan(X, Float64.(y), σ, law, slopes, α, intercept, order)
 end
 
@@ -143,20 +150,24 @@ function noise_plan(X, y, σ, law, slopes, α, intercept, order)
     residual > n*eps()*max(norm(y), norm(r)) || return nothing
     U, d, V = svd(R[1:p, 1:p])
     last(d) > n*eps()*first(d) || return nothing
-    z = U'*R[1:p, end]
-    center = student ? (; intercept, my, weights=V'*mx, dz=d .* z, n) : nothing
+    # Measure standard deviations in residual units before squaring.
+    # The reference variance is then one, even for very large responses.
+    unit = residual/sqrt(2a)
+    positive_scale(unit) || return nothing
+    d ./= unit
+    z = (U'*R[1:p, end]) ./ unit
+    center = student ? (; intercept, my, weights=(V'*mx) ./ unit, dz=d .* z, n) : nothing
     sq, proj = flat ? (Float64[], Float64[]) : (d .^ 2, z .^ 2)
-    v0 = residual^2/(2a)
-    all(positive_scale, sq) && all(isfinite, proj) && positive_scale(v0) || return nothing
-    # In u = log(v/v0), the log prior and log determinants lie below
+    all(positive_scale, sq) && all(isfinite, proj) || return nothing
+    # In u = log(v), the log prior and log determinants lie below
     # their tangents. For f = -z²/(2(v+d²)), 0 ≤ f' ≤ z²/(8d²) and
     # exp(-u)f' decreases. Integrating bounds the tangent error by
     # z²/(8d²) * (expm1(-u)+u). Absorb this term into the inverse gamma.
-    power = scale_power(law, v0)
+    power = scale_power(law, unit)
     slope, curvature = -power, 0.0
     for j in eachindex(sq)
-        w = sq[j]+v0
-        slope += (proj[j]/w-1)*(v0/w)/2
+        w = sq[j]+1
+        slope += (proj[j]/w-1)/(2w)
         curvature += (proj[j]/sq[j])/8
     end
     # Large signal in a weak direction can exhaust the residual shape.
@@ -165,14 +176,14 @@ function noise_plan(X, y, σ, law, slopes, α, intercept, order)
     if !tangent
         slope, curvature = -power, 0.0
     end
-    k, scale = a-slope-curvature, (a-curvature)*v0
+    k, scale = a-slope-curvature, a-curvature
     all(positive_scale, (k, scale, inv(scale))) || return nothing
     sites = student ? Val((σ, α)) : Val((σ,))
     plan = (;
         sites,
         order,
         law,
-        v0,
+        unit,
         sq,
         proj,
         center,
@@ -199,27 +210,27 @@ function noise_plan(X, y, σ, law, slopes, α, intercept, order)
     if student
         radius = abs(my-intercept.μ) + 2intercept_law(plan, hi).σ
         for j in eachindex(sq)
-            radius += abs(center.weights[j]*center.dz[j])/(lo+sq[j])
+            radius += unit*abs(center.weights[j]*center.dz[j])/(lo+sq[j])
         end
         floor += log(0.75)+student_ratio(intercept, radius)
     end
     return floor > log(0.01) ? plan : nothing
 end
 
-scale_power(::WD.PositiveFlat, v) = 0.0
-scale_power(d::WD.HalfNormal, v) = v/(2float(d.σ)^2)
-scale_power(d::WD.HalfCauchy, v) = v/(v+float(d.σ)^2)
-scale_power(d::WD.HalfTDist, v) = (float(d.ν)+1)/2 * (v/(v+d.ν*float(d.σ)^2))
+scale_power(::WD.PositiveFlat, s) = 0.0
+scale_power(d::WD.HalfNormal, s) = (s/d.σ)^2/2
+scale_power(d::WD.HalfCauchy, s) = inv(1+(d.σ/s)^2)
+scale_power(d::WD.HalfTDist, s) = (float(d.ν)+1)/2 / (1+d.ν*(d.σ/s)^2)
 student_ratio(d, t) = -(float(d.ν)+1)/2 * log1p((t/d.σ)^2/d.ν)
 
 function intercept_law(plan, v)
     (; n, my, weights, dz) = plan.center
-    m, variance = my, v/n
+    shift, variance = 0.0, v/n
     for j in eachindex(weights)
-        m -= weights[j]*dz[j]/(v+plan.sq[j])
+        shift += weights[j]*dz[j]/(v+plan.sq[j])
         variance += weights[j]^2*(v/(v+plan.sq[j]))
     end
-    return WD.Normal(m, sqrt(variance))
+    return WD.Normal(my-plan.unit*shift, plan.unit*sqrt(variance))
 end
 
 function projected_ratio(sq, proj, v)
@@ -233,22 +244,22 @@ function projected_ratio(sq, proj, v)
 end
 
 function scale_ratio(plan, v)
-    (; v0, slope, law) = plan
+    (; unit, slope, law) = plan
     r =
         law isa WD.PositiveFlat ? 0.0 :
-        logdensityof(law, sqrt(v))-logdensityof(law, sqrt(v0))
-    return r-slope*log(v/v0)
+        logdensityof(law, unit*sqrt(v))-logdensityof(law, unit)
+    return r-slope*log(v)
 end
 
 function noise_ratio(plan, v)
-    (; v0, curvature, sq, proj) = plan
+    (; curvature, sq, proj) = plan
     r=scale_ratio(plan, v)
     plan.tangent || return r+projected_ratio(sq, proj, v)
-    u = log(v/v0)
+    u = log(v)
     r -= curvature*(expm1(-u)+u)
     for j in eachindex(sq)
-        t = v0+sq[j]
-        r -= (log1p((v-v0)/t) - (proj[j]/t)*((v-v0)/(v+sq[j])))/2
+        t = 1+sq[j]
+        r -= (log((v+sq[j])/t) - (proj[j]/t)*((v-1)/(v+sq[j])))/2
     end
     return r
 end
@@ -283,12 +294,12 @@ function propose(rng, plan)
         isfinite(v) && v>0 || continue
         ratio = noise_ratio(plan, v)
         if plan.center === nothing
-            accept_ratio(rng, ratio) && return named_draw(plan.sites, sqrt(v))
+            accept_ratio(rng, ratio) && return named_draw(plan.sites, plan.unit*sqrt(v))
         else
             x = rand(rng, intercept_law(plan, v))
             d = plan.center.intercept
             ratio += student_ratio(d, x-d.μ)
-            accept_ratio(rng, ratio) && return named_draw(plan.sites, sqrt(v), x)
+            accept_ratio(rng, ratio) && return named_draw(plan.sites, plan.unit*sqrt(v), x)
         end
     end
     error("noise proposal failed to accept a draw")
@@ -296,7 +307,8 @@ end
 
 # Integrating the shared mean adds a rank-one covariance. The unknown
 # between-group variance shifts every eigenvalue by the same amount.
-struct Heterogeneity{P}
+struct Heterogeneity{O,P}
+    order::O
     plan::P
 end
 
@@ -336,30 +348,25 @@ function heterogeneity_plan(graph, obs, alias)
     proposal isa WD.HalfCauchy &&
     proposal.μ==0 &&
     positive_scale(proposal.σ) || return nothing
-    variance = Float64.(err) .^ 2
+    unit = Float64(proposal.σ)
+    variance = (Float64.(err) ./ unit) .^ 2
     all(positive_scale, variance) || return nothing
     # Bound the dense factorization before allocating it.
     length(y)<=128 || return nothing
-    parent_sd = Float64(parent.σ)
-    isfinite(inv(parent_sd^2)+sum(inv, variance)) || return nothing
+    parent_sd = Float64(parent.σ)/unit
+    positive_scale(parent_sd^2) && isfinite(inv(parent_sd^2)+sum(inv, variance)) ||
+        return nothing
     sq, U = eigen(Symmetric(Matrix(Diagonal(variance)) .+ parent_sd^2))
     first(sq)>length(y)*eps()*last(sq) || return nothing
-    centered = Float64.(y) .- parent.μ
+    centered = (Float64.(y) .- parent.μ) ./ unit
     proj = (U'*centered) .^ 2
     all(positive_scale, sq) && all(isfinite, proj) || return nothing
     # Half of the prior mass is below its scale.
-    log(0.5)+projection_floor(sq, proj, 0.0, Float64(proposal.σ)^2)>log(0.01) ||
-        return nothing
-    return Heterogeneity((;
-        sites=Val((μ, τ)),
-        parent,
-        parent_sd,
-        proposal,
-        variance,
-        centered,
-        sq,
-        proj,
-    ))
+    log(0.5)+projection_floor(sq, proj, 0.0, 1.0)>log(0.01) || return nothing
+    return Heterogeneity(
+        source_order(priors),
+        (; sites=Val((μ, τ)), parent, parent_sd, unit, variance, centered, sq, proj),
+    )
 end
 
 function projection_floor(sq, proj, lo, hi)
@@ -371,9 +378,9 @@ function projection_floor(sq, proj, lo, hi)
 end
 
 function propose(rng, h::Heterogeneity)
-    (; sites, parent, parent_sd, proposal, variance, centered, sq, proj) = h.plan
+    (; sites, parent, parent_sd, unit, variance, centered, sq, proj) = h.plan
     for _ in 1:10000
-        t = rand(rng, proposal)
+        t = rand(rng, WD.HalfCauchy())
         positive_scale(t) && accept_ratio(rng, projected_ratio(sq, proj, t^2)) || continue
         precision, shift = inv(parent_sd^2), 0.0
         for i in eachindex(variance)
@@ -381,8 +388,8 @@ function propose(rng, h::Heterogeneity)
             precision += w
             shift += w*centered[i]
         end
-        m = parent.μ+shift/precision+randn(rng)/sqrt(precision)
-        return named_draw(sites, m, t)
+        m = parent.μ+unit*(shift/precision+randn(rng)/sqrt(precision))
+        return named_draw(sites, m, unit*t)
     end
     error("heterogeneity proposal failed to accept a draw")
 end

@@ -68,6 +68,37 @@
     @test abs(mean(z))<5/sqrt(length(z))
     @test abs(mean(abs2, z)-1)<5sqrt(2/length(z))
 
+    # A finite scale can have an unrepresentable variance. The same seed
+    # must still sample the same tail after a change of measurement units.
+    @wren function one_school(y, s, w)
+        μ ~ Normal(0.0, w)
+        τ ~ HalfCauchy(0.0, w)
+        @iid a ~ Normal(μ, τ) size=length(y)
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(a[i], s[i])
+        end
+    end
+    @wren function one_column(X, y)
+        @iid b ~ Normal() size=1
+        σ ~ PositiveFlat()
+        μ = X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    function unit_draws(w)
+        a = one_school([0.0], [w], w)
+        b = one_column(reshape([w, 0.0, 0.0], 3, 1), [0.0, w, -w])
+        return [d[@vn(τ)]/w for d in posterior_draws(Xoshiro(62), a, 100)],
+        [d[@vn(σ)]/w for d in posterior_draws(Xoshiro(63), b, 100)]
+    end
+    base=unit_draws(1.0)
+    for w in (2.0^511, 2.0^-511)
+        large=unit_draws(w)
+        @test first(large) ≈ first(base)
+        @test last(large) ≈ last(base)
+    end
+
     @wren function weighted(y, s)
         μ ~ Normal(1.0, 2.0)
         τ ~ HalfCauchy()

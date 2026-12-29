@@ -49,7 +49,7 @@ function group_draw_plan(graph)
     residual = abs2(data.R[end, end])
     plan = group_envelope(s, residual, noise, effect)
     plan === nothing && return nothing
-    order = Val(Tuple(sort!(collect(keys(priors)); by=x -> priors[x].i)))
+    order = source_order(priors)
     return GroupDrawPlan(order, Val((σ, τ)), (; plan..., block))
 end
 
