@@ -241,9 +241,27 @@ function accept_ratio(rng, r)
     return log(rand(rng))<r-slack
 end
 
+# These draws only propose parameters. They never enter a differentiated
+# evaluator, so we can sample the unit-rate Gamma by Marsaglia and Tsang
+# instead of inverting its CDF. Here t is the log of the cubic transform.
+function proposal_gamma(rng, a)
+    a < 1 && return rand(rng, WD.Gamma(a, 1.0))
+    d = a-1/3
+    c = inv(3sqrt(d))
+    for _ in 1:10000
+        x = randn(rng)
+        c*x > -1 || continue
+        t = 3log1p(c*x)
+        log(rand(rng)) <= x^2/2 + d*(t-expm1(t)) && return d*exp(t)
+    end
+    error("Gamma proposal failed to accept a draw")
+end
+
+proposal_variance(rng, law::WD.InverseGamma) = law.θ / proposal_gamma(rng, law.α)
+
 function propose(rng, plan)
     for _ in 1:10000
-        v = rand(rng, plan.proposal)
+        v = proposal_variance(rng, plan.proposal)
         isfinite(v) && v>0 || continue
         ratio = noise_ratio(plan, v)
         if plan.center === nothing
