@@ -4,6 +4,10 @@
 
 `reduce_copies` is now internal and is no longer exported. (#482, #485)
 
+# 0.3.4
+
+Improve AD performance on submodels. (#486, #489, #490)
+
 # 0.3.3
 
 Skip unnecessary copies of submodel arguments under Enzyme. (#471, #472)
