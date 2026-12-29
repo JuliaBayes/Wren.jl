@@ -651,6 +651,27 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         fast = check_model(m; backends=(DEFAULT_AD,))
         p = VarNamedTuple(s=0.5, r=1.5)
         @test return_value(simulate(fast, p)) == return_value(simulate(m, p))
+        # A thread copy keeps the lookup. A second fit reuses code but
+        # must take its kernel distances from the new model.
+        order=[1, 4, 2, 6, 5, 3]
+        shuffled=d[order, order]
+        @test WrenOpt.kernel_table(d)==d[:, 1]
+        @test !(WrenOpt.kernel_table(shuffled) isa Vector)
+        t=[2:2:24; 1:2:23]
+        lag=Float64.((t .- t') .^ 2)
+        table=WrenOpt.kernel_table(lag)
+        @test WrenOpt.kernel_matrix(table, 0.5, 1.5)==sq_kernel(lag, 0.5, 1.5)
+        @test WrenOpt.kernel_matrix(table, 0.5, 1.5, 1.5, 0.5) ==
+              sq_kernel(lag, 0.5, 1.5) .+ sq_kernel(lag, 1.5, 0.5)
+        @test WrenOpt.kernel_table(repeat(reshape(collect(1.0:257.0), :, 1), 1, 3))===nothing
+        for data in (d, 2 .* d, shuffled)
+            model = covariance(data, cos.(1.0:6.0))
+            ref = VecModel(model, AutoForwardDiff(); latent_source=FromValues(p))
+            for ad in (DEFAULT_AD, AutoMooncake())
+                vm = VecModel(optimize_model(model), ad; latent_source=FromValues(p))
+                check_gradient(WrenCore._copy_for_thread(vm), ref, ref.sample)
+            end
+        end
         @wren function alias_kernel(d)
             s ~ Exponential()
             r ~ Exponential()

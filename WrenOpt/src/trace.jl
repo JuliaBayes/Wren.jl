@@ -355,7 +355,7 @@ function trace_covariance(scope, x, inputs)
         j -> !parts.unparsed[j] && kernel_reads(scope, syntax(original[j]), name, parts),
         parts.users[name],
     ) || return x
-    table = distinct_values(d)
+    table = kernel_table(d)
     table === nothing && return x
     params = Any[v for k in kernels for v in (k.s, k.l)]
     guard = :($(Expr(:tuple, params...)) isa $(Tuple{Vararg{Float64}}))
@@ -365,11 +365,56 @@ function trace_covariance(scope, x, inputs)
     )
 end
 
-function kernel_matrix(table, s, l, extra...)
-    d, restore = table
-    values = squared_exponential(d, s, l)
-    isempty(extra) || (values .+= squared_exponential(d, extra...))
-    return values[restore]
+function kernel_table(d)
+    n=size(d, 1)
+    same_lag(i, j) = isequal(d[i, j], d[1+abs(i-j), 1])
+    if n==size(d, 2) && n>1 && all(j->all(i->same_lag(i, j), 1:n), 1:n)
+        return d[:, 1]
+    end
+    table=distinct_values(d)
+    table===nothing && return nothing
+    # Keep the active lookup immutable. Gathering a temporary Vector
+    # through a Cholesky solve can crash reverse-mode sampling.
+    values, restore=table
+    length(values)<=256 || return nothing
+    nblocks=nextpow(2, cld(length(values), 16))
+    blocks=ntuple(nblocks) do j
+        ntuple(i->values[min(16*(j-1)+i, end)], 16)
+    end
+    return blocks, restore
+end
+
+@inline kernel_entry(x, s, l) = squared_exponential(x, s, l)
+@inline kernel_entry(x, s, l, a, b) =
+    squared_exponential(x, s, l)+squared_exponential(x, a, b)
+
+@noinline kernel_values(row, params) = map(x->kernel_entry(x, params...), row)
+function kernel_matrix(table, params::Vararg{Float64,N}) where {N}
+    blocks, restore=table
+    values=map(row->kernel_values(row, params), blocks)
+    return map(restore) do i
+        a, b=divrem(i-1, 16)
+        values[a+1][b+1]
+    end
+end
+
+# On a regular grid one lag supplies two diagonals. Write the scalar
+# directly into the result, without an active vector of kernel values.
+function kernel_matrix(lags::Vector, params::Vararg{Float64,N}) where {N}
+    n=length(lags)
+    K=Matrix{Float64}(undef, n, n)
+    x=kernel_entry(lags[1], params...)
+    for i in 1:n
+        K[i, i]=x
+    end
+    for k in 1:(n-1)
+        x=kernel_entry(lags[k+1], params...)
+        for i in 1:(n-k)
+            K[i, i+k]=x
+            K[i+k, i]=x
+        end
+    end
+    return K
 end
 
 # @wren embeds its statements and evaluator in the constructor. The actual
