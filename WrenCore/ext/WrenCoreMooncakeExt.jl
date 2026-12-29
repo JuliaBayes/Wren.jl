@@ -12,4 +12,7 @@ Mooncake.@zero_derivative Mooncake.DefaultCtx Tuple{
     Vararg,
 }
 
+# model IR doesn't contain differentiable data
+Mooncake.tangent_type(::Type{WrenCore.WrenStmts}) = Mooncake.NoTangent
+
 end # module WrenCoreMooncakeExt
