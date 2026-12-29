@@ -248,7 +248,8 @@ Firstly, it performs some basic dataflow analysis to try to avoid copying things
 Unfortunately, this is very conservative since Wren only has access to the syntax tree.
 (In fact it's arguable that even this analysis is kind of pointless given the next point; however, it still exists since it's just a strict improvement over not doing it at all.)
 
-Secondly, and more interestingly, Wren has a `reduce_copies` function which essentially tries eliding each argument's copy one by one, and sees if the gradient (evaluated at a few points) is still correct.
+Secondly, `reduce_copies` tries skipping one copy at a time and checks the log density and gradient at a few points.
+This includes arguments of (potentially nested) submodels passed as arguments to the model.
 
 ```@example enzyme-copyargs
 new_model = WrenCore.reduce_copies(model, DEFAULT_AD)

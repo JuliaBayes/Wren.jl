@@ -4,14 +4,14 @@ using WrenDists: WrenDists, GAMMAINC_TERMS, GAMMAQUANTILE_STEPS, TDISTQUANTILE_S
 using WrenDists: basefloat, floortiny, select
 using WrenDists: gammaquantile_start, gammaquantile_step
 using WrenDists: tdistquantile_start, tdistquantile_step
-using FillArrays: Fill
 using Reactant: Reactant, TracedRNumber, TracedRArray, @trace
 using SpecialFunctions: SpecialFunctions, loggamma
 using Test
 
 WrenDists.basefloat(::Type{TracedRNumber{T}}) where {T} = WrenDists.basefloat(T)
 
-# Seed native RNGs once so a traced loop advances its state.
+# We need the calls to `rand(rng, d)` in a traced loop to advance the state of the `rng`.
+# This can only happen if `rng isa ReactantRNG`, so we need to wrap it here.
 _loop_rng(rng::Reactant.ReactantRNG) = rng
 _loop_rng(rng) = Reactant.ReactantRNG(rand(rng, UInt64, 2))
 
@@ -20,7 +20,8 @@ function WrenDists._iid_rand_reactant(rng, d, n)
     x = zeros(T <: TracedRNumber ? T : TracedRNumber{T}, n)
     iszero(n) && return x
     rng = _loop_rng(rng)
-    # Keep fixed parameters such as a Binomial trial count static in the loop.
+    # track_numbers=false ensures that fixed parameters such as a Binomial trial count
+    # are static
     Reactant.@allowscalar @trace track_numbers=false for i in 1:n
         x[i] = rand(rng, d)
     end
@@ -104,16 +105,6 @@ function _poisson_rates(rng, dist::WrenDists.NegativeBinomial, n)
     boost = rand(rng, Float64, n) .^ inv(r)
     return @. ifelse(valid, d * v * ifelse(r < 1, boost, 1.0) * (1 - p) / p, NaN)
 end
-
-# Draw the noise in bulk where a batched sampler already does so.
-WrenDists._iid_rand_reactant(rng, d::WrenDists.Exponential, n) =
-    rand(rng, WrenDists.BatchedExponential(Fill(d.θ, n)))
-WrenDists._iid_rand_reactant(rng, d::WrenDists.LogNormal, n) =
-    rand(rng, WrenDists.BatchedLogNormal(Fill(d.μ, n), Fill(d.σ, n)))
-WrenDists._iid_rand_reactant(rng, d::WrenDists.Bernoulli, n) =
-    rand(rng, WrenDists.BatchedBernoulli(Fill(d.p, n)))
-WrenDists._iid_rand_reactant(rng, d::WrenDists.BernoulliLogit, n) =
-    rand(rng, WrenDists.BatchedBernoulliLogit(Fill(d.logitp, n)))
 
 function WrenDists.logdensityof(
     d::WrenDists.IndependentArray,

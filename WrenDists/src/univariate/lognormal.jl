@@ -36,7 +36,7 @@ end
 
 # --- Batched LogNormal ---
 
-using FillArrays: AbstractFill, getindex_value
+using FillArrays: Fill, AbstractFill, getindex_value
 
 struct BatchedLogNormal{M<:AbstractArray,S<:AbstractArray} <: BatchedUnivariate
     μ::M
@@ -46,6 +46,8 @@ Base.size(d::BatchedLogNormal) = size(d.μ)
 function Base.rand(rng::AbstractRNG, d::BatchedLogNormal)
     return exp.(randn(rng, rngtype(d), size(d)) .* d.σ .+ d.μ)
 end
+_iid_rand_reactant(rng, d::LogNormal, n) =
+    rand(rng, BatchedLogNormal(Fill(d.μ, n), Fill(d.σ, n)))
 
 function _lognormal_loop(mu, sigma, x)
     T = float(promote_type(eltype(x), eltype(mu), eltype(sigma)))
