@@ -912,6 +912,22 @@ Most proposals need no pass over the observations. A cubic expansion bounds the 
 When those bounds disagree on acceptance, WrenOpt computes the change from the original rows and uses the same uniform variate.
 Separation, an ill-conditioned design or a poor acceptance bound can rule out this method.
 
+#### Poisson regression with a Gaussian effect per count
+
+A row can have log rate `(X*b)[i] + e[i]`, where the effects are independent `Normal(0, σ)` draws.
+The [joint sampler](src/poisson_draws.jl) supports a uniform scale starting at zero or a zero-centered half-Normal scale.
+It accepts the same coefficient priors as the fixed regression above.
+
+When `σ` is small, each effect stays close to zero. WrenOpt bounds its conditional density around its mode.
+A short interval covers the error in a cubic estimate of that mode. Wider errors trigger a numerical solve.
+For large `σ`, the observations can tell us more about the log rates than about the individual coefficients.
+A positive count then suggests a log-Gamma proposal for its log rate. Rows with zero counts keep their Gaussian effect proposals.
+A QR factorization supplies the coefficients conditional on the proposed rates.
+
+These bounds only determine which values to try.
+The acceptance test includes the Gaussian effects, the Poisson probabilities and both the scale and coefficient priors.
+The method can decline a model with too few positive counts to constrain the design.
+
 #### Grouped Normal regression
 
 The [group sampler](src/group_draws.jl) can also draw the two unknown scales in a regression with varying intercepts and shared slopes.

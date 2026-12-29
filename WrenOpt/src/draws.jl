@@ -67,13 +67,14 @@ draw_plan(model::Model) = draw_plan(inference_sites(model; specialize=true))
 function draw_plan(graph)
     (; scope, priors, stmts, data) = graph
     length(data) == 1 || return nothing
-    any(s -> s isa AddLogLikelihood || latent_observation(s, priors), stmts) &&
-        return nothing
     i, obs = only(data)
     (; idx, args, y) = obs
+    any(s -> s isa AddLogLikelihood, stmts) && return nothing
+    deferred = count(s -> latent_observation(s, priors), stmts)
+    obs.D === WD.PoissonLog && return glm_draw_plan(graph, i, obs, deferred)
+    deferred == 0 || return nothing
     obs.D === WD.Categorical && return mixture_draw_plan(graph)
-    obs.D in (WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog) &&
-        return glm_draw_plan(graph, i, obs)
+    obs.D in (WD.BernoulliLogit, WD.BinomialLogit) && return glm_draw_plan(graph, i, obs)
     obs.D === WD.Normal && idx !== nothing && length(args) == 2 && all(isfinite, y) ||
         return nothing
     if length(priors) in (3, 4, 5, 7) && any(p -> !isempty(p.shape), values(priors))

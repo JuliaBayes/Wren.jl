@@ -49,6 +49,11 @@
         δ ~ Uniform(-1e308, 1e308)
         @observe @iid y ~ PoissonLog(δ)
     end
+    @wren function too_narrow(y)
+        δ ~ Normal(1.0, 1e-18)
+        @observe @iid y ~ PoissonLog(δ)
+    end
+    @test_throws ArgumentError posterior_draws(Xoshiro(4), too_narrow(data), 1)
     @test_throws ArgumentError posterior_draws(Xoshiro(4), too_wide(data), 1)
     @test_throws ArgumentError posterior_draws(Xoshiro(4), counts(data, true), 1)
     @test_throws ArgumentError posterior_draws(Xoshiro(4), trials(data, ones(Int, 48)), 1)

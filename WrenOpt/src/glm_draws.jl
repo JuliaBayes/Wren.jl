@@ -16,31 +16,10 @@ function vector_predictor(x)
            (op in (:.+, :.-) && (vector_predictor(a) || vector_predictor(b)))
 end
 
-function glm_draw_plan(graph, i, obs)
-    (; scope, stmts, priors) = graph
-    (; D, y, args, idx) = obs
-    d=0
-    for (name, p) in priors
-        name !== idx && p.D in (WD.Normal, WD.Flat, WD.Uniform) || return nothing
-        p.shape==() || (p.shape isa Tuple{Int} && 1<=only(p.shape)<=16) || return nothing
-        d += isempty(p.shape) ? 1 : only(p.shape)
-        d<=16 || return nothing
-    end
-    d>0 || return nothing
-    length(args) == (D === WD.BinomialLogit ? 2 : 1) || return nothing
-    y isa Union{Vector,BitVector} && all(valid_count, y) || return nothing
+function glm_predictor(graph, i, obs)
+    (; scope, priors, stmts) = graph
+    (; idx, args, y) = obs
     n = length(y)
-    n > 0 || return nothing
-    trials = if D === WD.PoissonLog
-        nothing
-    else
-        counts = D === WD.BernoulliLogit ? 1 : trial_counts(scope, first(args), idx, n)
-        counts === nothing && return nothing
-        t = counts isa Integer ? fill(Float64(counts), n) : Float64.(counts)
-        all(y .<= t) && small_design(t) || return nothing
-        t
-    end
-    small_design(y) || return nothing
     η = last(args)
     alias = idx === nothing ? nothing : indexed(η, idx)
     j = i
@@ -57,16 +36,36 @@ function glm_draw_plan(graph, i, obs)
         else
             return nothing
         end
-        vector_predictor(η) || return nothing
     elseif idx !== nothing
         η = row_predictor(scope, η, idx, n)
     else
         η isa Symbol || return nothing
     end
+    η === nothing && return nothing
+    return η, j
+end
+
+# Parse the fixed design and priors once for both ordinary regressions
+# and regressions with separate random effects.
+function glm_coefficients(graph, η, j, obs, exclude=())
+    (; scope, priors) = graph
+    idx = obs.idx
+    n = length(obs.y)
+    d=0
+    for (name, p) in priors
+        name in exclude && continue
+        name !== idx && p.D in (WD.Normal, WD.Flat, WD.Uniform) || return nothing
+        p.shape==() || (p.shape isa Tuple{Int} && 1<=only(p.shape)<=16) || return nothing
+        d += isempty(p.shape) ? 1 : only(p.shape)
+        d<=16 || return nothing
+    end
+    d>0 || return nothing
     design = design_blocks(scope, η, n)
     design === nothing && return nothing
-    names = sort!(collect(keys(priors)); by=x -> priors[x].i)
-    keys(design.blocks) == keys(priors) || return nothing
+    all(x -> haskey(priors, x), keys(design.blocks)) || return nothing
+    names = sort!(collect(keys(design.blocks)); by=x -> priors[x].i)
+    length(names) + length(exclude) == length(priors) || return nothing
+    any(in(exclude), names) && return nothing
     X = hcat((design.blocks[x] for x in names)...)
     size(X, 2)==d || return nothing
     μ, precision = zeros(d), zeros(d)
@@ -85,7 +84,7 @@ function glm_draw_plan(graph, i, obs)
             positive_scale(law.σ) || return nothing
             μ[cols] .= law.μ
             precision[cols] .= abs2(inv(Float64(law.σ)))
-            positive_scale(precision[start]) || return nothing
+            positive_scale(precision[start]) && small_design(law.μ/law.σ) || return nothing
         elseif law isa WD.Uniform
             law.a < law.b && positive_scale(law.b-law.a) || return nothing
             lo[cols] .= law.a
@@ -94,11 +93,41 @@ function glm_draw_plan(graph, i, obs)
         push!(sites, p.shape==() ? start : cols)
         start += k
     end
+    return (; X, μ, precision, lo, hi, sites=Tuple(sites), names=Tuple(names), design.bound)
+end
+
+function glm_draw_plan(graph, i, obs, deferred=0)
+    scope = graph.scope
+    (; D, y, args, idx) = obs
+    length(args) == (D === WD.BinomialLogit ? 2 : 1) || return nothing
+    y isa Union{Vector,BitVector} && all(valid_count, y) || return nothing
+    n = length(y)
+    n > 0 || return nothing
+    trials = if D === WD.PoissonLog
+        nothing
+    else
+        counts = D === WD.BernoulliLogit ? 1 : trial_counts(scope, first(args), idx, n)
+        counts === nothing && return nothing
+        t = counts isa Integer ? fill(Float64(counts), n) : Float64.(counts)
+        all(y .<= t) && small_design(t) || return nothing
+        t
+    end
+    small_design(y) || return nothing
+    input = glm_predictor(graph, i, obs)
+    input === nothing && return nothing
+    η, j = input
+    if D === WD.PoissonLog && isexpr(η, :call, 3) && first(η.args) === :.+
+        mixed = poisson_draw_plan(graph, i, obs, j, η, deferred)
+        mixed === nothing || return mixed
+    end
+    deferred == 0 && (i == j || vector_predictor(η)) || return nothing
+    coeff = glm_coefficients(graph, η, j, obs)
+    coeff === nothing && return nothing
+    (; X, μ, precision, lo, hi, sites, names, bound) = coeff
     plan = glm_envelope(X, Float64.(y), trials, μ, precision, lo, hi)
     plan === nothing && return nothing
-    small_design(plan.β, design.bound) && small_design(plan.B, design.bound) ||
-        return nothing
-    return GLMDrawPlan(Val(Tuple(names)), Tuple(sites), plan)
+    small_design(plan.β, bound) && small_design(plan.B, bound) || return nothing
+    return GLMDrawPlan(Val(names), sites, plan)
 end
 
 function glm_center(X, y, trials, μ, precision)
