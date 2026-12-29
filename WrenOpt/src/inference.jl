@@ -277,7 +277,7 @@ function posterior(model::Model)
         prior.D <: Union{WD.Flat,WD.PositiveFlat,WD.TruncatedFlat} &&
             throw(ArgumentError("unresolved flat prior"))
     end
-    return rebuild(model, graph.scope, result)
+    return inference_model(model, graph.scope, result, :posterior)
 end
 
 struct Reconstruction{M,R,C} <: Function

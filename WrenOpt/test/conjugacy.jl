@@ -69,8 +69,12 @@ import FlexiChains
     m = shared(5, 7, 10)
     fast = check_model(m)
     @test return_value(fast, v) == 7
-    @test logjoint(posterior(fast), VarNamedTuple(p=0.6)) ≈
-          logdensityof(Beta(13.0, 9.0), 0.6)
+    post = posterior(fast)
+    updated = posterior(shared(1, 2, 10))
+    @test typeof(post) === typeof(updated)
+    point = VarNamedTuple(p=0.6)
+    @test logjoint(post, point) ≈ logdensityof(Beta(13.0, 9.0), 0.6)
+    @test logjoint(updated, point) ≈ logdensityof(Beta(4.0, 18.0), 0.6)
     fit = marginalize(m)
     other = marginalize(shared(1, 2, 10))
     @test typeof(fit) === typeof(other)
@@ -100,6 +104,9 @@ end
     retained = WrenCore.to_flexichain(fill(VarNamedTuple(q=0.7), 2, 1))
     restored = marginalize(m, :p).reconstruct(Xoshiro(3), retained)
     @test restored[@vn(delta)] == restored[@vn(p)] .- 0.7
+    @test restored[:logjoint] ≈ map(restored[@vn(p)]) do p
+        logjoint(m, VarNamedTuple(; p, q=0.7))
+    end
 
     @wren function categories(α, y, z)
         p ~ Dirichlet(α)

@@ -133,7 +133,7 @@ function prepare_evaluator(model, original, stmts, mode::Symbol)
     data = Any[]
     code = copy(stmts)
     for (i, stmt) in pairs(code)
-        if stmt isa Rewrite || mode in (:marginal, :conditional)
+        if stmt isa Rewrite || mode in (:marginal, :conditional, :posterior)
             code[i] = template!(data, stmt)
         end
     end

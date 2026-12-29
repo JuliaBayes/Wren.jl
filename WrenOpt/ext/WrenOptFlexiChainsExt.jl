@@ -21,9 +21,7 @@ function (r::WrenOpt.Reconstruction)(rng, chain::FlexiChains.VNChain)
     sites = FlexiChains.parameters(chain)
     names = Tuple(map(whole_site, sites))
     # Prepare the full, normalized score once for every draw in the chain.
-    model =
-        r.conditional isa WrenOpt.RegressionConditional ?
-        WrenOpt.optimize_model(r.original) : r.original
+    model = WrenOpt.optimize_model(r.original)
     results = if nothing in names
         # A chain can store separate entries such as b[1] and b[2].
         map(FlexiChains.parameters_at(chain)) do params
