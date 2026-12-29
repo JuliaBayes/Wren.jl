@@ -121,7 +121,15 @@ function restore(original, conditional::MixtureConditional, rng, values)
     return WrenCore.parameters(original, full)
 end
 
-function mixture_marginal(model, graph, names)
+function mixture_concentration(graph, name, n)
+    a = last(graph.priors[name].rhs.args)
+    α = calls(graph.scope, a, ones, 1) ? ones(n) : fixed(graph.scope, a)
+    α isa Vector{Float64} && length(α)==n && all(positive_scale, α) && isfinite(sum(α)) ||
+        return nothing
+    return α
+end
+
+function mixture_terms(graph, names)
     (; scope, stmts, priors, data) = graph
     length(priors)==2 && length(data)==1 && length(names)<=1 || return nothing
     i, obs=only(data)
@@ -161,9 +169,16 @@ function mixture_marginal(model, graph, names)
     0<m<=length(docs) &&
     all(d->1<=d<=m, docs) &&
     all(w->1<=w<=v, obs.y) || return nothing
-    a = last(priors[θ].rhs.args)
-    α = calls(scope, a, ones, 1) ? ones(k) : fixed(scope, a)
-    α isa Vector{Float64} && all(positive_scale, α) && isfinite(sum(α)) || return nothing
+    α=mixture_concentration(graph, θ, k)
+    α===nothing && return nothing
+    return (; θ, φ, α, obs, docs, i, j, v, k, m)
+end
+
+function mixture_marginal(model, graph, names)
+    terms=mixture_terms(graph, names)
+    terms===nothing && return nothing
+    (; θ, φ, α, obs, docs, i, j, v, k, m)=terms
+    (; scope, stmts, priors)=graph
     # Limit the state space before enumerating counts. Keep longer
     # sequences in the original order in the smaller simplex matrix.
     groups = [Int[] for _ in 1:m]

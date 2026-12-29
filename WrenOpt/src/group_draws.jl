@@ -102,14 +102,27 @@ end
 # A floating CDF can round the entire Pareto tail away. Give each
 # region at least one integer ticket. Raise its envelope by the same
 # ratio and include the extra mass in the acceptance check.
-function proposal_regions(upper, lower)
+function proposal_table!(upper)
     top = maximum(upper)
     isfinite(top) || return nothing
     unit = 2.0^50
-    tickets = max.(1, ceil.(Int64, unit .* exp.(upper .- top)))
-    cdf = cumsum(tickets)
-    sum(exp.(lower .- top)) > 0.01*last(cdf)/unit || return nothing
-    return (; cdf, correction=log.(tickets ./ unit) .- (upper .- top))
+    cdf=similar(upper, Int64)
+    total=0
+    for i in eachindex(upper)
+        weight=upper[i]-top
+        tickets=max(1, ceil(Int64, unit*exp(weight)))
+        total+=tickets
+        cdf[i]=total
+        upper[i]=log(tickets/unit)-weight
+    end
+    return (; cdf, correction=upper, logmass=top+log(total/unit))
+end
+
+function proposal_regions(upper, lower)
+    table=proposal_table!(copy(upper))
+    table===nothing && return nothing
+    sum(x->exp(x-table.logmass), lower)>0.01 || return nothing
+    return (; table.cdf, table.correction)
 end
 
 choose_region(rng, cdf) = searchsortedfirst(cdf, rand(rng, 1:last(cdf)))

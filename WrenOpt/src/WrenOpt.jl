@@ -177,6 +177,7 @@ include("contrast_draws.jl")
 include("parent_draws.jl")
 include("glm_draws.jl")
 include("mixtures.jl")
+include("mixture_draws.jl")
 include("wide.jl")
 include("panels.jl")
 

@@ -2,9 +2,9 @@
     posterior_draws(rng, model, n)
 
 Return a vector of `n` independent parameter draws given the current observations.
-Use the normalized conjugate posterior when available. For some Gaussian,
-logistic and Poisson regressions, rejection sampling also gives independent
-draws without a known normalizing constant.
+Use the normalized conjugate posterior when available. Rejection sampling
+also covers some Gaussian, logistic and Poisson regressions and two-component
+Dirichlet mixtures without a known normalizing constant.
 Throw `ArgumentError` when neither method applies. Use `marginalize` to retain
 the parameters that need a sampler.
 """
@@ -71,6 +71,7 @@ function draw_plan(graph)
         return nothing
     i, obs = only(data)
     (; idx, args, y) = obs
+    obs.D === WD.Categorical && return mixture_draw_plan(graph)
     obs.D in (WD.BernoulliLogit, WD.BinomialLogit, WD.PoissonLog) &&
         return glm_draw_plan(graph, i, obs)
     obs.D === WD.Normal && idx !== nothing && length(args) == 2 && all(isfinite, y) ||

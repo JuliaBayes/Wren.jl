@@ -246,6 +246,51 @@ end
     @test abs(mean(restore(rng, point)[@vn(θ)][1, 2] for _ in 1:1500)-0.6)<0.04
 end
 
+@testset "Independent draws from two-component mixtures" begin
+    @wren function mixture(y, group, α, β)
+        @iid φ ~ Dirichlet(β) size=2
+        @iid θ ~ Dirichlet(α) size=3
+        P=φ*θ
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Categorical(P[:, group[i]])
+        end
+        return P
+    end
+    y=[1, 1, 1, 2, 2, 3, 3]
+    group=[1, 1, 2, 2, 2, 2, 2]
+    α, β=[1.0, 2.0], [0.8, 1.3, 1.5]
+    m=mixture(y, group, α, β)
+    # Sum over the latent label of each observation. Predict one more
+    # observation in group one using sequential Dirichlet updates.
+    mass=predict=0.0
+    for z in Iterators.product(ntuple(_->1:2, length(y))...)
+        a, b=repeat(α, 1, 3), repeat(β, 1, 2)
+        prob=1.0
+        for (i, j, k) in zip(y, group, z)
+            prob*=a[k, j]/sum(a[:, j])*b[i, k]/sum(b[:, k])
+            a[k, j]+=1
+            b[i, k]+=1
+        end
+        mass+=prob
+        predict+=prob*sum(a[k, 1]/sum(a[:, 1])*b[1, k]/sum(b[:, k]) for k in 1:2)
+    end
+    draws=posterior_draws(Xoshiro(36), m, 2500)
+    @test keys(NamedTuple(first(draws)))==(:φ, :θ)
+    @test all(d->isfinite(logjoint(m, d)), draws)
+    p=predict/mass
+    @test abs(mean(return_value(m, d)[1, 1] for d in draws)-p)<5sqrt(p*(1-p)/length(draws))
+    # An empty group still has its original prior.
+    @test abs(mean(d[@vn(θ)][1, 3] for d in draws)-1/3)<5sqrt(1/18/length(draws))
+    for a in (0.001, 1e-310)
+        sparse=mixture(y, group, [a, 2a], ones(3))
+        sample=posterior_draws(Xoshiro(53), sparse, 500)
+        @test all(d->sum(d[@vn(θ)][:, 3])≈1, sample)
+        @test abs(mean(d[@vn(θ)][1, 3] for d in sample)-1/3)<5sqrt(2/9/length(sample))
+    end
+    dense=mixture(repeat(1:4, 3), repeat(1:3; inner=4), ones(2), ones(4))
+    @test_throws ArgumentError posterior_draws(Xoshiro(53), dense, 1)
+end
+
 @testset "Gaussian coefficients in predictor space" begin
     @wren function shrinkage(X, y)
         d=size(X, 2)
