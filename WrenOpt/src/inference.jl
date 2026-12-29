@@ -43,13 +43,18 @@ function inference_sites(model; specialize=false)
     data = Dict{Int,NamedTuple}()
     uses = Dict{Symbol,Vector{Int}}()
     definitions = Dict{Symbol,Int}()
+    reads = scope.uses
     for (i, stmt) in pairs(stmts)
         stmt isa LineNumberNode && continue
         # Output-only tracks and returns can run after conditional draws.
-        if !(
-            stmt isa ReturnStatement ||
-            (stmt isa TrackedQuantity && !stmt.always_evaluated)
-        )
+        if stmt isa ReturnStatement || (stmt isa TrackedQuantity && !stmt.always_evaluated)
+            # Ignore output reads when inlining a predictor, but preserve
+            # scope.uses for posterior models that still return the predictor.
+            if stmt.expr !== :nothing && simple_argument(stmt.expr)
+                reads === scope.uses && (reads = copy(reads))
+                drop_reads!((; uses=reads), stmt.expr)
+            end
+        else
             record_uses!(uses, i, syntax(stmt))
         end
         if stmt isa ReturnStatement
@@ -64,9 +69,7 @@ function inference_sites(model; specialize=false)
             simple_argument(expr) || throw(ArgumentError("unsupported assignment"))
             if !(stmt isa TrackedQuantity)
                 name = first(stmt.args)
-                if scope.writes[name] == 1 &&
-                   scope.uses[name] == 2 &&
-                   !haskey(scope.args, name)
+                if scope.writes[name] == 1 && !haskey(scope.args, name)
                     definitions[name] = i
                 end
             end
@@ -93,6 +96,7 @@ function inference_sites(model; specialize=false)
             end
         end
     end
+    filter!(p -> reads[first(p)] == 2, definitions)
     return (; scope, stmts, priors, data, uses, definitions)
 end
 
