@@ -111,7 +111,7 @@ function normal_conditional(d::WD.Normal, y, σ, a, b)
 end
 
 function trial_observations(D, y, n; aggressive=false)
-    if D === WD.NegativeBinomial
+    if native_family(D) === WD.NegativeBinomial
         n isa AbstractVector && return varying_shapes(D, y, n; aggressive)
         n isa Real || return nothing
         s = summarize(D, y, n; aggressive)

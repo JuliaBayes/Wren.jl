@@ -82,7 +82,7 @@ function inference_sites(model; specialize=false)
                 name = site.lhs
                 scope.writes[name] == 1 && !haskey(scope.args, name) ||
                     throw(ArgumentError("ambiguous binding for $name"))
-                prior = site_call(scope, stmt)
+                prior = site_call(scope, stmt; inference=true)
                 prior === nothing && throw(ArgumentError("unsupported prior for $name"))
                 priors[name] = (; prior..., i)
             else

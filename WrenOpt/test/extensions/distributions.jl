@@ -20,6 +20,31 @@ end
     @iid y ~ D.Bernoulli(p) size=3
 end
 
+@testset "Supplied priors and conjugate counts" begin
+    @wren function trials(prior, n)
+        p ~ prior
+        x ~ D.Binomial(n, p)
+        g ~ D.Geometric(p)
+        y ~ D.NegativeBinomial(1.5, p)
+    end
+    counts(n) = trials(D.Beta(2.0), n) | (; x=2, g=1, y=4)
+    v = VarNamedTuple(p=0.25)
+    for (m, law) in (
+        (coins(D.Beta(2.0)) | (; y=trues(3)), Beta(5.0, 2.0)),
+        (counts(6), Beta(6.5, 11.0)),
+    )
+        score = logdensityof(law, 0.25)
+        @test logjoint(posterior(m), v) ≈ score
+        @test logjoint(marginalize(m).model, Xoshiro(1)) ≈ logjoint(m, v) - score
+    end
+    @test_throws ArgumentError posterior(counts(10_001))
+    @wren function reading(prior)
+        μ ~ prior
+        y ~ Normal(μ, 1.0)
+    end
+    @test_throws ArgumentError posterior(reading(D.Normal(0.5, 0.0)) | (; y=1.5))
+end
+
 @wren function counts(y)
     r ~ Exponential()
     @observe @iid y ~ D.Poisson(r)

@@ -486,6 +486,8 @@ fast = optimize_model(tosses(Beta(2.0, 3.0), length(data)) | (; y=data))
 ```
 
 WrenOpt recognizes univariate priors with plain numeric fields from WrenDists and Distributions.
+For conjugate models you can also pass the prior this way to `posterior`, `posterior_draws` and `marginalize`.
+In this example, `posterior(fast)` draws from `Beta(4, 5)`. Each set of prior parameters gets its own update.
 
 ### Models written with Distributions.jl
 

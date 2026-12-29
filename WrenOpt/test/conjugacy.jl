@@ -1,5 +1,33 @@
 import FlexiChains
 
+@testset "Scalar priors passed as arguments" begin
+    @wren function tosses(prior)
+        p ~ prior
+        @iid y ~ Bernoulli(p) size=4
+    end
+    model(prior) = tosses(prior) | (; y=BitVector([1, 0, 0, 1]))
+    a, b = model(Beta(2.0, 3.0)), model(Beta(1.0, 6.0))
+    @test typeof(posterior(a)) === typeof(posterior(b))
+    v = VarNamedTuple(p=0.3)
+    for (m, d) in ((a, Beta(4.0, 5.0)), (b, Beta(3.0, 8.0)))
+        score = logdensityof(d, v[@vn(p)])
+        @test logjoint(posterior(optimize_model(m)), v) ≈ score
+        @test logjoint(marginalize(m).model, Xoshiro(1)) ≈ logjoint(m, v) - score
+        @test posterior_draws(Xoshiro(2), m, 4) ==
+              posterior_draws(Xoshiro(2), WrenCore._copy_for_thread(m), 4)
+    end
+    @test posterior_draws(Xoshiro(2), a, 4) != posterior_draws(Xoshiro(2), b, 4)
+
+    @wren function reading(prior)
+        μ ~ prior
+        y ~ Normal(μ, 1.0)
+    end
+    m = reading(Normal(0.5, 1.0)) | (; y=1.5)
+    @test logjoint(posterior(m), VarNamedTuple(μ=0.7)) ≈
+          logdensityof(Normal(1.0, inv(sqrt(2))), 0.7)
+    @test_throws ArgumentError posterior(model(Normal()))
+end
+
 @testset "Known errors, exposures and trial counts" begin
     @wren function weighted(y, s)
         μ ~ Normal(0.25, 2.0)

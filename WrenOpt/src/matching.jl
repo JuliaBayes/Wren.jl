@@ -1,6 +1,27 @@
+# Treat an immutable prior supplied by the caller like the corresponding
+# constructor during inference. Half laws store a cached normalizer too.
+prior_arguments(d) = nothing
+prior_arguments(d::Union{WD.Normal,WD.LogNormal,WD.HalfNormal,WD.HalfCauchy}) = (d.μ, d.σ)
+prior_arguments(d::Union{WD.TDist,WD.HalfTDist}) = (d.ν, d.μ, d.σ)
+prior_arguments(d::WD.Beta) = (d.α, d.β)
+prior_arguments(d::Union{WD.Gamma,WD.InverseGamma}) = (d.α, d.θ)
+prior_arguments(d::WD.Exponential) = (d.θ,)
+prior_arguments(d::WD.Uniform) = (d.a, d.b)
+prior_arguments(d::WD.Laplace) = (d.μ, d.b)
+
+function supplied_prior(scope, name)
+    haskey(scope.writes, name) && return name
+    value = get(scope.args, name, nothing)
+    scalar_prior(value) && convertible(value) || return name
+    d = native_distribution(value)
+    args = prior_arguments(d)
+    args === nothing && return name
+    return Expr(:call, GlobalRef(WD, nameof(typeof(d))), QuoteNode.(args)...)
+end
+
 # Match whole sites and complete loops. A reduction is exact only if every
 # use of the latent in the score belongs to the same conditional update.
-function site_call(scope, stmt, prior=nothing)
+function site_call(scope, stmt, prior=nothing; inference=false)
     site = stmt isa IID ? stmt.tilde : stmt
     rhs = site.rhs
     dims = stmt isa IID ? stmt.size : nothing
@@ -10,6 +31,7 @@ function site_call(scope, stmt, prior=nothing)
         repeated = true
     end
     source = rhs
+    inference && rhs isa Symbol && (rhs = supplied_prior(scope, rhs))
     rhs = constructor_call(scope, rhs, prior)
     D = distribution(scope, rhs, WD.WrenDist)
     D === nothing && return nothing
@@ -74,11 +96,15 @@ function scalar_statistics(scope, prior, obs, assigned)
     n = length(args)
     assigned !== nothing && D !== WD.Poisson && return nothing
     if P in (WD.Beta, WD.Uniform)
-        D in (WD.Bernoulli, WD.Binomial, WD.Geometric, WD.NegativeBinomial) ||
+        family = native_family(D)
+        family in (WD.Bernoulli, WD.Binomial, WD.Geometric, WD.NegativeBinomial) ||
             return nothing
-        n == (D in (WD.Binomial, WD.NegativeBinomial) ? 2 : 1) && last(args) === x ||
+        n == (family in (WD.Binomial, WD.NegativeBinomial) ? 2 : 1) && last(args) === x ||
             return nothing
         trials = n == 1 ? nothing : data_argument(scope, args[1], obs)
+        # A typed constructor can round the parameter. For external
+        # counts keep the extension's checks on every fixed trial count.
+        D !== family && (!(D isa UnionAll) || trials isa AbstractVector) && return nothing
         return trial_observations(D, y, trials)
     elseif P === WD.Dirichlet
         D in (WD.Categorical, WD.Multinomial) || return nothing
