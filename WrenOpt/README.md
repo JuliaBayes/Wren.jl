@@ -945,6 +945,20 @@ WrenOpt uses these Beta draws to propose the logits. Rows with zero or all succe
 The method accepts Normal or flat coefficient priors. The scale can have a half-Cauchy, half-Normal, exponential or bounded uniform prior starting at zero.
 It can also come from a Gamma prior on the precision. An unbounded scale requires at least one interior count per group.
 
+#### Capture histories and ordinary Binomial panels
+
+Suppose each individual has `n` chances of detection and a logit `logit(p) + s*z[i]`.
+The [panel sampler](src/capture_draws.jl) shares one proposal across individuals with the same count.
+Each still gets a separate standard Normal effect. The method uses a uniform prior on `p` and a uniform scale starting at zero.
+It accepts up to 16 trials and 1,024 individuals, with an upper bound of at most five on the scale.
+
+A zero count can also mean that an individual was absent. Let `w` be the membership probability with a uniform prior.
+A known member contributes `log(w)` as well as the Binomial score.
+An unclassified zero contributes `log((1-w) + w*(1-pᵢ)^n)`, where `pᵢ` includes the individual effect.
+WrenOpt sums over the number of unclassified zeros that came from members. It then samples which rows those were.
+If there are `D` known members and `r` active rows among `U` unclassified zeros, the conditional law of `w` is `Beta(D+r+1, U-r+1)`.
+The row lists must partition the effects. Changing either mixture weight can change the posterior, so the matcher checks the whole term.
+
 #### Grouped Normal regression
 
 The [group sampler](src/group_draws.jl) can also draw the two unknown scales in a regression with varying intercepts and shared slopes.

@@ -262,7 +262,9 @@ end
 # version. Resolve globals by identity, never by spelling or by running it.
 squared_exponential(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 function same_kernel(scope, x, y)
-    if x isa GlobalRef && y isa GlobalRef
+    if y isa Function
+        return binding(scope, x) === y
+    elseif x isa GlobalRef && y isa GlobalRef
         f = binding(scope, x)
         return f !== nothing && f === binding(scope, y)
     elseif x isa Expr && y isa Expr

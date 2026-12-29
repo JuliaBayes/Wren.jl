@@ -69,8 +69,12 @@ function draw_plan(graph)
     length(data) == 1 || return nothing
     i, obs = only(data)
     (; idx, args, y) = obs
-    any(s -> s isa AddLogLikelihood, stmts) && return nothing
     deferred = count(s -> latent_observation(s, priors), stmts)
+    if obs.D === WD.BinomialLogit && deferred == 0
+        plan = capture_draw_plan(graph, i, obs)
+        plan === nothing || return plan
+    end
+    any(s -> s isa AddLogLikelihood, stmts) && return nothing
     obs.D === WD.PoissonLog && return glm_draw_plan(graph, i, obs, deferred)
     deferred == 0 || return nothing
     obs.D === WD.Categorical && return mixture_draw_plan(graph)

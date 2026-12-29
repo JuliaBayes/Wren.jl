@@ -105,7 +105,8 @@ end
 function proposal_table!(upper)
     top = maximum(upper)
     isfinite(top) || return nothing
-    unit = 2.0^50
+    # Even a uniform table must fit in the integer ticket total.
+    unit = min(2.0^50, floor(2.0^62 / length(upper)))
     cdf=similar(upper, Int64)
     total=0
     for i in eachindex(upper)
