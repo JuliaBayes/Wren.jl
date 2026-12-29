@@ -37,9 +37,9 @@ checkparams(d::Poisson) = isfinite(d.λ) & (d.λ >= zero(d.λ))
     return isinteger(x) & (x >= zero(x))
 end
 
+@inline _poisson_limit(λ) = λ + 20 * sqrt(max(λ, zero(λ))) + 60
 @inline function horizon(d::Poisson)
-    λ = float(d.λ)
-    n = λ + 20 * sqrt(max(λ, zero(λ))) + 60
+    n = _poisson_limit(float(d.λ))
     return ((n > zero(n)) & (n <= typemax(Int))) ? ceil(Int, n) : 0
 end
 
