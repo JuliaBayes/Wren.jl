@@ -410,6 +410,11 @@ function scan!(scope, x::Union{Expr,WrenExpr})
         write!(scope, first(x.args)) || return false
     elseif x.head === :call
         f = first(x.args)
+        # marginalize inserts this function directly, with its projected
+        # design as a literal. Its remaining arguments are still live.
+        if f===mixed_evidence && length(x.args)>=3 && x.args[2] isa QuoteNode
+            return all(a->scan!(scope, a), @view x.args[3:end])
+        end
         if length(x.args) >= 2 && isexpr(x.args[2], :vect)
             push!(scope.calls, x)
             return all(x.args) do arg

@@ -357,6 +357,73 @@ end
     @test_throws ArgumentError marginalize(rebound(y, true))
 end
 
+@testset "Correlated slopes after Gaussian integration" begin
+    @wren function partial_design(y, X, b)
+        a ~ Normal()
+        @iid δ ~ Laplace(0.0, b) size=size(X, 2)
+        σ ~ HalfNormal()
+        μ=a .+ X*δ
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    x=collect(-6.0:6.0)
+    X=hcat(x, x .+ sin.(x))
+    point=VarNamedTuple(δ=[0.6, -0.5], σ=0.3)
+    small, restore=marginalize(partial_design(cos.(x), X, 0.5))
+    fast=optimize_model(small; aggressive=true)
+    source=FromValues(point)
+    ref=VecModel(small, AutoForwardDiff(); latent_source=source)
+    vm=VecModel(fast, nothing; latent_source=source)
+    @test vm.sample!=ref.sample
+    @test parameters(vm, vm.sample)[@vn(δ)]≈point[@vn(δ)]
+    @test logjoint(fast, point)≈logjoint(small, point)
+    @test restore(Xoshiro(1), parameters(vm, vm.sample))[@vn(a)]≈restore(Xoshiro(1), point)[@vn(
+        a
+    )]
+    # Read the basis from the public vector map, independent of the fit.
+    column(z) = parameters(vm, z)[@vn(δ)]
+    B=hcat(column([1.0, 0.0, 0.0]), column([0.0, 1.0, 0.0]))
+    jac=log(abs(B[1, 1]*B[2, 2]-B[1, 2]*B[2, 1]))
+    target(z) = lp(ref, [B*z[1:2]; z[3]])+jac
+    for ad in ALL_BACKENDS
+        v=VecModel(fast, ad; latent_source=source)
+        for u in (vm.sample, vm.sample .+ 0.3)
+            score, g=lp_and_grad(v, u)
+            @test score≈target(u)
+            @test g≈ForwardDiff.gradient(target, u)
+        end
+    end
+    for design in (X, hcat(x, x .^ 2))
+        m=marginalize(partial_design(cos.(x), design, 0.5)).model
+        z=vector_parameters(
+            VecModel(optimize_model(m; aggressive=true), nothing; latent_source=source),
+            source,
+        )
+        @test z≈(design===X ? vm.sample : ref.sample)
+    end
+    exact=marginalize(partial_design(2 .* x, X, 0.5)).model
+    plain=VecModel(optimize_model(exact; aggressive=true), nothing; latent_source=source)
+    @test plain.sample≈ref.sample
+    @wren function retained_normal(y, X)
+        a ~ Normal()
+        @iid δ ~ Normal() size=size(X, 2)
+        μ=a .+ X*δ
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 0.5)
+        end
+    end
+    reduced=marginalize(retained_normal(cos.(x), X), :a).model
+    prior=VarNamedTuple(δ=point[@vn(δ)])
+    rotated=VecModel(
+        optimize_model(reduced; aggressive=true),
+        nothing;
+        latent_source=FromValues(prior),
+    )
+    @test rotated.sample != prior[@vn(δ)]
+    @test parameters(rotated, rotated.sample)[@vn(δ)]≈prior[@vn(δ)]
+end
+
 @testset "Eliminate means before their shared variance" begin
     @wren function shared(y, w, z)
         v ~ InverseGamma(3.0, 1.0)

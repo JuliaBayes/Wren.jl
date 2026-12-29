@@ -232,6 +232,46 @@ function mixed_evidence(s, σ, xs...)
     return -total/2
 end
 
+# The remaining slopes see the projected design in mixed_evidence.
+# Estimate a fixed noise scale from its residual column. This sets the
+# QR basis only. The likelihood still uses the sampled noise and the
+# prior still scores the original coefficients.
+function marginal_coordinates!(scope, output, i, expr)
+    length(expr.args)==4 || return
+    _, data, σ, β=expr.args
+    (; d, B, tail, n)=data.value
+    p=size(tail, 2)-1
+    p>1 && n>length(d)+p+1 || return
+    slopes=free_site(scope, output, β, i, (WD.Normal, WD.Laplace), (p,))
+    slopes===nothing && return
+    prior=prior_law(scope, slopes)
+    prior isa Union{WD.Normal,WD.Laplace} || return
+    # Away from zero a Laplace penalty has no curvature. Use a wider
+    # reference (two prior SDs) to avoid shrinking informed directions.
+    sd=prior isa WD.Normal ? prior.σ : 2sqrt(2.0)*prior.b
+    positive_scale(sd) || return
+    scale=if σ isa Symbol
+        residual=abs(tail[end, end])
+        residual>n*eps()*hypot(norm(view(B, :, p+1)), norm(view(tail, :, p+1))) || return
+        residual/sqrt(n-length(d)-p-1)
+    else
+        σ
+    end
+    positive_scale(scale) || return
+    X=vcat(
+        B[:, 1:p] ./ hypot.(d, scale),
+        tail[:, 1:p] ./ scale,
+        Matrix{Float64}(I, p, p) ./ sd,
+    )
+    R=resolved_qr!(X)
+    R===nothing && return
+    correlated_columns(R) || return
+    map=(; R, B=Matrix(inv(UpperTriangular(R))), jac=-sum(log∘abs, diag(R)))
+    all(isfinite, map.B) && isfinite(map.jac) || return
+    law=:($WhitenedSlopes($(slopes.rhs), $p, $(QuoteNode(map)), $(nothing)))
+    output[slopes.i]=WrenCore._with_rhs(slopes.site, law)
+end
+
 struct RegressionConditional{M,B}
     model::M
     blocks::B

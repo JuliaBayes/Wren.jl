@@ -117,7 +117,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
     elseif stmt isa Union{DeferredEffects,JointEffects,CountBlock} || (
         stmt isa Sample &&
         isexpr(stmt.rhs, :call) &&
-        first(stmt.rhs.args) in (RotatedNormal, Coefficient, LogitSlopes, CountEffects)
+        first(stmt.rhs.args) in (RotatedNormal, Coefficient, WhitenedSlopes, CountEffects)
     )
         active = true
     elseif stmt isa Sample &&

@@ -32,10 +32,12 @@ function rewrite(scope, stmts; threaded=true)
     end
     if scope.aggressive
         for (i, stmt) in pairs(output)
-            if stmt isa AddLogLikelihood &&
-               isexpr(stmt.expr, :call) &&
-               first(stmt.expr.args) === logistic_score
+            f=stmt isa AddLogLikelihood && isexpr(stmt.expr, :call) ?
+              first(stmt.expr.args) : nothing
+            if f===logistic_score
                 logit_coordinates!(scope, output, i, stmt.expr)
+            elseif f===mixed_evidence
+                marginal_coordinates!(scope, output, i, stmt.expr)
             elseif stmts[i] isa Batch || isexpr(stmts[i], :for, 2)
                 count_coordinates!(scope, stmts, output, i)
             end

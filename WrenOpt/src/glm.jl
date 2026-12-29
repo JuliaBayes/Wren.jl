@@ -23,13 +23,15 @@ function Plaice.with_logabsdet_jacobian(t::Restore{<:Coefficient}, z::AbstractVe
     return x, j + log(abs(width))
 end
 
-function Plaice.with_logabsdet_jacobian(t::Standardize{<:LogitSlopes}, x::AbstractVector)
+function Plaice.with_logabsdet_jacobian(t::Standardize{<:WhitenedSlopes}, x::AbstractVector)
     (; map, intercept) = t.dist
-    return map.R * (x .+ map.h .* intercept), -map.jac
+    centered=intercept===nothing ? x : x .+ map.h .* intercept
+    return map.R * centered, -map.jac
 end
-function Plaice.with_logabsdet_jacobian(t::Restore{<:LogitSlopes}, z::AbstractVector)
+function Plaice.with_logabsdet_jacobian(t::Restore{<:WhitenedSlopes}, z::AbstractVector)
     (; map, intercept) = t.dist
-    b = map.B * z .- map.h .* intercept
+    b = map.B * z
+    intercept===nothing || (b = b .- map.h .* intercept)
     return restored_vector(z, b), map.jac
 end
 
@@ -89,7 +91,7 @@ function logit_coordinates!(scope, output, i, expr)
         law = :($Coefficient($(intercept.rhs), $(QuoteNode(scale)), 0.0))
         output[intercept.i] = WrenCore._with_rhs(intercept.site, law)
     end
-    law = :($LogitSlopes($(slopes.rhs), $p, $(QuoteNode(map)), $(something(α, 0.0))))
+    law = :($WhitenedSlopes($(slopes.rhs), $p, $(QuoteNode(map)), $α))
     output[slopes.i] = WrenCore._with_rhs(slopes.site, law)
 end
 
