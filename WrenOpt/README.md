@@ -991,6 +991,18 @@ These priors allow `abs(θ) > 1`. In this region, tiny changes in the first erro
 WrenOpt uses `1/θ` and a correction for the first error to evaluate proposals there.
 It declines the whole method if rounding draws to the original coordinates could spoil the score for appreciable posterior mass.
 
+#### Gaussian processes on a line
+
+For a small Gaussian process with a fixed mean, the [GP sampler](src/gp_draws.jl) can draw the length scale, signal and noise jointly.
+It recognizes a squared exponential covariance `α^2 .* exp.(-0.5 .* D ./ ρ^2)`, where `D` contains squared distances on a line.
+The diagonal can contain either `σ` or `σ^2`. The two cases have different changes of variables.
+The length scale has a Gamma prior. The other two parameters have zero-centered half-Normal priors.
+
+The sampler proposes the total variance and the fraction due to the signal.
+Two eigendecompositions bound a range of length scales, so most rejected proposals need no new factorization.
+For each accepted draw WrenOpt checks the full covariance with a Cholesky factorization.
+Repeated locations, very smooth responses and large matrices can prevent a useful bound.
+
 #### Two-component mixtures
 
 Suppose `φ` contains two word distributions and each column of `θ` gives a document's topic proportions.

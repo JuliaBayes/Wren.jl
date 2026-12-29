@@ -420,16 +420,17 @@ function panel_terms(scope, defs, expr)
     )
 end
 
-function panel_marginal(model, names)
-    original = original_statements(model)
-    count(x -> x isa IID && isexpr(x.size, :tuple, 2), original) >= 2 || return nothing
+function covariance_statements(model, original)
     (; mod, args, conditioned) = model
-    isempty(conditioned) && all(plain_argument, values(args)) || return nothing
+    all(plain_data, values(conditioned)) && all(plain_argument, values(args)) ||
+        return nothing
     scope = Scope(; mod, args, conditioned)
     stmts = Any[x for x in original if !(x isa LineNumberNode)]
+    isempty(stmts) && return nothing
     if last(stmts) isa ReturnStatement
         simple_argument(pop!(stmts).expr) || return nothing
     end
+    isempty(stmts) && return nothing
     guard = isexpr(last(stmts), :if, 3) ? pop!(stmts) : nothing
     prefix = length(stmts)
     if guard !== nothing
@@ -456,6 +457,16 @@ function panel_marginal(model, names)
             return nothing
     end
     isempty(stmts) && return nothing
+    return (; scope, stmts, guard, prefix)
+end
+
+function panel_marginal(model, names)
+    original = original_statements(model)
+    count(x -> x isa IID && isexpr(x.size, :tuple, 2), original) >= 2 || return nothing
+    isempty(model.conditioned) || return nothing
+    terms=covariance_statements(model, original)
+    terms===nothing && return nothing
+    (; scope, stmts, guard, prefix)=terms
     obs = observation(scope, last(stmts))
     obs !== nothing &&
     obs.site isa Observe &&

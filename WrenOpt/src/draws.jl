@@ -67,6 +67,8 @@ function draw_setup(model)
     # The ordinary site analysis rejects writes through an index.
     series = arma_draw_plan(model)
     series === nothing || return nothing, series
+    gp = gp_draw_plan(model)
+    gp === nothing || return nothing, gp
     graph = inference_sites(model; specialize=true)
     return graph, draw_plan(graph)
 end

@@ -289,7 +289,9 @@ function kernel_binding(scope, parts, name)
     return binding(scope, name)
 end
 
-function kernel_args(scope, x, parts)
+kernel_binding(scope, ::Nothing, name) = binding(scope, name)
+
+function kernel_args(scope, x, parts=nothing)
     if positional_call(x, 3)
         f, d, s, l = x.args
         d isa Symbol && get(scope.args, d, nothing) isa Matrix{Float64} || return nothing
@@ -298,10 +300,14 @@ function kernel_args(scope, x, parts)
         helper isa Function &&
         Base.issingletontype(typeof(helper)) &&
         !known_function(helper) || return nothing
-        matched = get!(parts.kernels, helper) do
-            kernel_helper(scope, helper)
+        if parts===nothing
+            kernel_helper(scope, helper) || return nothing
+        else
+            matched = get!(parts.kernels, helper) do
+                kernel_helper(scope, helper)
+            end
+            matched || return nothing
         end
-        matched || return nothing
     elseif isexpr(x, :call, 3) && first(x.args) === :.*
         _, scale, term = x.args
         unary_broadcast(term) && binding(scope, first(term.args)) === exp || return nothing

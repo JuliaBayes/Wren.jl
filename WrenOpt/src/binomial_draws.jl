@@ -30,6 +30,14 @@ function binomial_scale(graph, effects, i, n)
     else
         p.D === WD.Gamma || return nothing
     end
+    law = fixed_scale_law(scope, p)
+    law===nothing && return nothing
+    return (; site, law)
+end
+
+# Scale parameters often appear as a ratio, e.g. a Gamma rate written
+# as its reciprocal. Resolve only constant scalar arguments.
+function fixed_scale_law(scope, p)
     args = map(p.rhs.args[2:end]) do x
         if calls(scope, x, /, 2)
             a, b = fixed(scope, x.args[2]), fixed(scope, x.args[3])
@@ -49,7 +57,7 @@ function binomial_scale(graph, effects, i, n)
     else
         iszero(law.μ) && positive_scale(law.σ) || return nothing
     end
-    return (; site, law)
+    return law
 end
 
 function binomial_draw_plan(graph, i, obs, j, η, trials)

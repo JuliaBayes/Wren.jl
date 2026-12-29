@@ -7,6 +7,8 @@ using LinearAlgebra:
     Transpose,
     qr!,
     cholesky,
+    cholesky!,
+    ldiv!,
     Symmetric,
     I,
     issuccess,
@@ -180,6 +182,7 @@ include("poisson_draws.jl")
 include("binomial_draws.jl")
 include("capture_draws.jl")
 include("arma_draws.jl")
+include("gp_draws.jl")
 include("mixtures.jl")
 include("mixture_draws.jl")
 include("wide.jl")
