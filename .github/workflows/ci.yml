@@ -127,8 +127,12 @@ jobs:
           - version: '1'
             os: windows-latest
           # macOS
-          - version: '1'
-            os: macos-latest
+          # NOTE: We would like to test on macOS, but GitHub has way too few
+          # runners and these just fail most of the time, which is pretty
+          # unhelpful. So it's disabled (at least for now).
+          # - version: '1'
+          #   os: macos-latest
+
     steps: &steps
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1

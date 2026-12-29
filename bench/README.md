@@ -2,7 +2,7 @@
 
 ## Benchmark suite
 
-`suite/` benchmarks Wren on a set of PosteriorDB models.
+`suite/` benchmarks Wren on a set of models.
 
 By default, this is intended to be used for 'production' benchmarking. In other
 words, the benchmarks used here are saved in the repo's history (specifically
@@ -12,10 +12,10 @@ over time.
 To run the benchmarks locally (e.g. to try out local changes), run:
 
 ```sh
-julia --project=bench bench/suite/run.jl --no-save
+julia --project=bench --threads=8 bench/suite/run.jl --no-save
 ```
 
-This just prints to stdout without any other effects.
+This prints to stdout and saves a JSON locally in a gitignored dir, but doesn't push to the `benchmark-results` branch.
 
 ### Instructions for production benchmarking
 

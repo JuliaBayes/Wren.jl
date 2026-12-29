@@ -3,7 +3,13 @@ const PARAMS_ACCNAME = :Params
 # TODO(mhauru) The deepcopy here is quite unfortunate. It is needed so that the model body
 # can go mutating the object without that in turn mutating the value stored in the
 # accumulator, which should be as it was at `~` time. Could there be a way around this?
-_safe_copy(val) = deepcopy(val)
+
+# The isbitstype check looks redundant, since `Base.deepcopy` does it too. However, the
+# problem is that `Base.deepcopy` is marked `@nospecialize`, which forces Enzyme to use
+# dynamic dispatch. This makes differentiating through ParamsAccumulator very slow,
+# specifically, when a submodel's parameters are used later on in a model. See
+# https://github.com/JuliaBayes/Wren.jl/pull/489.
+_safe_copy(val) = isbitstype(typeof(val)) ? val : deepcopy(val)
 # collect is much faster than deepcopy on views, and for our purposes is the same (returns a
 # copy of data that is not aliased to the original).
 # See https://github.com/TuringLang/DynamicPPL.jl/pull/1350

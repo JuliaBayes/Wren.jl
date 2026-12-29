@@ -56,3 +56,16 @@ test_dist(
         vec(sum(log, x; dims=2)) - 2 .* (WrenDists.digamma.(a) .- WrenDists.digamma(sum(a)))
     @test ForwardDiff.gradient(f, a) ≈ expected
 end
+
+@static if RUN_REACTANT
+    @testset "Dirichlet sampling with Reactant" begin
+        rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[468, 469]))
+        d = WrenDists.Dirichlet(ones(5))
+        draw = Reactant.@compile rand(rng, d)
+        x = Array(draw(rng, d))
+        @test all(>(0), x)
+        @test sum(x) ≈ 1
+        @test !allequal(x)
+        @test Array(draw(rng, d)) != x
+    end
+end

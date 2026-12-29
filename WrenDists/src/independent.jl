@@ -36,7 +36,17 @@ Base.size(d::Independent) = size(d.components)
 Base.:(==)(a::Independent, b::Independent) = a.components == b.components
 Base.show(io::IO, d::Independent) = print(io, "independent(", d.components, ")")
 
-Base.rand(rng::Random.AbstractRNG, d::IIDUnivariate) = rand(rng, _dist(d), _dims(d))
+function _iid_rand_reactant end
+function Base.rand(rng::Random.AbstractRNG, d::IIDUnivariate)
+    dist, dims = _dist(d), _dims(d)
+    return if within_compile()
+        # Random's default array sampler creates and fills a host array, so this allows us
+        # to circumvent that and instead make a traced array
+        reshape(_iid_rand_reactant(rng, dist, prod(dims)), dims)
+    else
+        rand(rng, dist, dims)
+    end
+end
 # Stack vector draws along the trailing dimensions.
 function Base.rand(rng::Random.AbstractRNG, d::IIDMultivariate)
     draws = rand(rng, _dist(d), _dims(d))

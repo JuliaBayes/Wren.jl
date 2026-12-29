@@ -3,6 +3,14 @@
 Allow evaluators specialized for fixed observations to restore the original statements
 and evaluation function when conditioning changes, including in submodels. (#458)
 
+# 0.3.4
+
+Improve AD performance on submodels. (#486, #489, #490)
+
+# 0.3.3
+
+Skip unnecessary copies of submodel arguments under Enzyme. (#471, #472)
+
 # 0.3.2
 
 Implement 13 more PosteriorDB models, including time series, a hierarchical Gaussian process and regularised horseshoe regressions. (#199)

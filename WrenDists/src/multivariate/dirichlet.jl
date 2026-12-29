@@ -100,9 +100,20 @@ function Base.rand(rng::AbstractRNG, d::Dirichlet)
     T = eltype(eltype(d))
     F = basefloat(T)
     valid = checkparams(d)
-    logs = map(d.α) do αᵢ
-        a = convert(T, αᵢ)
-        return select(valid, () -> gammalogquantile(a, rand(rng, F)), () -> convert(T, NaN))
+    logs = if within_compile()
+        # draw the noise at one go first to ensure that its elements are all different
+        u = rand(rng, F, size(d))
+        shapes = ifelse.(valid, float.(d.α), one(F))
+        ifelse.(valid, gammalogquantile.(shapes, u), F(NaN))
+    else
+        map(d.α) do αᵢ
+            a = convert(T, αᵢ)
+            return select(
+                valid,
+                () -> gammalogquantile(a, rand(rng, F)),
+                () -> convert(T, NaN),
+            )
+        end
     end
     shift = maximum(logs)
     w = exp.(logs .- shift)

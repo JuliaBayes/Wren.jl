@@ -263,6 +263,42 @@ function test_ad(
     return result
 end
 
+# A child may have been reduced in isolation, where its return value does not contribute
+# to the gradient. Start from the dataflow analysis again when embedding it in a parent.
+function _copy_reference(model::Model, names=_copied_args(model))
+    args = map(model.args) do arg
+        arg isa Model || return arg
+        argnames = Set{Symbol}(keys(arg.args))
+        _, candidates = get_required_syms_and_args(_model_stmts(arg), argnames)
+        return _copy_reference(arg, candidates)
+    end
+    return _with_copied_args(model, names; args)
+end
+
+# Test every change on the whole model. Each level substitutes the trial child into
+# its parent, keeping all previously accepted changes, including those in siblings.
+function _reduce_copies(passes, model::Model, removed, prefix="")
+    names = _copied_args(model)
+    for k in names
+        _needs_copy(typeof(model.args[k])) || continue
+        trial = filter(!=(k), names)
+        if passes(_with_copied_args(model, trial))
+            names = trial
+            push!(removed, string(prefix, k))
+        end
+    end
+
+    args = model.args
+    for (k, child) in pairs(args)
+        child isa Model || continue
+        reduced = _reduce_copies(child, removed, string(prefix, k, ".")) do trial
+            passes(_with_copied_args(model, names; args=Base.setindex(args, trial, k)))
+        end
+        args = Base.setindex(args, reduced, k)
+    end
+    return _with_copied_args(model, names; args)
+end
+
 """
     reduce_copies(
         model::Model,
@@ -278,20 +314,17 @@ end
     ) -> Model
 
 Return a copy of `model` which skips copying any arguments whose copies turn out not to
-affect the log density or gradient computed with `adtype`.
+affect the log density or gradient computed with `adtype`. For submodels passed as
+arguments, this includes the effect of their return values on the parent model.
 
 The copies are only made when differentiating with Enzyme (see [the docs](@ref
 enzyme-copyargs)), so for any other `adtype` this returns `model` unchanged.
 """
-function reduce_copies(
-    model::Model{A,C,F,Val{S}},
-    ::Union{DI.AbstractADType,Nothing};
-    kwargs...,
-) where {A,C,F,S}
+function reduce_copies(model::Model, ::Union{DI.AbstractADType,Nothing}; kwargs...)
     model
 end
 function reduce_copies(
-    model::Model{A,C,F,Val{S}},
+    model::Model,
     adtype::DI.AutoEnzyme;
     n_points::Int=10,
     rng::AbstractRNG=Xoshiro(468),
@@ -301,7 +334,7 @@ function reduce_copies(
     latent_source::AbstractLatentSource=FromPrior(),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
     verbose::Bool=true,
-) where {A,C,F,S}
+)
     atol, rtol = promote(atol, rtol)
     function lp_and_collected_grad(vecmodel, params)
         lp, grad = lp_and_grad(vecmodel, params)
@@ -309,8 +342,9 @@ function reduce_copies(
         return lp, collect(grad)
     end
 
+    reference = any(arg -> arg isa Model, model.args) ? _copy_reference(model) : model
     ref_vecmodel = VecModel(
-        model,
+        reference,
         adtype;
         latent_source,
         lp_function,
@@ -321,39 +355,25 @@ function reduce_copies(
     points = [vector_parameters(ref_vecmodel, rng) for _ in 1:n_points]
     expected = [lp_and_collected_grad(ref_vecmodel, p) for p in points]
 
-    # Arguments in the copy set are only really copied if `_needs_copy` says so, so
-    # skipping the others would make no difference.
-    candidates = filter(k -> _needs_copy(typeof(model.args[k])), S)
-
-    # Try removing each candidate in turn. Each attempt keeps the removals that already
-    # passed, so this doesn't rely on arguments being independent of each other (for
-    # example, two arguments might share memory).
-    #
     # TODO(penelopeysm): Each attempt is a new model type, so Enzyme has to compile a new
     # gradient for it (roughly 1 second each on the posteriordb models). This could be made
     # cheaper by first trying to remove all candidates at once, and if that fails, splitting
     # the candidates in half and recursing (like a binary search). Usually almost all copies
     # can be removed, so the first attempt would often be the only one needed.
-    copy_argnames = S
-    removed = Symbol[]
-    for k in candidates
-        trial_argnames = filter(!=(k), copy_argnames)
+    removed = String[]
+    reduced = _reduce_copies(reference, removed) do trial
         trial_vecmodel = VecModel(
-            _with_copied_args(model, trial_argnames),
+            trial,
             adtype,
             ref_vecmodel.lp_function,
             ref_vecmodel.parameter_space,
             ref_vecmodel.vecinfo,
             ref_vecmodel.sample,
         )
-        passed = all(zip(points, expected)) do (params, (lp_expected, grad_expected))
+        return all(zip(points, expected)) do (params, (lp_expected, grad_expected))
             lp_actual, grad_actual = lp_and_collected_grad(trial_vecmodel, params)
             return _check_passed(lp_expected, lp_actual, atol, rtol) &&
                    _check_passed(grad_expected, grad_actual, atol, rtol)
-        end
-        if passed
-            copy_argnames = trial_argnames
-            push!(removed, k)
         end
     end
 
@@ -364,7 +384,7 @@ function reduce_copies(
             @info "reduce_copies: these arguments no longer need to be copied: $(join(removed, ", "))"
         end
     end
-    return _with_copied_args(model, copy_argnames)
+    return reduced
 end
 
 """
