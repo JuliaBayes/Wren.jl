@@ -1,6 +1,6 @@
 # 0.3.4
 
-Make AD faster on models that use submodel parameters (i.e., `a = x ~ submodel` followed by some usage of `x`). (#486, #488)
+Make AD faster on models that use submodel parameters (i.e., `a = x ~ submodel` followed by some usage of `x`). (#486, #489)
 
 # 0.3.3
 

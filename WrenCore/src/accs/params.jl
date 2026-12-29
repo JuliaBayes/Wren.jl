@@ -8,7 +8,7 @@ const PARAMS_ACCNAME = :Params
 # problem is that `Base.deepcopy` is marked `@nospecialize`, which forces Enzyme to use
 # dynamic dispatch. This makes differentiating through ParamsAccumulator very slow,
 # specifically, when a submodel's parameters are used later on in a model. See
-# https://github.com/JuliaBayes/Wren.jl/issues/488.
+# https://github.com/JuliaBayes/Wren.jl/pull/489.
 _safe_copy(val) = isbitstype(typeof(val)) ? val : deepcopy(val)
 # collect is much faster than deepcopy on views, and for our purposes is the same (returns a
 # copy of data that is not aliased to the original).
