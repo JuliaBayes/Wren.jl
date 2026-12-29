@@ -10,9 +10,8 @@ const PARAMS_ACCNAME = :Params
 # specifically, when a submodel's parameters are used later on in a model. See
 # https://github.com/JuliaBayes/Wren.jl/pull/489.
 _safe_copy(val) = isbitstype(typeof(val)) ? val : deepcopy(val)
-# When evaluating with a parameter vector, `val` is often a (reshaped) view of that vector,
-# and `deepcopy` would copy all of the view's parent, e.g. every draw of an MCMC chain.
-# `collect` only copies the elements of `val`, and is also much faster.
+# collect is much faster than deepcopy on views, and for our purposes is the same (returns a
+# copy of data that is not aliased to the original).
 # See https://github.com/TuringLang/DynamicPPL.jl/pull/1350
 const ArrayView{T} = Union{SubArray{T},Base.ReshapedArray{T}}
 _safe_copy(val::ArrayView{<:Number}) = collect(val)
@@ -26,12 +25,10 @@ Base.copy(g::GetParams) = g
 """
     ParamsAccumulator() <: AbstractAccumulator
 
-An accumulator that keeps tracks of the model parameters exactly as they are seen in the
-model.
-
-The stored values are independent copies: they do not change if the model later mutates a
-parameter. Parameters that are (reshaped) views are stored without the rest of the parent
-array.
+An accumulator that keeps tracks of the values of model parameters at the time they are
+sampled (i.e., subsequent mutation does not affect the stored value). This means that e.g.
+arrays are copied when they are sampled, and views are converted into arrays, so the exact
+type of the stored value may differ from the type of the sampled value.
 """
 function ParamsAccumulator()
     return VNTAccumulator{PARAMS_ACCNAME}(GetParams())
