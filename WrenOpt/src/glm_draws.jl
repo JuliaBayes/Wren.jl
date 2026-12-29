@@ -87,7 +87,7 @@ function glm_draw_plan(graph, i, obs)
             precision[cols] .= abs2(inv(Float64(law.σ)))
             positive_scale(precision[start]) || return nothing
         elseif law isa WD.Uniform
-            law.a < law.b || return nothing
+            law.a < law.b && positive_scale(law.b-law.a) || return nothing
             lo[cols] .= law.a
             hi[cols] .= law.b
         end
