@@ -321,14 +321,7 @@ function VecModel(
     reduce_copies::Bool=true,
 )
     model = if reduce_copies
-        WrenCore.reduce_copies(
-            model,
-            adtype;
-            lp_function,
-            latent_source,
-            parameter_space,
-            verbose=false,
-        )
+        WrenCore.reduce_copies(model, adtype; lp_function, latent_source, parameter_space)
     else
         model
     end

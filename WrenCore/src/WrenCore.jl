@@ -172,7 +172,6 @@ export @wren,
     @bmodel,
     benchmark_model,
     test_ad,
-    reduce_copies,
     target_transform,
     # Initialisation
     AbstractInitialization,
