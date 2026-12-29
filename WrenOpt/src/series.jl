@@ -56,6 +56,58 @@ end
 
 nonnegative_factors(xs...) = all(x -> x >= 0, xs)
 
+# In v[t] = a + b*residual² + c*v[t-1], the data constrain a/(1-b-c).
+# At c=(1-b)/2 the slope of logit(c/(1-b)) against log(a) at a
+# fixed stationary variance is -2. This shear has unit determinant.
+persistence_shift(a, center) = 2*(center-log(max(a, floatmin(Float64))))
+
+function persistence_coordinates!(scope, output, before, variance, path, y)
+    calls(scope, variance, +, 3) || return
+    (; name, t, data, args) = path
+    a = b = c = nothing
+    for term in variance.args[2:end]
+        if term isa Symbol
+            a = term
+        elseif calls(scope, term, *, 2)
+            _, u, v = term.args
+            if u === name || v === name
+                c = u === name ? v : u
+            else
+                b, square = u isa Symbol ? (u, v) : (v, u)
+                calls(scope, square, abs2, 1) ||
+                    (calls(scope, square, ^, 2) && square.args[3]===2) ||
+                    return
+                diff = square.args[2]
+                calls(scope, diff, -, 2) || return
+                _, prev, center = diff.args
+                same_code(center, args[2]) &&
+                isexpr(prev, :ref, 2) &&
+                prev.args[1]===data &&
+                lag_index(scope, prev.args[2], t, 1) || return
+            end
+        end
+    end
+    b isa Symbol && a !== b || return
+    prior = free_site(scope, output, c, before, (WD.TruncatedFlat, WD.Uniform), ())
+    prior === nothing && return
+    free_site(scope, output, a, prior.i, (WD.PositiveFlat,), ()) === nothing && return
+    length(prior.rhs.args)==3 || return
+    _, lo, hi = prior.rhs.args
+    fixed(scope, lo)==0 &&
+    calls(scope, hi, -, 2) &&
+    fixed(scope, hi.args[2])==1 &&
+    hi.args[3]===b || return
+    stats = centered_moments(y)
+    stats === nothing && return
+    # The midpoint of each prior interval gives a reference a of one
+    # quarter the sample variance. Changing units shifts both logs.
+    scale = stats.ss / (4*(stats.n-1))
+    positive_scale(scale) || return
+    shift = :($persistence_shift($a, $(log(scale))))
+    law = :($Coefficient($(prior.rhs), 1.0, $shift))
+    output[prior.i] = WrenCore._with_rhs(prior.site, law)
+end
+
 @inline function variance_score(y, μ, v)
     # Avoid squaring a large residual before division. Subnormal variances
     # can overflow even the quotient, so use the original standardization.
@@ -169,6 +221,8 @@ function stream_observations(scope, stmt, loop, output, previous)
         factors = Symbol[]
         next = variance_lag(scope, variance, name, factors)
         if next !== nothing && !same_code(next, variance)
+            scope.aggressive &&
+                persistence_coordinates!(scope, output, alloc, next, path, loop.y)
             # Score the initial scale as supplied, before squaring it.
             use_variance = :(
                 $T === $Float64 &&

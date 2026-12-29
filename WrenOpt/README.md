@@ -666,6 +666,13 @@ can expose the rounding of the square root, so WrenOpt keeps the scale.
 For a run of ordinary variances it takes the log of a product of up to 16 terms.
 Only variances between `2.0^-30` and `2.0^30` enter these products. This keeps both the product and its reciprocal finite.
 
+With `aggressive=true`, WrenOpt also changes the sampler coordinates when `a ~ PositiveFlat()`
+and `c` has a flat or uniform prior between zero and `1-b`. The data often constrain the
+long-run variance `a / (1-b-c)` more tightly than either coefficient. Increasing `a` then
+requires a smaller `c`. WrenOpt shifts the log odds of `c/(1-b)` by twice the log of `a`
+relative to a fixed reference. This follows the constant-variance curve at the midpoint
+of the interval. The shift has unit Jacobian. Draws still contain the original coefficients.
+
 ### Count models
 
 Suppose every row and column pair occurs `r` times and its Poisson log rate is `a[i] + b[j]`.
