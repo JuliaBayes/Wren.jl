@@ -28,14 +28,7 @@ function glm_predictor(graph, i, obs)
             return nothing
         j = previous_statement(stmts, i)
         j === nothing && return nothing
-        stmt = stmts[j]
-        if stmt isa TrackedQuantity && stmt.name === alias
-            η = syntax(stmt.expr)
-        elseif isexpr(stmt, :(=), 2) && first(stmt.args) === alias
-            η = syntax(last(stmt.args))
-        else
-            return nothing
-        end
+        η = syntax(assigned_expression(stmts[j], alias))
     elseif idx !== nothing
         η = row_predictor(scope, η, idx, n)
     else
@@ -116,8 +109,10 @@ function glm_draw_plan(graph, i, obs, deferred=0)
     input = glm_predictor(graph, i, obs)
     input === nothing && return nothing
     η, j = input
-    if D === WD.PoissonLog && isexpr(η, :call, 3) && first(η.args) === :.+
-        mixed = poisson_draw_plan(graph, i, obs, j, η, deferred)
+    if D !== WD.BernoulliLogit && isexpr(η, :call, 3) && first(η.args) === :.+
+        mixed =
+            D === WD.PoissonLog ? poisson_draw_plan(graph, i, obs, j, η, deferred) :
+            binomial_draw_plan(graph, i, obs, j, η, trials)
         mixed === nothing || return mixed
     end
     deferred == 0 && (i == j || vector_predictor(η)) || return nothing

@@ -930,6 +930,21 @@ These bounds only determine which values to try.
 The acceptance test includes the Gaussian effects, the Poisson probabilities and both the scale and coefficient priors.
 The method can decline a model with too few positive counts to constrain the design.
 
+#### Binomial regression with a Gaussian effect per count
+
+Suppose four combinations of two treatments have separate logits. A regression with an intercept, both main effects and their interaction gives the same four coordinates.
+The [Binomial sampler](src/binomial_draws.jl) uses this change of variables whenever the distinct design rows form a square, well-conditioned matrix.
+It draws a logit for each group and a Gaussian effect for each row, then solves for the original coefficients.
+The acceptance test includes the original priors. WrenOpt also accounts for the shared shift if the model subtracts the mean effect.
+
+Near zero, the proposal uses bounds on the curvature of each Binomial log likelihood.
+At large scales, an interior count `0 < y < n` gives a simple alternative.
+With a flat prior on the logit, the corresponding probability has a `Beta(y, n-y)` posterior.
+WrenOpt uses these Beta draws to propose the logits. Rows with zero or all successes keep their Gaussian effect proposals.
+
+The method accepts Normal or flat coefficient priors. The scale can have a half-Cauchy, half-Normal, exponential or bounded uniform prior starting at zero.
+It can also come from a Gamma prior on the precision. An unbounded scale requires at least one interior count per group.
+
 #### Grouped Normal regression
 
 The [group sampler](src/group_draws.jl) can also draw the two unknown scales in a regression with varying intercepts and shared slopes.

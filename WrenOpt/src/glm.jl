@@ -340,6 +340,26 @@ function count_design(scope, μ, n)
     return (; X=stack(reverse!(columns)), names=reverse!(names))
 end
 
+function assigned_expression(stmt, name)
+    stmt isa TrackedQuantity && stmt.name === name && return stmt.expr
+    isexpr(stmt, :(=), 2) && first(stmt.args) === name && return last(stmt.args)
+    return nothing
+end
+
+function centered_input(scope, x)
+    isexpr(x, :call, 3) &&
+    first(x.args) === :.- &&
+    calls_on(scope, last(x.args), mean, x.args[2]) || return nothing
+    return x.args[2]
+end
+
+function precision_input(scope, x)
+    calls(scope, x, /, 2) && fixed(scope, x.args[2]) == 1 || return nothing
+    root = last(x.args)
+    calls(scope, root, sqrt, 1) || return nothing
+    return last(root.args)
+end
+
 function count_coordinates!(scope, stmts, output, i)
     loop = observation_loop(scope, stmts[i])
     loop === nothing && return
@@ -348,14 +368,7 @@ function count_coordinates!(scope, stmts, output, i)
     name = link.name
     j = previous_statement(stmts, i)
     j === nothing && return
-    pred = stmts[j]
-    expr = if pred isa TrackedQuantity && pred.name === name
-        pred.expr
-    elseif isexpr(pred, :(=), 2) && first(pred.args) === name
-        last(pred.args)
-    else
-        return
-    end
+    expr = assigned_expression(stmts[j], name)
     isexpr(expr, :call, 3) && first(expr.args) === :.+ || return
     n = length(loop.y)
     laws = (WD.Uniform, WD.Normal, WD.Flat)
@@ -376,11 +389,8 @@ function count_coordinates!(scope, stmts, output, i)
     alias = stmts[preceding]
     centered = alias isa TrackedQuantity && alias.name === e
     if centered
-        x = alias.expr
-        isexpr(x, :call, 3) &&
-        first(x.args) === :.- &&
-        calls_on(scope, last(x.args), mean, x.args[2]) || return
-        e = x.args[2]
+        e = centered_input(scope, alias.expr)
+        e === nothing && return
     end
     effects = free_site(scope, output, e, j, (WD.Normal, WD.Flat), (n,))
     effects === nothing && return
@@ -404,9 +414,7 @@ function count_coordinates!(scope, stmts, output, i)
         s.name === σ &&
         s.always_evaluated &&
         get(scope.writes, σ, 0) == 1 || return
-        calls(scope, s.expr, /, 2) && fixed(scope, s.expr.args[2]) == 1 || return
-        root = last(s.expr.args)
-        calls(scope, root, sqrt, 1) && sampled_scale(scope, last(root.args)) || return
+        sampled_scale(scope, precision_input(scope, s.expr)) || return
     end
     design = count_design(scope, μ, n)
     design === nothing && return
