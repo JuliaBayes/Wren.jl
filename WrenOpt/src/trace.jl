@@ -4,12 +4,20 @@ function trace_blocked!(stmts, scope, original, parts)
     operators = Base.get_extension(@__MODULE__, :WrenOptRecurrencesExt) !== nothing
     hmm = Base.get_extension(@__MODULE__, :WrenOptHiddenMarkovModelsExt)
     designs = any(x -> x isa Matrix{Float64}, values(scope.args))
-    independent = nothing
+    independent = parts.independent
+    args = scope.args
     # A model can reuse one kernel in several covariance matrices.
     designs && (parts = (; parts..., kernels=IdDict{Any,Bool}()))
     for i in eachindex(original)
         parts.blocked[i] || continue
         stmt = stmts[i] = original[i]
+        if parts.supplied
+            reduced, args = supplied_child(scope, stmt, original, parts, args)
+            if reduced !== stmt
+                stmts[i] = native_rewrite(scope, stmt, reduced)
+                continue
+            end
+        end
         if hmm !== nothing
             reduced = hmm.trace_hmm(scope, stmt, original, parts)
             if reduced !== stmt
@@ -30,12 +38,13 @@ function trace_blocked!(stmts, scope, original, parts)
                 independent = independent_data(scope.conditioned)
             end
             inputs = designs ? (; original, parts, i) : nothing
-            ctx = (; writes=parts.writes, independent, operators, inputs, path=())
+            inline = parts.single_call ? supplied_site(stmt) : nothing
+            ctx = (; writes=parts.writes, independent, operators, inputs, inline, path=())
             reduced = trace_expr(scope, stmt, ctx)
         end
         stmts[i] = native_rewrite(scope, stmt, reduced)
     end
-    return stmts
+    return args
 end
 
 function native_rewrite(scope, stmt, reduced)
@@ -388,8 +397,80 @@ function with_evaluator(m::Model{A,C,F}, plan::ChildEvaluator{F}) where {A,C,F}
     )
 end
 
+function supplied_site(stmt)
+    stmt isa ReturnStatement && (stmt = stmt.expr)
+    isexpr(stmt, :(=), 2) && (stmt = last(stmt.args))
+    return stmt isa Sample && stmt.lhs isa Symbol ? stmt : nothing
+end
+
+# Each use of a model argument has its own observation namespace. Attach
+# the plan at the site, leaving the live child's copy settings and prefix intact.
+function supplied_child(scope, stmt, original, parts, args)
+    site = supplied_site(stmt)
+    site === nothing && return stmt, args
+    key = site.rhs
+    key isa Symbol && get(args, key, nothing) isa Model || return stmt, args
+    haskey(parts.writes, key) && return stmt, args
+    haskey(scope.conditioned, key) && return stmt, args
+    all(parts.users[key]) do i
+        other = supplied_site(original[i])
+        other !== nothing && other.rhs === key
+    end || return stmt, args
+    data = get(scope.conditioned, site.lhs, NamedTuple())
+    data isa NamedTuple || return stmt, args
+    # Keep the child's own observations under an override. The parent
+    # already owns its part of the merged observations.
+    model = args[key]
+    fresh = model === scope.args[key]
+    conditioned = fresh ? deepcopy(model.conditioned) : model.conditioned
+    source = original_statements(model)
+    observed = merge(conditioned, data)
+    child = analyze(model.mod, model.args, observed, source; owned=true)
+    child === nothing && return stmt, args
+    result = reduce_child(site, child, source, typeof(model.evaluation_fn))
+    result === site && return stmt, args
+    # WrenCore shares Model arguments. Copy their inputs only when a rule
+    # applies, sharing the same snapshot between uses of the same model.
+    if fresh
+        evaluator = model.evaluation_fn
+        snapshot = rebuild(model, (; conditioned), WrenCore._model_stmts(model); evaluator)
+        args = Base.setindex(args, snapshot, key)
+    end
+    return map_calls(x -> x === site ? result : x, stmt), args
+end
+
+# These plans run only when scoring the parent. Keep the original coordinates
+# for vectorization, and keep normalizers even in an aggressive parent.
+function reduce_child(site, child, source, F)
+    reduced = rewrite(child, source; threaded=false)
+    for (i, s) in pairs(reduced)
+        s === source[i] || s isa Rewrite || (reduced[i] = Rewrite(source[i], s, child))
+    end
+    return child_evaluator(site, child, source, reduced, F)
+end
+
+# Forward fixed scalar settings (e.g. the size of an iid site). A sampled
+# argument stays a runtime input, even if it is the child's only parameter.
+function child_inputs(scope, site, names, writes)
+    length(site.rhs.args) == length(names)+1 || return nothing
+    inputs = Any[]
+    for arg in Iterators.drop(site.rhs.args, 1)
+        if arg isa Symbol && haskey(writes, arg)
+            haskey(scope.samples, arg) && parameter_shape(scope, arg) == () ||
+                return nothing
+            push!(inputs, nothing)
+        else
+            value = fixed(scope, arg)
+            value isa DataNumber || return nothing
+            push!(inputs, value)
+        end
+    end
+    return NamedTuple{names}(Tuple(inputs))
+end
+
 function trace_child(scope, site, data, ctx)
-    f = binding(scope, first(site.rhs.args))
+    # A blocked assignment can shadow the module in a qualified call.
+    f = binding(scope, first(site.rhs.args), ctx.writes)
     f isa Function && Base.issingletontype(typeof(f)) && !known_function(f) || return site
     any(g -> g === f, ctx.path) && return site
     n = length(site.rhs.args) - 1
@@ -416,9 +497,20 @@ function trace_child(scope, site, data, ctx)
         filter(s -> isexpr(s, :call, 3) && s.args[2] isa WrenCore.EvaluationFn, code)
     length(constructors) == length(evaluators) == 1 || return site
     stmts, mod = only(constructors).args[6:7]
+    original = stmts.stmts
+    F = typeof(only(evaluators).args[2])
+    if isempty(ctx.path) &&
+       ctx.inline === site &&
+       !isempty(data) &&
+       all(plain_data, values(data))
+        inputs = child_inputs(scope, site, names, ctx.writes)
+        if inputs !== nothing
+            child = analyze(mod, inputs, data, original; partial=true, owned=true)
+            child === nothing || return reduce_child(site, child, original, F)
+        end
+    end
     args = NamedTuple{names}(ntuple(_ -> nothing, n))
     child = Scope(; mod, args, conditioned=data, aggressive=scope.aggressive)
-    original = stmts.stmts
     scanned = all(s -> scan_statement!(child, s), original)
     # Building a new evaluator would expand an unknown macro a second time.
     scanned || !any(s -> hidden_bindings(syntax(s)), original) || return site
@@ -437,9 +529,12 @@ function trace_child(scope, site, data, ctx)
         expr = trace_expr(child, s, next)
         reduced[i] = native_rewrite(child, s, expr)
     end
+    return child_evaluator(site, child, original, reduced, F)
+end
+
+function child_evaluator(site, child, original, reduced, F)
     all(i -> original[i] === reduced[i], eachindex(original)) && return site
-    evaluate = prepare_evaluator((; args, mod), original, reduced, child)
-    F = typeof(only(evaluators).args[2])
+    evaluate = prepare_evaluator(child, original, reduced, child)
     plan = ChildEvaluator{F,typeof(evaluate)}(evaluate)
     rhs = :($with_evaluator($(syntax(site.rhs)), $(QuoteNode(plan))))
     return WrenCore._with_rhs(site, rhs)

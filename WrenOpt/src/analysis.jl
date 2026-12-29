@@ -57,13 +57,14 @@ function analyze(
     partial=false,
     aggressive=false,
     early_return=false,
+    owned=false,
 )
     plain = all(plain_data, values(conditioned))
     partial || (plain && all(plain_argument, values(args))) || return nothing
     # Unknown conditioned objects may not support copying. They and any
     # potentially aliased observations remain on the original path.
     nested = plain || plain_observations(conditioned)
-    snapshot = nested ? deepcopy(conditioned) : conditioned
+    snapshot = nested && !owned ? deepcopy(conditioned) : conditioned
     drop_constants = aggressive && !early_return
     scope = Scope(; mod, args, conditioned=snapshot, aggressive, drop_constants)
     all(stmt -> scan_statement!(scope, stmt), stmts) || return nothing
@@ -120,6 +121,27 @@ function independent_statements(model, stmts)
     for (call, i) in zip(scope.calls, calls)
         known_call!(scope, call; prepare=false) || (blocked[i] = true)
     end
+    # A supplied child needs a parent with known calls. For an inline
+    # constructor, the child itself can be the sole unknown statement.
+    opaque = count(blocked)
+    single_call = opaque == 1 && !any(unparsed)
+    has_models = any(x -> x isa Model, values(args))
+    supplied = iszero(opaque) && has_models
+    # A namespace is not itself an array. Check its leaves before connecting
+    # it to every other observation, including those outside the submodel.
+    independent = nothing
+    if has_models || any(x -> x isa NamedTuple, values(conditioned))
+        arrays = AbstractArray[]
+        independent = independent_data(conditioned, arrays)
+        if has_models
+            independent || return nothing
+            all(values(args)) do x
+                x isa Model || return plain_argument(x)
+                return independent_data(x.args, arrays) &&
+                       independent_data(x.conditioned, arrays)
+            end || return nothing
+        end
+    end
     edges = [Int[] for _ in stmts]
     conditioned_arrays = Symbol[]
     for (name, indices) in users
@@ -138,7 +160,7 @@ function independent_statements(model, stmts)
             end
             # Conditioned values can alias each other. Model arguments
             # already have separate storage.
-            if haskey(conditioned, name) && !(value isa DataNumber)
+            if independent !== true && haskey(conditioned, name) && !(value isa DataNumber)
                 for other in conditioned_arrays
                     x = conditioned[other]
                     if !plain_data(value) || !plain_data(x) || Base.mightalias(value, x)
@@ -172,7 +194,17 @@ function independent_statements(model, stmts)
     # A placeholder keeps statement positions and the implicit return intact.
     safe = copy(stmts)
     safe[blocked] .= Ref(OtherStatement(nothing))
-    return (; safe, blocked, early_return, users, writes=scope.writes, unparsed)
+    return (;
+        safe,
+        blocked,
+        early_return,
+        users,
+        writes=scope.writes,
+        unparsed,
+        independent,
+        supplied,
+        single_call,
+    )
 end
 
 function connect!(edges, indices)
@@ -253,14 +285,14 @@ function scan_statement!(scope, stmt)
     return true
 end
 
-function binding(scope, x)
+function binding(scope, x, writes=scope.writes)
     if x isa Symbol
-        (haskey(scope.args, x) || haskey(scope.writes, x)) && return nothing
+        (haskey(scope.args, x) || haskey(writes, x)) && return nothing
         mod, name = scope.mod, x
     elseif x isa GlobalRef
         mod, name = x.mod, x.name
     elseif isexpr(x, :., 2) && last(x.args) isa QuoteNode
-        mod, name = binding(scope, first(x.args)), last(x.args).value
+        mod, name = binding(scope, first(x.args), writes), last(x.args).value
         mod isa Module && name isa Symbol || return nothing
     else
         return nothing

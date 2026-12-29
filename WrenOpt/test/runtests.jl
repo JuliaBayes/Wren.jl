@@ -3864,4 +3864,6 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
     end
 end
 
+include("submodels.jl")
+
 end # module WrenOptTests

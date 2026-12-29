@@ -244,8 +244,9 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
         )
         scope === nothing && return model
         stmts = rewrite(scope, parts.safe; threaded)
-        trace_blocked!(stmts, scope, original, parts)
+        args = trace_blocked!(stmts, scope, original, parts)
     else
+        args = model.args
         stmts = rewrite(scope, original; threaded)
     end
     changed = false
@@ -259,13 +260,13 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
     end
     (; evaluate, data) = prepare_evaluator(model, original, stmts, scope)
     evaluator = WrenCore.EvaluationFn(PreparedEvaluator(evaluate, data, code, aggressive))
-    return rebuild(model, scope, stmts; evaluator)
+    return rebuild(model, scope, stmts; evaluator, args)
 end
 
-function rebuild(model::Model, scope, stmts; evaluator=nothing)
+function rebuild(model::Model, scope, stmts; evaluator=nothing, args=model.args)
     return Model(
         model.name,
-        model.args,
+        args,
         WrenStmts(stmts),
         model.mod;
         conditioned=scope.conditioned,
