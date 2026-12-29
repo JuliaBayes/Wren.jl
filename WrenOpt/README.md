@@ -342,6 +342,11 @@ The rule needs dense `Float64` data and scalar or matching array fields. It foll
 `@wren` calls, skips possible aliases and stops at recursion. Constructors still run. The submodel evaluator must match the inspected definition.
 Reactant traces the original method. After editing a method, optimize the original model again.
 
+A parent can also take a ready-made child model as an argument.
+Suppose the parent uses that child twice, with a different vector of readings at each site.
+WrenOpt prepares two summaries using the observations that reach each site.
+If another call might change the readings, the child keeps its original evaluator.
+
 ### How does WrenOpt choose a calculation?
 
 WrenOpt applies local rules until none match. Each step removes work. For real data, squaring removes the sign and gives a nonnegative result.
@@ -648,6 +653,7 @@ WrenOpt turns `μ += β[k] * y[t-k]` into a fixed lag matrix. Differencing fixed
 An estimated moving-average coefficient changes the history on every proposal. For `x[t] = a + b * (y[t-1] - x[t-1])`,
 WrenOpt can score each state immediately. This works for a changing scale too, as in GARCH.
 It requires a local vector, one initial value, one lag and a single observation loop. Returning the path keeps the vector.
+For a shared Normal scale, WrenOpt accumulates the squared residuals and scores the scale once.
 
 Suppose `s[t] = sqrt(a + b * (y[t-1] - μ)^2 + c * s[t-1]^2)` and the observation
 is `Normal(μ, s[t])`. The next step only needs `s[t]^2`. WrenOpt scores the initial
@@ -655,8 +661,15 @@ scale as supplied, then carries the variance and uses its logarithm directly.
 This avoids a square root and a square on every subsequent step. The rule
 requires a `Float64` state and nonnegative terms. With signed terms, cancellation
 can expose the rounding of the square root, so WrenOpt keeps the scale.
+For a run of ordinary variances it takes the log of a product of up to 16 terms.
+Only variances between `2.0^-30` and `2.0^30` enter these products. This keeps both the product and its reciprocal finite.
 
 ### Count models
+
+Suppose every row and column pair occurs `r` times and its Poisson log rate is `a[i] + b[j]`.
+The observed counts enter the linear term only through their row and column totals.
+The total rate is `r * sum(exp, a) * sum(exp, b)`. WrenOpt shifts both vectors before exponentiating to avoid overflow.
+It checks every cell for equal replication and keeps the original log factorials for the normalized score.
 
 | Model expression                          | What stays in the score                                                                                                                     |
 |:----------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -710,8 +723,10 @@ covariance(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
 ```
 
 The native Float64 rule checks the helper's operations and bindings without executing it.
-It evaluates the kernel on distinct distances and restores the original matrix order.
-Two such kernels added with `.+` can share the same lookup.
+On a regular grid one kernel value fills two matching diagonals.
+WrenOpt checks the entire distance matrix before using this symmetry.
+For other grids, up to 256 repeated distances can share a lookup. Larger irregular tables keep the original expression.
+Two such kernels added with `.+` can share the same plan.
 The diagonal adjustment, Cholesky factorization and any check for factorization failure stay in the model.
 Expect little gain when the factorization dominates or the distances rarely repeat.
 
@@ -911,6 +926,25 @@ With [two balanced sets of effects](src/contrast_draws.jl), as in Rats and Pilot
 Each contrast variance includes the measurement variance. Near that lower limit, WrenOpt proposes the group scale directly.
 This keeps values near zero in the posterior even when most variation comes from measurement error.
 
+Groups can also have different sizes and different predictor values.
+With independent Normal priors on the two population means and zero-centered half-Normal priors on all three scales,
+the [joint proposal](src/parent_draws.jl) can cover both scale ratios at once.
+It uses finer intervals where the bounds are loose and leaves both tails unbounded.
+
+#### Two-component mixtures
+
+Suppose `φ` contains two word distributions and each column of `θ` gives a document's topic proportions.
+Both sets of columns have independent Dirichlet priors. An observed word in document `j` has probabilities `(φ * θ)[:, j]`.
+
+If the same word occurs 100 times in one document, only 101 counts can go to the first topic.
+The [mixture sampler](src/mixture_draws.jl) counts those splits and integrates both simplex matrices.
+Cells that share neither word nor document can be proposed independently once the other counts are fixed.
+An acceptance step accounts for the shared topic totals. Conditional Dirichlet draws then recover both matrices in their original order.
+
+This works best when a few word and document pairs account for many observations.
+WrenOpt checks the number and size of the tables before building them.
+For many distinct pairs, try integrating the [short documents](#other-marginal-models) instead.
+
 ### Integrate out part of a model
 
 ```julia
@@ -987,6 +1021,10 @@ Reconstruction draws the Gaussian coefficients jointly given each retained draw 
 The rule accepts fixed scalar and iid Normal priors and `MvNormalScale` with a fixed diagonal scale.
 A coefficient that also enters another score stays in the model. Requesting its removal explicitly raises an error.
 
+If a single vector of correlated slopes remains, try `optimize_model(small; aggressive=true)` before calling `nuts`.
+WrenOpt can use the projected design and a fixed reference scale to choose new coordinates for Normal or Laplace slopes.
+The score still uses the sampled noise scale. The chain keeps the original slope values, so the same `reconstruct` works.
+
 A likelihood can sit inside a top-level `if !prior_only` when `prior_only` is a fixed Boolean model argument.
 `marginalize` follows the selected branch before it counts uses of each coefficient.
 In the PosteriorDB Diamonds model this removes 24 Gaussian slopes. NUTS samples the intercept and noise scale.
@@ -1036,7 +1074,8 @@ When groups share slopes, their sizes can differ. After integrating the intercep
 variance `τ^2 + σ^2/n[g]`. Here `τ` describes variation between intercepts and `σ` describes measurement error.
 WrenOpt combines these means with the within-group regression and the Normal priors on the shared coefficients.
 Groups with the same count can share a weight. Reconstruction draws the population coefficients jointly, then the intercepts.
-The hierarchical Radon example leaves two scales in NUTS. Use `marginalize(model, :alpha)` to retain the population coefficients.
+In the hierarchical Radon example, `marginalize(model)` leaves two scales. Use `marginalize(model, :alpha)` to retain the population coefficients.
+The [group sampler](#grouped-normal-regression) can sometimes draw the scales directly too.
 
 A shared intercept and varying slopes give the same calculation after rotating each group's observations along its predictor.
 The sum of squared predictor values replaces the group count. If all those values are zero, the group supplies no slope information.
