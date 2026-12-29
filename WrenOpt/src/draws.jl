@@ -157,6 +157,7 @@ function noise_plan(X, y, σ, law, slopes, α, intercept, order)
     flat = slopes isa WD.Flat
     G = flat ? Float64.(X) : Float64(slopes.σ) .* X
     r = flat ? y : y - X*fill(Float64(slopes.μ), p)
+    original = G
     student = intercept isa WD.TDist
     if student
         mx, my = vec(mean(G; dims=1)), mean(r)
@@ -180,6 +181,18 @@ function noise_plan(X, y, σ, law, slopes, α, intercept, order)
     positive_scale(unit) || return nothing
     d ./= unit
     z = (U'*R[1:p, end]) ./ unit
+    # Check the sizes of the terms before they cancel in the original
+    # predictor. At the reference noise scale each singular coordinate
+    # has absolute mean plus one standard deviation at most (|z|+1)/h.
+    h = flat ? d : hypot.(d, 1.0)
+    widths = abs.(V)*((abs.(z) .+ 1) ./ h)
+    first_slope = intercept isa WD.Normal ? 2 : 1
+    slopes_bound = view(widths, first_slope:p)
+    flat || (slopes_bound .+= abs(slopes.μ/slopes.σ))
+    for i in axes(original, 1)
+        total = sum(j -> abs(original[i, j])*slopes_bound[j], axes(original, 2))
+        small_design(total/unit) || return nothing
+    end
     center = student ? (; intercept, my, weights=(V'*mx) ./ unit, dz=d .* z, n) : nothing
     sq, proj = flat ? (Float64[], Float64[]) : (d .^ 2, z .^ 2)
     all(positive_scale, sq) && all(isfinite, proj) || return nothing
@@ -372,6 +385,7 @@ function heterogeneity_plan(graph, obs, alias)
     proposal isa WD.HalfCauchy &&
     proposal.μ==0 &&
     positive_scale(proposal.σ) || return nothing
+    small_design(parent.μ/minimum(err)) || return nothing
     unit = Float64(proposal.σ)
     variance = (Float64.(err) ./ unit) .^ 2
     all(positive_scale, variance) || return nothing

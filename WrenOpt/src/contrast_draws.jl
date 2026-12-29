@@ -48,6 +48,10 @@ function contrast_draw_plan(graph, term, eliminated)
         right = (s.q, sqrt(s.n/s.q), s.col)
         da = margin_mean(a.args[2].value, a.args[3].value, 0.0, s.p)
         db = margin_mean(b.args[2].value, b.args[3].value, 0.0, s.q)
+        # A shift between the margins leaves their sum unchanged. Either
+        # prior can anchor it closely enough to resolve group contrasts.
+        shift = min(max(abs(da.μ), da.σ), max(abs(db.μ), db.σ))
+        small_design(shift, sqrt(s.n)/unit) || return nothing
         δ = ((s.origin-da.μ)-db.μ)+s.offset
         means = ((; variance=s.n*((da.σ/unit)^2+(db.σ/unit)^2), square=s.n*(δ/unit)^2),)
         df = s.n-s.p-s.q+1

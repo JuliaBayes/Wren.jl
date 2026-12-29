@@ -12,9 +12,9 @@
             @observe y[i] ~ Normal(μ[i], σ)
         end
     end
-    @wren function crossed(y, g, h)
-        ma ~ Normal(0.2, 0.3)
-        mb ~ Normal(-0.4, 0.4)
+    @wren function crossed(y, g, h, sa, sb)
+        ma ~ Normal(0.2, sa)
+        mb ~ Normal(-0.4, sb)
         σ ~ Uniform(0.0, 2.0)
         τa ~ Uniform(0.0, 2.0)
         τb ~ Uniform(0.0, 2.0)
@@ -32,7 +32,7 @@
     y = a[g] .+ 0.4 .* e[g] .* e[h]
     scaled(L) = slopes(L .* (y .+ b[g] .* x), g, x, 0.2L, 2L, -0.4L, 1.5L)
     lines = scaled(1.0)
-    grid = crossed(y .+ b[h], g, h)
+    grid = crossed(y .+ b[h], g, h, 0.3, 0.4)
     for (model, limit) in ((lines, Inf), (grid, 2.0))
         draws = posterior_draws(Xoshiro(43), model, 1500)
         @test keys(NamedTuple(first(draws))) == (:ma, :mb, :σ, :τa, :τb, :a, :b)
@@ -53,8 +53,10 @@
             @test abs(mean(atan(d[name]) for d in draws)-μ) < 5sqrt(variance/length(draws))
         end
     end
-    uneven = crossed(y .+ b[h], g, [2; h[2:end]])
+    uneven = crossed(y .+ b[h], g, [2; h[2:end]], 0.3, 0.4)
     @test_throws ArgumentError posterior_draws(Xoshiro(43), uneven, 1)
+    diffuse = crossed(y .+ b[h], g, h, 1e17, 1e17)
+    @test_throws ArgumentError posterior_draws(Xoshiro(43), diffuse, 1)
 
     # Flat scale priors make a change of response units exact.
     L = 7.5e152

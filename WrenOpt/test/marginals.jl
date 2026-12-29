@@ -114,6 +114,35 @@
         @test last(large) ≈ last(base)
     end
 
+    @wren function cancelling_slopes(X, y, w)
+        @iid b ~ Normal(0.0, w) size=2
+        σ ~ HalfCauchy()
+        μ = X*b
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    # Near 2^40 no pair of Float64 coefficients can resolve the first row.
+    Xc=[1.0 -1.0; zeros(16) fill(2.0^-40, 16)]
+    yc=[2.0^-15; 1 .+ repeat([-2.0^-26, 2.0^-26], 8)]
+    @test_throws ArgumentError posterior_draws(rng, cancelling_slopes(Xc, yc, 2.0^40), 1)
+    @test_throws ArgumentError posterior_draws(rng, regression(Xc, yc), 1)
+
+    @wren function large_location(y, s)
+        μ ~ Normal(1e20, 1.0)
+        τ ~ HalfCauchy()
+        @iid z ~ Normal() size=length(y)
+        θ=μ .+ τ .* z
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(θ[i], s[i])
+        end
+    end
+    @test_throws ArgumentError posterior_draws(
+        rng,
+        large_location(fill(1e20, 4), ones(4)),
+        1,
+    )
+
     @wren function weighted(y, s)
         μ ~ Normal(1.0, 2.0)
         τ ~ HalfCauchy()

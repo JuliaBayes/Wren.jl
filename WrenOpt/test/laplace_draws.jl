@@ -68,4 +68,18 @@
     )
         @test_throws ArgumentError posterior_draws(Xoshiro(1), cancelling(data, X, b), 1)
     end
+
+    @wren function large_intercept(y, X, H, C, b)
+        a ~ Normal(0.7, 1.3)
+        @iid δ ~ Laplace(0.0, b) size=1
+        σ ~ HalfNormal(0.0, 0.8)
+        μ = ((H .* a .+ X*δ) .- H .* a) .+ C .* a
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], σ)
+        end
+    end
+    # The integrated intercept can hide a small slope too.
+    s=1e-13
+    m=large_intercept(s .* y, reshape(x, :, 1), fill(1e6, 16), fill(s, 16), 0.3s)
+    @test_throws ArgumentError posterior_draws(Xoshiro(1), m, 1)
 end

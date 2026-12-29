@@ -28,8 +28,10 @@ function laplace_draw_plan(graph, i, obs)
     p=laplace_proposal(block.score, only(slopes.shape), Float64(d.b), Float64(law.σ))
     p===nothing && return nothing
     # Check before cancellation of opposite terms in the predictor.
-    # A large slope can hide the intercept at the fitted noise scale.
-    small_design(d.b, block.bound/min(1.0, sqrt(p.x))) || return nothing
+    # Either the Laplace slope or an integrated Gaussian coefficient can
+    # hide the other term at the fitted noise scale.
+    bound = block.bound/min(1.0, sqrt(p.x))
+    all(x -> small_design(x, bound), (d.b, block.μ, block.τ)) || return nothing
     return LaplaceDrawPlan(
         source_order(priors),
         Val((β, σ, block.take...)),
