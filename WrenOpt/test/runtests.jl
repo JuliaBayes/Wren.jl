@@ -2835,6 +2835,17 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         p = VarNamedTuple(μ=0.0, a=1e200, b=0.5)
         @test loglikelihood(optimize_model(large), p) ≈ loglikelihood(large, p)
 
+        # Flush across two block boundaries and a final partial block.
+        # At row 17 the previous observation forces a scalar fallback.
+        data = zeros(38)
+        data[16] = 1e6
+        mixed = changing_scale(data, 0.25)
+        reduced = check_model(mixed; backends=(DEFAULT_AD, AutoMooncake()))
+        for a in (0x1p-42, 0x1p-30, 0x1p30, 0x1p42)
+            p = VarNamedTuple(μ=0.0, a=a, b=0.0)
+            @test loglikelihood(reduced, p) ≈ loglikelihood(mixed, p)
+        end
+
         # A signed term can cancel the preceding variance exactly if the
         # square root and its rounding are eliminated.
         @wren function signed_scale(y)

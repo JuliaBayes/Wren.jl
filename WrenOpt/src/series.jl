@@ -64,7 +64,25 @@ nonnegative_factors(xs...) = all(x -> x >= 0, xs)
     return -(δ * (δ / v) + log(v) + WD.log2π) / 2
 end
 
-const SERIES_SQUARES = gensym(:squares)
+# A block of 16 such variances keeps the product and its reciprocal
+# between 2^-480 and 2^480. Flush at each boundary, even on a fallback.
+@inline function variance_step(state, y, μ, v, t)
+    score, product = state
+    if 0x1p-30 <= v <= 0x1p30
+        δ = y-μ
+        score -= (δ*(δ/v)+WD.log2π)/2
+        product *= v
+    else
+        score += variance_score(y, μ, v)
+    end
+    if iszero((t-1)%16)
+        return score-log(product)/2, 1.0
+    end
+    return score, product
+end
+variance_total(state) = state[1]-log(state[2])/2
+
+const SERIES_TOTAL = gensym(:total)
 
 # Match the shared-scale BatchedNormal, including squaring before division.
 @inline function batch_normal_score(ss, σ, n)
@@ -152,14 +170,19 @@ function stream_observations(scope, stmt, loop, output, previous)
         next = variance_lag(scope, variance, name, factors)
         if next !== nothing && !same_code(next, variance)
             # Score the initial scale as supplied, before squaring it.
-            use_variance = :($T === $Float64 && $nonnegative_factors($(factors...)))
+            use_variance = :(
+                $T === $Float64 &&
+                $(!)($(WD.within_compile)()) &&
+                $nonnegative_factors($(factors...))
+            )
             start = :($name = $(abs2)($name))
             step = :($name = $(convert)($T, $(series_reads(scope, next, t))))
-            term = AddLogLikelihood(
-                site.name,
-                :($variance_score($series_entry($data, $t), $(args[2]), $name)),
-            )
-            fast = WrenExpr(:block, Any[start, transition_loop(step, term)])
+            state = SERIES_TOTAL
+            init_state = :($state = (0.0, 1.0))
+            add = :($state = $variance_step($state, $data[$t], $(args[2]), $name, $t))
+            total = AddLogLikelihood(site.name, :($variance_total($state)))
+            fast =
+                WrenExpr(:block, Any[start, init_state, transition_loop(step, add), total])
             body = WrenExpr(:if, Any[use_variance, fast, body])
         end
     end
@@ -169,7 +192,7 @@ function stream_observations(scope, stmt, loop, output, previous)
         guard = :($guard && $wide_slope($σ))
         # Keep each state update and store conversion in order. Only the
         # final sum of squares needs the common scale and normalizer.
-        ss = SERIES_SQUARES
+        ss = SERIES_TOTAL
         square(i) = :($(abs2)($(-)($data[$i], $name)))
         start = :($ss = $(square(1)))
         add = :($ss = $(+)($ss, $(square(t))))
