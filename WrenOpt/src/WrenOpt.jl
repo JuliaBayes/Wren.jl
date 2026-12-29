@@ -116,7 +116,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         active = true
         rhs = Expr(:call, stmt.rhs.args..., :($score_only($accs)))
         stmt = WrenCore._with_rhs(stmt, rhs)
-    elseif stmt isa Union{DeferredEffects,JointEffects,CountBlock} || (
+    elseif stmt isa Union{DeferredEffects,JointEffects,CountBlock,CenteredPredictor} || (
         stmt isa Sample &&
         isexpr(stmt.rhs, :call) &&
         first(stmt.rhs.args) in (RotatedNormal, Coefficient, WhitenedSlopes, CountEffects)
@@ -246,13 +246,13 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
     code = WrenCore._conditioning_code(model)
     original = first(code).stmts
     profile=profile_terms(model, original; aggressive)
-    scope=profile===nothing ?
-          analyze(model.mod, model.args, model.conditioned, original; aggressive) :
-          profile.scope
-    if profile!==nothing
-        args=model.args
-        stmts=rewrite_profile(profile, original)
-    elseif scope === nothing
+    special=profile===nothing ? rewrite_wide(model, original; aggressive) :
+            (profile.scope, rewrite_profile(profile, original))
+    args=model.args
+    if special!==nothing
+        scope, stmts=special
+    elseif (scope=analyze(model.mod, args, model.conditioned, original; aggressive)) ===
+           nothing
         parts = independent_statements(model, original)
         parts === nothing && return model
         scope = analyze(
@@ -268,7 +268,6 @@ function optimize_model(model::Model; aggressive::Bool=false, threaded::Bool=tru
         stmts = rewrite(scope, parts.safe; threaded)
         args = trace_blocked!(stmts, scope, original, parts)
     else
-        args = model.args
         stmts = rewrite(scope, original; threaded)
     end
     changed = false

@@ -97,12 +97,8 @@ function coefficient_weights(scope, expr, dims, site, p)
     return w!==nothing && scale_shape(scope, w, dims)==p ? w : nothing
 end
 
-function projection_marginal(model, names)
-    original=original_statements(model)
-    # A live row covariance can cost more than sampling the long vector.
-    # Reserve this change of coordinates for an explicitly requested site.
-    length(names)==1 && any(s->s isa TrackedQuantity && s.always_evaluated, original) ||
-        return nothing
+function wide_terms(model, original; aggressive=false)
+    any(s -> s isa TrackedQuantity && s.always_evaluated, original) || return nothing
     isempty(model.conditioned) && all(plain_argument, values(model.args)) || return nothing
     stmts=filter(is_statement, original)
     if last(stmts) isa ReturnStatement
@@ -112,8 +108,9 @@ function projection_marginal(model, names)
     length(stmts)>=4 || return nothing
     beta, pred, obs=stmts[(end-2):end]
     beta isa TrackedQuantity && pred isa TrackedQuantity && obs isa Batch || return nothing
+    k=findfirst(s -> s===beta, original)
     prefix=stmts[1:(end-3)]
-    scope=analyze(model.mod, model.args, model.conditioned, prefix)
+    scope=analyze(model.mod, model.args, model.conditioned, prefix; aggressive)
     scope===nothing && return nothing
     all(==(1), values(scope.writes)) && isdisjoint(keys(scope.writes), keys(model.args)) ||
         return nothing
@@ -161,11 +158,37 @@ function projection_marginal(model, names)
     index>0 || return nothing
     sample=prefix[index].tilde
     site=sample.lhs
-    names===(site,) && scope.uses[site]==1 && site!==bias || return nothing
+    scope.uses[site]==1 && site!==bias || return nothing
     law=prior_law(scope, site_call(scope, sample))
     law isa WD.Normal && law.μ==0 && law.σ==1 || return nothing
     weights=coefficient_weights(scope, syntax(beta.expr), dims, site, p)
     weights===nothing && return nothing
+    return (;
+        scope,
+        prefix,
+        beta,
+        pred,
+        obs,
+        X,
+        bias,
+        site,
+        sample,
+        index,
+        weights,
+        dims,
+        k,
+    )
+end
+
+function projection_marginal(model, names)
+    # A live row covariance can cost more than sampling the long vector.
+    # Reserve this change of coordinates for an explicitly requested site.
+    length(names)==1 || return nothing
+    terms=wide_terms(model, original_statements(model))
+    terms===nothing && return nothing
+    (; scope, prefix, pred, obs, X, bias, site, sample, index, weights)=terms
+    names===(site,) || return nothing
+    n=size(X, 1)
     U, d, basis=svd(X)
     left=U .* transpose(d)
     A=permutedims(basis)
@@ -186,4 +209,162 @@ function projection_marginal(model, names)
         :marginal,
     )
     return reconstruction(model, reduced, ProjectionConditional(conditional, A, site))
+end
+
+# The sampler intercept is the mean linear predictor. Slopes often
+# follow the intercept in source order. Read the latent values in that
+# order and defer only the intercept transform until the slopes exist.
+struct CenteredPredictor <: AbstractWrenExpr
+    sites::Tuple
+    slopes::TrackedQuantity
+    means::Union{Expr,QuoteNode}
+end
+
+function template!(data, p::CenteredPredictor)
+    return CenteredPredictor(p.sites, p.slopes, template!(data, p.means))
+end
+
+function centered_value(space, raw, vn, d, x, b)
+    shift=WD.within_compile() ? sum(x .* b) : dot(x, b)
+    law=Coefficient(d, 1.0, -shift)
+    a, t, j=WrenCore.apply_parameter_space(space, raw, vn, law)
+    # Keep a reversible pair for accumulators that store the distribution.
+    return a, t, j, t.transform isa WrenCore.AsUnconstrainedVec ? law : d
+end
+
+function WrenCore.emit_model_expr(
+    p::CenteredPredictor,
+    accs,
+    conditioned,
+    source,
+    space,
+    ctx,
+)
+    α=first(p.sites)
+    β=p.slopes.name
+    args=(accs, conditioned, source, space, ctx)
+    rest=Base.tail(p.sites)
+    read=Expr(:block)
+    record=Expr(:block)
+    for s in rest
+        site=s isa IID ? s.tilde : s
+        x=site.lhs
+        vn, name=WrenCore.VarName{x}(), Val(site.name)
+        @gensym d raw tv jac
+        law=syntax(site.rhs)
+        s isa IID && (law=:($(WrenCore.iid)($law, $(syntax(s.size)))))
+        push!(
+            read.args,
+            :($d=$law),
+            :($raw=$(WrenCore.get_latent)($source, $vn, $d, $name)),
+        )
+        push!(
+            read.args,
+            :(($x, $tv, $jac)=$(WrenCore.apply_parameter_space)($space, $raw, $vn, $d)),
+        )
+        push!(
+            record.args,
+            :(
+                $accs=$(WrenCore.accumulate_assume!!)(
+                    $accs,
+                    $x,
+                    $tv,
+                    $vn,
+                    $d,
+                    $jac,
+                    $x,
+                    $name,
+                )
+            ),
+        )
+    end
+    # In model space, keep callbacks interleaved with source reads.
+    # FromValues can also wrap a vector. Test the actual intercept value.
+    @gensym d raw tv jac
+    x=α.lhs
+    vn, name=WrenCore.VarName{x}(), Val(α.name)
+    tracked=TrackedQuantity(β, β, true, Symbol[])
+    save=:($accs=$(WrenCore.accumulate_assume!!)($accs, $x, $tv, $vn, $d, $jac, $x, $name))
+    return quote
+        $d=$(syntax(α.rhs))
+        $raw=$(WrenCore.get_latent)($source, $vn, $d, $name)
+        if $space isa $(WrenCore.OriginalSpace) &&
+           !($raw.transform isa $(WrenCore.AsUnconstrainedVec))
+            $x, $tv, $jac=$(WrenCore.apply_parameter_space)($space, $raw, $vn, $d)
+            $save
+            $(WrenCore.emit_statements(rest, args...))
+            $(WrenCore.emit_model_expr(p.slopes, args...))
+        else
+            $read
+            $β=$(syntax(p.slopes.expr))
+            $x, $tv, $jac, $d=$centered_value($space, $raw, $vn, $d, $(p.means), $β)
+            $save
+            $record
+            $(WrenCore.emit_model_expr(tracked, args...))
+        end
+    end
+end
+
+function center_predictor!(output, plan, beta)
+    (; scope, X, bias, k)=plan
+    bias isa Symbol && get(scope.uses, bias, 0)==1 || return false
+    intercept=get(scope.samples, bias, nothing)
+    intercept isa Sample || return false
+    info=site_call(scope, intercept)
+    info!==nothing && info.D===WD.Normal && info.shape==() || return false
+    i=findfirst(s->s===intercept, output)
+    # Fixed dimensions can stay where they were defined. Never move a
+    # draw past a request to record an intermediate value.
+    any(s -> s isa TrackedQuantity, view(output, i:(k-1))) && return false
+    ids=filter(j -> output[j] isa Union{Sample,IID}, i:(k-1))
+    # As in the QR rule, only move a direction when correlation
+    # explains more than a quarter of its squared norm.
+    means=vec(mean(X; dims=1))
+    energy=sum(abs2, X)
+    isfinite(energy) && size(X, 1)*sum(abs2, means)>energy/4 || return false
+    block=CenteredPredictor(Tuple(output[ids]), beta, QuoteNode(means))
+    for j in ids
+        output[j]=DeferredEffects()
+    end
+    output[k]=block
+    return true
+end
+
+# Only inline a scale used by one dotted product. The weight proof
+# above has already checked the live operands and their dimensions.
+function fuse_factor(x, name, scale)
+    x===name && return scale
+    isexpr(x, :call, 3) && first(x.args)===:.* || return nothing
+    _, a, b=x.args
+    left=WrenCore.occurs_in_expr(a, name)
+    left==WrenCore.occurs_in_expr(b, name) && return nothing
+    sub=fuse_factor(left ? a : b, name, scale)
+    sub===nothing && return nothing
+    return left ? :($sub .* $b) : :($a .* $sub)
+end
+
+function fuse_slopes(beta, dims)
+    expr=syntax(beta.expr)
+    isexpr(expr, :let, 2) || return beta
+    init, body=expr.args
+    lines=filter(is_statement, body.args)
+    length(lines)>=2 || return beta
+    name, value=lines[end-1].args
+    dims[name]>0 || return beta
+    result=fuse_factor(last(lines), name, value)
+    result===nothing && return beta
+    fused=Expr(:let, init, Expr(:block, lines[1:(end-2)]..., result))
+    return TrackedQuantity(beta.name, fused, true, beta.tqs_triggering_evaluation)
+end
+
+function rewrite_wide(model, original; aggressive)
+    plan=wide_terms(model, original; aggressive)
+    plan===nothing && return nothing
+    beta=fuse_slopes(plan.beta, plan.dims)
+    output=copy(original)
+    if !(aggressive && center_predictor!(output, plan, beta))
+        beta===plan.beta && return nothing
+        output[plan.k]=beta
+    end
+    return plan.scope, output
 end

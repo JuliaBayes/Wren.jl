@@ -90,6 +90,7 @@ function same_code(a, b)
     elseif a isa Union{
         Rewrite,
         JointEffects,
+        CenteredPredictor,
         CountBlock,
         AddLogLikelihood,
         OtherStatement,

@@ -224,6 +224,18 @@ a Bernoulli observation contributes curvature `1/4` at zero. If the model draws 
 WrenOpt puts its column last in the factorization. Back substitution then recovers the intercept first.
 The rule skips weak correlations and poorly resolved designs. The likelihood still uses the original log odds.
 
+When there are more coefficients than observations, the design alone cannot identify every slope.
+A regularized horseshoe also changes the scale of each slope during sampling.
+For a tracked predictor `f = α .+ X * β`, [the wide regression rule](src/wide.jl) can still center the intercept.
+It needs a Normal intercept and tracked slopes made from standard Normal draws and positive scales.
+
+Let `m` contain the column means of `X`. The sampler uses `α + dot(m, β)`, the mean log odds.
+Changing a slope can then leave the mean prediction fixed.
+The map adds a shift to one coordinate, so its Jacobian determinant is one.
+WrenOpt restores `α` before scoring its prior or returning a draw, even when the model declares it first.
+The rule requires the mean row to explain more than a quarter of the squared norm of the design.
+In either mode, WrenOpt can also fuse a local scale used once into the product that forms the slopes.
+
 ### Count regressions with random effects
 
 Suppose a Poisson regression has one Normal effect per count.
