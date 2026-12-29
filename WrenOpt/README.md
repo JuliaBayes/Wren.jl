@@ -907,6 +907,9 @@ These bounds give a proposal for `σ²`. A Pareto tail covers arbitrarily large 
 The acceptance test uses the actual ratio, both priors and the exact integrated likelihood.
 
 With [fixed group priors](src/county_draws.jl), a least squares fit supplies the proposal for the noise variance and all coefficients.
+With [two balanced sets of effects](src/contrast_draws.jl), as in Rats and Pilots, group differences supply two more variance proposals.
+Each contrast variance includes the measurement variance. Near that lower limit, WrenOpt proposes the group scale directly.
+This keeps values near zero in the posterior even when most variation comes from measurement error.
 
 ### Integrate out part of a model
 

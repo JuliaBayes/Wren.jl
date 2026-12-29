@@ -166,9 +166,7 @@ end
 
 function population_conditional(s, σ, prior, τ)
     error = hypot(σ, s.q * τ) / sqrt(s.count)
-    δ = s.offset + (s.origin - prior.μ) * s.q
-    step = normal_step(WD.Normal(0.0, prior.σ), δ, error, s.q, 0.0)
-    return WD.Normal(prior.μ + step.μ, step.σ)
+    return normal_step(prior, s.offset, error, s.q, -s.origin*s.q)
 end
 
 function population_score(s, σ, a, τa, b, τb)
@@ -231,7 +229,7 @@ end
 function margin_mean(d, multiplier, τ, p)
     se = τ / sqrt(p)
     d isa Number && return WD.Normal(multiplier*d, se)
-    return WD.Normal(multiplier*d.μ, hypot(multiplier*d.σ, se))
+    return WD.Normal(multiplier*float(d.μ), hypot(multiplier*float(d.σ), se))
 end
 
 function crossed_evidence(s, σ, a, τa, b, τb)
@@ -260,9 +258,8 @@ function Base.rand(rng::WrenCore.AbstractRNG, d::MarginDraw)
     (; prior, other, τ, σ, stats, contrasts) = d
     (; n, origin, offset) = stats
     μ, sd = other isa WD.Normal ? (other.μ, other.σ) : (mean(other), 0.0)
-    δ = ((origin-prior.μ)-μ)+offset
-    step = normal_step(WD.Normal(0.0, prior.σ), δ, hypot(σ/sqrt(n), sd), 1.0, 0.0)
-    grand = prior.μ + rand(rng, step)
+    law = normal_step(prior, offset, hypot(σ/sqrt(n), sd), 1.0, μ-origin)
+    grand = rand(rng, law)
     # Project independent noises onto the zero-sum subspace.
     error = σ * sqrt(length(contrasts)/n)
     h = hypot(τ, error)

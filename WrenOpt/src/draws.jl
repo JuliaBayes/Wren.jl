@@ -64,7 +64,7 @@ function draw_plan(model)
         return glm_draw_plan(graph, i, obs)
     obs.D === WD.Normal && idx !== nothing && length(args) == 2 && all(isfinite, y) ||
         return nothing
-    if length(priors) in (3, 4, 5) && any(p -> !isempty(p.shape), values(priors))
+    if length(priors) in (3, 4, 5, 7) && any(p -> !isempty(p.shape), values(priors))
         groups = group_draw_plan(graph)
         groups === nothing || return groups
     end

@@ -29,6 +29,7 @@ function group_draw_plan(graph)
     eliminated = Set{Symbol}()
     retained = copy(stmts)
     line_block!(graph, i, obs, (), retained, Sample[], blocks, eliminated)
+    length(priors)==7 && return contrast_draw_plan(graph, retained[i], eliminated)
     length(blocks) == 1 || return nothing
     block = only(blocks)
     (; σ, τ, s, data) = block.fit
