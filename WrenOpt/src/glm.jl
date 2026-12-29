@@ -542,12 +542,18 @@ function count_array(r, η, logit, y)
     return inline_count_fallback(r, p, y)
 end
 
+@inline function effect_width(σ, noise, shape)
+    adjusted = shape === nothing ? noise : count_norm(noise, shape.noise)
+    r, width = count_width(σ, adjusted)
+    return r, width, log(width)
+end
+
 function count_score(
     accs,
     z,
     ::Type{D},
     σ,
-    rows,
+    summary,
     shape,
     ::Val{flat},
     ::Val{centered},
@@ -555,13 +561,17 @@ function count_score(
 ) where {D,flat,centered,N}
     ll = prior = jac = 0.0
     effects = centered ? similar(z) : nothing
+    (; rows, noise) = summary
+    # Equal fixed errors still share a width when dispersion changes.
+    # Read each effect and add its log Jacobian in the original order.
+    widths = noise === nothing ? nothing : map(x -> effect_width(σ, x, shape), noise)
     for i in eachindex(z, rows)
         row = rows[i]
         μ = foldl(+, map(*, row.x, β))
-        noise = shape === nothing ? row.noise : count_norm(row.noise, shape.noise)
         anchor =
             shape !== nothing && row.stats.logit ? shape.shift - row.anchor : row.anchor
-        r, width = count_width(σ, noise)
+        r, width, logwidth =
+            widths === nothing ? effect_width(σ, row.noise, shape) : widths[row.index]
         e = abs2(r) * (anchor - μ) + width * z[i]
         if centered
             effects[i] = e
@@ -569,7 +579,7 @@ function count_score(
             ll += count_term(D, μ + e, row.stats, shape)
         end
         prior -= abs2(e / σ) / 2
-        jac -= log(width)
+        jac -= logwidth
     end
     if centered
         # Centering introduces one dependency across rows. Subtract the
@@ -670,8 +680,12 @@ function fuse_counts!(scope, stmts, output, i, plan)
 end
 
 function pack_count_rows(X, stats, data, ::Val{N}) where {N}
-    return map(eachindex(data.anchor)) do i
+    table = distinct_values(data.noise)
+    rows = map(eachindex(data.anchor)) do i
         x = ntuple(j -> X[i, j], Val(N))
-        (; x, noise=data.noise[i], anchor=data.anchor[i], stats=stat_row(stats, i))
+        row = (; x, anchor=data.anchor[i], stats=stat_row(stats, i))
+        table === nothing ? (; row..., noise=data.noise[i]) :
+        (; row..., index=last(table)[i])
     end
+    return (; rows, noise=table === nothing ? nothing : first(table))
 end
