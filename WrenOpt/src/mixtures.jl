@@ -32,8 +32,9 @@ end
 # likely component at each word to avoid multiplying tiny probabilities.
 function mixture_weights(A, words, levels)
     n, k = size(words, 1), size(A, 2)
-    p = ones(eltype(A), n, 1)
-    score = zero(eltype(A))
+    T=promote_type(eltype(A), Float64)
+    p = ones(T, n, 1)
+    score = zero(T)
     for t in axes(words, 2)
         (; source, weight) = levels[t]
         terms = A[words[:, t], :]
@@ -47,7 +48,7 @@ function mixture_weights(A, words, levels)
                 dims=2,
             )
         else
-            dest = zeros(eltype(A), n, size(source, 2))
+            dest = zeros(T, n, size(source, 2))
             for col in axes(source, 2), j in 1:k
                 weight[j, col]==0 && continue
                 for i in 1:n
@@ -60,32 +61,75 @@ function mixture_weights(A, words, levels)
     return p, score
 end
 
-function pair_evidence(A, words, α)
-    score = zero(eltype(A))
-    total = sum(α)
-    for i in axes(words, 1)
-        p = q = r = zero(score)
-        for j in eachindex(α)
-            x = A[words[i, 1], j]
-            y = A[words[i, end], j]
-            p += α[j]*x
-            q += α[j]*y
-            r += α[j]*x*y
+# The Dirichlet moment is a sum over partitions of the tokens.
+# Tokens in a block use the same component. A block of j tokens
+# contributes its weighted product times (j-1)!.
+@inline function word_moment(A, words, i, α, ::Val{N}) where {N}
+    a=b=c=d=ab=ac=ad=bc=bd=cd=abc=abd=acd=bcd=abcd=zero(eltype(A))
+    for k in eachindex(α)
+        x=A[words[i, 1], k]
+        y=A[words[i, 2], k]
+        h=α[k]*x
+        l=α[k]*y
+        a+=h
+        b+=l
+        ab+=h*y
+        if N>=3
+            z=A[words[i, 3], k]
+            c+=α[k]*z
+            ac+=h*z
+            bc+=l*z
+            abc+=h*y*z
+            if N==4
+                w=A[words[i, 4], k]
+                d+=α[k]*w
+                ad+=h*w
+                bd+=l*w
+                cd+=α[k]*z*w
+                abd+=h*y*w
+                acd+=h*z*w
+                bcd+=l*z*w
+                abcd+=h*y*z*w
+            end
         end
-        probability = size(words, 2)==1 ? p/total : (p*q+r)/(total*(total+1))
-        probability >= floatmin(Float64) || return nothing
-        score += log(probability)
+    end
+    pair=a*b+ab
+    N==2 && return pair
+    triple=pair*c+ac*b+bc*a+2abc
+    N==3 && return triple
+    return triple*d+ad*(b*c+bc)+bd*(a*c+ac)+cd*pair+2*(abd*c+acd*b+bcd*a)+6abcd
+end
+
+function short_evidence(A, words, α, degree::Val{N}) where {N}
+    score=zero(eltype(A))
+    total=sum(α)
+    normalizer=prod(j -> total+j, 0:(N-1))
+    isfinite(normalizer) || return nothing
+    for i in axes(words, 1)
+        value=N==1 ? sum(k->α[k]*A[words[i, 1], k], eachindex(α)) :
+              word_moment(A, words, i, α, degree)
+        # Leave room for the reciprocal in the reverse derivative.
+        value>=sqrt(floatmin(Float64)) || return nothing
+        probability=value/normalizer
+        sqrt(floatmin(Float64))<=probability<Inf || return nothing
+        score+=log(probability)
     end
     return score
 end
 
-function mixture_evidence(A, short, levels, α)
+function mixture_evidence(A, short, levels, α, ::Val{K}) where {K}
+    concentration = ntuple(i->α[i], Val(K))
     score=zero(eltype(A))
     for batch in short
-        if !WD.within_compile() && 1<=size(batch.words, 2)<=2
-            pair = pair_evidence(A, batch.words, α)
-            if pair!==nothing
-                score += pair
+        n=size(batch.words, 2)
+        if !WD.within_compile() && 1<=n<=4
+            direct =
+                n==1 ? short_evidence(A, batch.words, concentration, Val(1)) :
+                n==2 ? short_evidence(A, batch.words, concentration, Val(2)) :
+                n==3 ? short_evidence(A, batch.words, concentration, Val(3)) :
+                short_evidence(A, batch.words, concentration, Val(4))
+            if direct!==nothing
+                score += direct
                 continue
             end
         end
@@ -186,18 +230,41 @@ function mixture_marginal(model, graph, names)
         push!(groups[doc], word)
     end
     lengths = length.(groups)
-    limit = maximum(t for t in 1:5 if binomial(k+t-1, t)<=126)
-    depth = maximum(lengths)<=limit ? limit : 2
+    # After row scaling, taking the largest emission at every position
+    # gives a lower bound on one path through the count table.
+    limit=0
+    mass=1.0
+    for t in 1:5
+        mass*=minimum(α)/(sum(α)+(t-1))
+        mass>=floatmin(Float64) && binomial(k+t-1, t)<=126 || break
+        limit=t
+    end
+    depth=limit
+    if maximum(lengths)>limit
+        if isempty(names) && minimum(lengths)>2
+            words=word_marginal(model, graph, terms, lengths)
+            words===nothing || return words
+        end
+        # Extra count updates during reconstruction outweigh the savings
+        # from a few triples or quartets in a mostly long collection.
+        depth=min(4, limit)
+        count(>(depth), lengths)>m÷2 && (depth=min(depth, 2))
+    end
     keep = findall(>(depth), lengths)
-    isempty(names) && length(keep)==m && return word_marginal(model, graph, terms, lengths)
+    length(keep)==m && return nothing
     (isempty(names) || isempty(keep)) || return nothing
     short = [
         (; ids, words=permutedims(reduce(hcat, groups[ids]))) for t in 0:depth for
         ids in (findall(==(t), lengths),) if !isempty(ids)
     ]
     levels = count_levels(α, maximum(b->size(b.words, 2), short))
-    score =
-        :($mixture_evidence($φ, $(QuoteNode(short)), $(QuoteNode(levels)), $(QuoteNode(α))))
+    score = :($mixture_evidence(
+        $φ,
+        $(QuoteNode(short)),
+        $(QuoteNode(levels)),
+        $(QuoteNode(α)),
+        $(QuoteNode(Val(k))),
+    ))
     pos = priors[θ].i
     retained = copy(stmts)
     retained[j] = OtherStatement(nothing)

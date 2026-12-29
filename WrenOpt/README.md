@@ -1282,9 +1282,15 @@ WrenOpt can integrate `μ` while the sampler explores `b`.
 **Dirichlet mixtures.** For categorical observations from columns of `φ * θ`, each document uses one simplex from `θ`.
 WrenOpt groups possible assignments by topic counts and integrates the simplex for each short document.
 Reconstruction samples the counts, then draws a simplex from its Dirichlet conditional.
-With longer documents present, `marginalize(model)` removes only columns with at most two observations.
+For up to four tokens, each partition of the tokens gives one Dirichlet moment.
+With two tokens, for example, the two terms correspond to independent topic choices and a shared topic.
+The [moment calculation](src/mixtures.jl) avoids building a count table at each proposal.
+Reconstruction still uses the table. Tiny probabilities use a rescaled table for scoring too.
+
+The rule allows up to five observations and 126 count vectors per document.
+With longer documents present, `marginalize(model)` removes columns with up to four observations.
+It lowers the cutoff to two when most columns exceed the cutoff, to limit the cost of reconstruction.
 The remaining columns keep their order. Reconstruction restores the original matrix.
-When all documents are short, the rule allows up to five observations and 126 count vectors per document.
 
 For long documents with many more words than documents, WrenOpt can instead [exchange the two axes](src/word_mixture.jl).
 Write `K` for topics, `M` for documents and `V` for words in the vocabulary. The priors use topic concentrations `α`
