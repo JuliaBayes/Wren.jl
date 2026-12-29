@@ -171,8 +171,8 @@ parameters(outer_with_retval())
 
 ## [Performance considerations](@id submodel-performance)
 
-**Note that accessing the latent variables of a submodel comes with a performance cost, *especially* when using gradient-based samplers.
-If at all possible, you should always use only the return values.**
+Note that accessing the latent variables of a submodel can come with a performance cost, *especially* when using gradient-based samplers.
+**If possible, you should always try to use only the return values.**
 
 Looking at our examples again:
 
@@ -195,10 +195,9 @@ In the second case, it's clear that the value of `a` is never needed.
 (To be clear: the submodel itself and its log-density contributions will still be evaluated, and the symbol `a` will still be used as the prefix — but the actual `VarNamedTuple` will never be materialised, since it is never accessed.)
 
 This often does not really save much time when calling e.g. `rand`, because `rand` forces the construction of a `VarNamedTuple` anyway.
-However, this can make a big difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms.
-If you make the log-density term dependent on the `VarNamedTuple` of latents, then the AD backend has to differentiate through all of that!
-
-For submodels which only contain scalar parameters there is not much performance difference (we have optimised Wren to avoid performance penalties here).
+However, this can make a difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms!
+Specifically, if you make the log-density term dependent on the `VarNamedTuple` of latents, Wren has to perform an extra copy of the latent variables into the `VarNamedTuple`.
+For submodels which only contain scalar parameters, this copy is no extra work, so there's no performance difference:
 
 ```@example submodel
 using Enzyme
@@ -211,7 +210,7 @@ using Enzyme
 @bmodel outer_with_retval() DEFAULT_AD
 ```
 
-However, if the submodel contains an array-valued parameter, then accessing the latent variables can become more expensive:
+However, if the submodel contains an array-valued parameter, then copying them into a `VarNamedTuple` incurs a cost:
 
 ```@example submodel
 @wren function inner_with_array()
@@ -237,4 +236,4 @@ end
 ```
 
 Thus, if you are the author of the submodel, you should always try to return any values that the parent model may need.
-However, if you are using somebody else's submodel and they don't return the values you need, Wren will still allow you to access the latent variables (just at a performance cost).
+However, if you are using somebody else's submodel and they don't return the values you need, Wren will still allow you to access the latent variables (just at a potential performance cost).
