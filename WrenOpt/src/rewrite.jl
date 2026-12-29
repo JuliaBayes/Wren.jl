@@ -598,6 +598,12 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
        D in PREDICTOR_LAWS
         predictor = row_predictor(scope, parameter, idx, length(y))
     end
+    if term === nothing &&
+       D === WD.PoissonLog &&
+       length(rhs.args) == 2 &&
+       predictor !== nothing
+        term = crossed_poisson(scope, predictor, y)
+    end
     if term === nothing && predictor !== nothing
         term = paired_rows(scope, D, predictor, rhs, idx, y)
     end

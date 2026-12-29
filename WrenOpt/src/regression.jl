@@ -838,10 +838,8 @@ function grouped_line_score(a, b, stats, σ)
     return stats.n * logdensityof(WD.Normal(zero(T), σ), zero(T)) - convert(T, ss) / 2
 end
 
-# With equally many observations in every cell, centered row and column
-# effects are orthogonal. Keep the error left after fitting both margins.
 function crossed_design(scope, expr, y)
-    y isa Vector{Float64} &&
+    y isa Vector &&
     isexpr(expr, :call, 3) &&
     first(expr.args) === :.+ &&
     binding(scope, :+) === (+) || return nothing
@@ -859,12 +857,13 @@ function crossed_design(scope, expr, y)
     return (; a, b, g, h, p, q)
 end
 
-function crossed_moments(design, y)
+# Equal row and column totals are insufficient. Verify each cell before
+# replacing a complete grid by its two margins.
+function crossed_margins(design, y, origin)
     (; g, h, p, q) = design
     n = length(y)
     p <= div(n, q) && n % (p*q) == 0 || return nothing
     counts = zeros(Int, p, q)
-    origin = first(y)
     row, col = zeros(p), zeros(q)
     for i in eachindex(y)
         checkbounds(Bool, counts, g[i], h[i]) || return nothing
@@ -872,7 +871,20 @@ function crossed_moments(design, y)
         row[g[i]] += y[i] - origin
         col[h[i]] += y[i] - origin
     end
-    all(==(div(n, p*q)), counts) || return nothing
+    replicas = div(n, p*q)
+    all(==(replicas), counts) || return nothing
+    return (; row, col, replicas)
+end
+
+# With equally many observations in every cell, centered row and column
+# effects are orthogonal. Keep the error left after fitting both margins.
+function crossed_moments(design, y)
+    y isa Vector{Float64} && !isempty(y) || return nothing
+    n, origin = length(y), first(y)
+    margins = crossed_margins(design, y, origin)
+    margins === nothing && return nothing
+    (; g, h, p, q) = design
+    (; row, col) = margins
     grand = sum(col) / n
     row ./= div(n, p)
     col .= col ./ div(n, q) .- grand
@@ -895,6 +907,7 @@ end
 # With unequal counts the two margins are no longer orthogonal. Keep
 # only the occupied cells and pool the within-cell residuals.
 function sparse_crossed(a, b, g, h, p, q, y, σ)
+    y isa Vector{Float64} || return nothing
     groups = group_statistics(zip(g, h)) do rows
         centered_moments(view(y, rows))
     end

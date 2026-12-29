@@ -255,6 +255,51 @@ function count_data(data, r, logit)
     return (; noise, anchor)
 end
 
+# On a complete grid the total rate factors into the two sums of
+# exponentials. The linear part needs only the observed margins.
+function crossed_poisson(scope, expr, y)
+    design = crossed_design(scope, expr, y)
+    design === nothing && return nothing
+    (; a, b, p, q) = design
+    length(y) > p + q && all(valid_count, y) || return nothing
+    # As in indexed_score, leave large near-mode cancellations to PoissonLog.
+    hi = Float64(maximum(y))
+    hi * log1p(hi) <= inv(sqrt(eps(Float64))) || return nothing
+    margins = crossed_margins(design, y, 0.0)
+    margins === nothing && return nothing
+    # A proposal can switch to the original score, so keep every factorial
+    # even in aggressive mode.
+    constant = sum(k -> WD.loggamma(Float64(k) + 1), y)
+    stats = (; margins..., total=sum(margins.row), constant)
+    value = :($crossed_poisson_score($a, $b, $(QuoteNode(stats))))
+    guard = :(
+        $(!)($(WD.within_compile)()) &&
+        $safe_coefficient($a, $(QuoteNode((p,))), 1) &&
+        $safe_coefficient($b, $(QuoteNode((q,))), 1)
+    )
+    return (; value, guard)
+end
+
+function poisson_margin(x, counts)
+    peak = maximum(x)
+    linear = mass = zero(peak)
+    for i in eachindex(x, counts)
+        δ = x[i] - peak
+        linear += counts[i] * δ
+        mass += exp(δ)
+    end
+    return peak, linear, mass
+end
+
+function crossed_poisson_score(a, b, s)
+    x, u, r = poisson_margin(a, s.row)
+    y, v, t = poisson_margin(b, s.col)
+    # Combine the shifts before exponentiating. They can have opposite
+    # signs even when every individual rate is close to one.
+    peak = x + y
+    return u + v + s.total * peak - s.constant - exp(peak) * (s.replicas * r * t)
+end
+
 # Follow the predictor from right to left so the score can add columns
 # in source order. Products of indicator columns are interaction terms.
 function count_design(scope, μ, n)
