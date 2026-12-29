@@ -155,10 +155,13 @@ function profile_score(d, g, a, σ)
        σ isa Float64
         (; schedule, Y, energy)=d.grid
         x=g[schedule]
-        scale=energy+sum(abs2, a)*sum(abs2, x)
-        residual=scale-2dot(Y*a, x)
-        if floatmin(Float64)<scale<Inf && residual>1e-4*scale && isfinite(residual)
-            return constant-length(y)*log(σ)-(residual/σ)/σ/2
+        aa, xx=sum(abs2, a), sum(abs2, x)
+        if aa>=floatmin(Float64) && xx>=floatmin(Float64)
+            scale=energy+aa*xx
+            residual=scale-2dot(Y*a, x)
+            if floatmin(Float64)<scale<Inf && residual>1e-4*scale && isfinite(residual)
+                return constant-length(y)*log(σ)-(residual/σ)/σ/2
+            end
         end
     end
     total=zero(eltype(a))+zero(eltype(g))
@@ -203,27 +206,31 @@ struct ProfileAmplitudes{D,S,V} <: WD.MultivariateDist
     shift::V
 end
 
+# This norm only chooses the origin of the sampling coordinates. Cap
+# each term before squaring so even a full vector has a finite sum.
+profile_square(x) = abs2(clamp(1.0*x, -1e140, 1e140))
+
 function profile_amplitudes(parent, s, σ, g, n, data)
     # The likelihood measures the product of the amplitude and the
     # profile norm. Include a reference error for groups with no data.
     # Only the shift depends on the reference. Limit its squared norm
     # to the normal range without restricting the model's parameters.
     ref=log(σ)-parent.μ
-    base=exp(clamp(2ref, log(floatmin(Float64)), log(floatmax(Float64))))
+    base=exp(clamp(2ref, log(floatmin(Float64)), log(1e280)))
     if data.grid!==nothing
-        h=fill(base + sum(abs2, 1.0 .* g[data.grid.schedule]), n)
+        h=fill(base + sum(profile_square, g[data.grid.schedule]), n)
     elseif WD.within_compile()
         h=base .+ vec(
             sum(
                 (1:n .== permutedims(data.rows)) .*
-                permutedims(abs2.(1.0 .* g[data.index]));
+                permutedims(profile_square.(g[data.index]));
                 dims=2,
             ),
         )
     else
         h=fill(base+zero(eltype(g)), n)
         for i in eachindex(data.rows)
-            h[data.rows[i]]+=abs2(1.0*g[data.index[i]])
+            h[data.rows[i]]+=profile_square(g[data.index[i]])
         end
     end
     return ProfileAmplitudes(parent, s, log.(h) ./ 2)
@@ -294,6 +301,16 @@ function restore(original, c::ProfileConditional{O,Val{sites}}, rng, values) whe
     return ordered_draw(c.order, merge(values, named_draw(Val((μ,)), rand(rng, law))))
 end
 
+# A precise observation can cancel the prior mean in the usual
+# innovation update. In that case use its mean y/x directly. Otherwise
+# keep x in the numerator, including when the curve is zero.
+function profile_update(a, t, x, σ, h, y)
+    w=x*t/h
+    precise=abs(x*t)>σ
+    gain=w*ifelse(precise, w, t)
+    return (σ/h)^2*a+gain*(y/ifelse(precise, x, h))
+end
+
 # Given the population mean m, group j has a Normal amplitude with
 # mean offset[j] + weight[j]*m. First update m with the predictive
 # distribution of one reading. Then condition that group's amplitude
@@ -317,9 +334,9 @@ function profile_fit(parent, s, σ, g, n, data)
         h=hypot(v, b*width)
         e=(r-b*center)/h
         score-=log(h)+abs2(e)/2
-        center+=width*((b*width)/h)*e
+        center=profile_update(center, width, b, v, h, r)
         width*=v/h
-        c+=u*((x*u)/v)*(r/v)
+        c=profile_update(c, u, x, σ, v, observed[i])
         d*=(σ/v)^2
         u*=σ/v
         if WD.within_compile()
@@ -371,7 +388,7 @@ function profile_panel_fit(parent, s, σ, g, n, panel)
     fit=profile_fit(parent, s/sqrt(n), σ/sqrt(n), g, 1, means)
     x=1.0 .* g[means.index]
     v=hypot(σ, s*norm(x))
-    offset=(transpose(Y)*(x .* (s/v))) .* (s/v)
+    offset=(transpose(Y)*(x .* s ./ v)) .* s ./ v
     return (; fit.center, fit.width, weight=(σ/v)^2, offset, sd=s*(σ/v))
 end
 
@@ -389,20 +406,19 @@ function profile_panel_score(parent, s, σ, g, n, constant, panel)
         x=1.0*series_entry(g, schedule[i])
         h=hypot(σ, x*t)
         e=((origin[i]-x*a)+offset[i])/h
-        a+=t*((x*t)/h)*e
+        a=profile_update(a, t, x, σ, h, origin[i]+offset[i])
         t*=σ/h
         v=hypot(σ, x*u)
-        gain=u*((x*u)/v)
         score-=log(h)+(n-1)*log(v)+n*abs2(e)/2
         if WD.within_compile()
             residual=(R[:, i] .- x .* b) ./ v
             score-=sum(abs2, residual)/2
-            b=b .+ gain .* residual
+            b=profile_update.(b, u, x, σ, v, R[:, i])
         else
             for j in 1:i
                 r=(R[j, i]-x*b[j])/v
                 score-=abs2(r)/2
-                b[j]+=gain*r
+                b[j]=profile_update(b[j], u, x, σ, v, R[j, i])
             end
         end
         u*=σ/v

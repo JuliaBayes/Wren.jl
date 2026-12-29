@@ -1,3 +1,4 @@
+returned_time(t, speed) = t
 saturation(t, speed) = -expm1(-t*speed)
 
 @testset "Grouped Gaussian responses with a shared exposure" begin
@@ -65,6 +66,24 @@ saturation(t, speed) = -expm1(-t*speed)
     @test logjoint(shared, p) ≈
           logjoint(balanced, full)-logdensityof(conditional, full[@vn(a)])
     check_marginal(shared)
+    # A finite response can have a tiny amplitude and a very large curve.
+    for (group, value, observed, noise) in (
+        ([1, 2], 1e150, 1e-49, 1e-50),
+        ([1, 2], 1e200, 1.0, 0.3),
+        ([1, 2, 1], 1e200, 1.0, 0.3),
+    )
+        y=fill(observed, length(group))
+        m=response(y, group, ones(Int, length(y)), [value], ones(2), returned_time)
+        peak=fill(1e-200, 2)
+        point=VarNamedTuple(; s=0.25, noise, speed=0.9, peak)
+        full=VarNamedTuple(; a=0.3, s=0.25, noise, speed=0.9, peak)
+        @test loglikelihood(optimize_model(m), full) ≈ loglikelihood(m, full)
+        reduced=marginalize(m).model
+        vm=VecModel(reduced, nothing; latent_source=FromValues(point))
+        @test all(isfinite, vm.sample)
+        @test parameters(vm, vm.sample)[@vn(peak)] ≈ peak
+        @test isfinite(lp(vm, vm.sample))
+    end
     # Equal log amplitudes have exactly zero contrast even at a tiny scale.
     same=fill(0.03, 3)
     v=VarNamedTuple(; s=1e-20, noise=0.3, speed=0.9, peak=same)
@@ -95,6 +114,21 @@ end
         end
         return response
     end
+    # Each pair contributes one noise contrast. The remaining three
+    # averages split into two group contrasts and one overall mean.
+    for (x, noise) in ((1e18, 0.1), (7.0, 1e-20), (10.0, 1e-20))
+        paired=kinetic(ones(6), [1, 1, 2, 2, 3, 3], ones(Int, 6), [x], 3, returned_time)
+        q=VarNamedTuple(; s=0.25, noise, speed=0.9)
+        v=hypot(noise, sqrt(2)*x*hypot(0.25, sqrt(3)*1.1))
+        expected=3logdensityof(Normal(0.0, noise), 0.0) +
+                 2logdensityof(Normal(0.0, hypot(noise, sqrt(2)*x*0.25)), 0.0) +
+                 logdensityof(Normal(sqrt(6)*x*0.3, v), sqrt(6))
+        @test loglikelihood(marginalize(paired).model, q) ≈ expected
+    end
+    zeroed=kinetic(zeros(2), [1, 2], [1, 1], [0.0], 2, saturation)
+    free=VarNamedTuple(; s=1e154, noise=1e-155, speed=1.0)
+    draw=marginalize(zeroed).reconstruct(Xoshiro(1), free)
+    @test all(isfinite, draw[@vn(peak)])
     group=[1, 1, 1, 2, 2, 2, 1, 2]
     visit=[1, 2, 3, 1, 3, 3, 1, 2]
     times=[0.1, 1.0, 2.0]
@@ -120,7 +154,6 @@ end
     @test mean(d->d[@vn(peak)], draws) ≈ (0.3 .+ (0.25^2*X' .+ 1.1^2*g')*residual) atol=0.04
 end
 
-returned_time(t, speed) = t
 unexpected_response(t, speed) = error("the curve ran during setup")
 
 @testset "Grouped profile inputs and resolutions" begin
