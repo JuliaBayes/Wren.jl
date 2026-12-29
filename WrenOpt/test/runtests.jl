@@ -1925,6 +1925,12 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         parent = outer(fast) | (; child=replacement)
         @test loglikelihood(parent, VarNamedTuple(child=values)) ≈
               loglikelihood(model | replacement, values)
+        reference = outer(model) | (; child=replacement)
+        check_gradient(
+            VecModel(parent, DEFAULT_AD),
+            VecModel(reference, AutoForwardDiff()),
+            [0.2],
+        )
 
         # Reactant regenerates the evaluator from the statements.
         for (m, raw) in ((changed, model | replacement), (decondition(fast), draws(3)))

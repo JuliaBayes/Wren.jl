@@ -87,6 +87,11 @@ end
 
 WrenCore.Expressions._wren_expr_to_display_expr(r::Rewrite) = syntax(r.original)
 
+# A parent rechecks argument copies for Enzyme. It can replace the child's
+# observations, so the original site still determines which arguments it reads.
+WrenCore.parse_variables!(r::Rewrite, state::WrenCore.DataflowAnalysisState) =
+    WrenCore.parse_variables!(r.original, state)
+
 const StandardAccumulator = Union{
     WrenCore.LogPriorAccumulator,
     WrenCore.LogLikelihoodAccumulator,
