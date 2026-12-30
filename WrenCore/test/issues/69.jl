@@ -47,7 +47,9 @@ using DifferentiationInterface
         # keep.
         model_nocopy = WrenCore._with_copied_args(model, ())
         vm_nocopy = VecModel(model_nocopy; lp_and_grad=WrenCore.DEFAULT_AD)
-        params = vector_parameters(vm_nocopy)
+        # The gradient of the likelihood, which is what goes missing, is `y - params`. Don't
+        # use random params here: `@testset` resets the RNG, so they can end up equal to `y`.
+        params = y .+ 1
 
         _, grad_nocopy = lp_and_grad(vm_nocopy, params)
         _, grad_fd = lp_and_grad(vm_fd, params)
