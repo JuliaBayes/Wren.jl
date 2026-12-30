@@ -176,12 +176,11 @@ function optimise_for_enzyme(
 )
     # There are two things we want to 'optimise' here: (1) enable RTA only if needed; and
     # (2) reduce as many copies as possible. The result will depend on the order in which we
-    # do these things.
+    # do these things. Generally, copies are more expensive than RTA, so we want to reduce
+    # copies as aggressively as possible.
     #
-    # Generally, copies are more expensive than RTA, so we want to reduce copies as
-    # aggressively as possible. To that end, we only enable RTA upfront if the model needs it
-    # even with all of its copies. After that, if removing a copy means that we need RTA,
-    # we enable it and carry on with the remaining copies.
+    # To that end, we basically try to remove as many copies as we can. If removing a copy
+    # means that we need RTA, we enable it and carry on with the remaining copy elision.
     #
     # Note that, regardless of the value of `reduce_copies`, this also runs the gradient at
     # least once with the model and adtype that we return. This forces compilation of the
@@ -205,16 +204,23 @@ function optimise_for_enzyme(
     end
     reference, adtype =
         get_reference_lps_and_grads(samples, model, adtype, evaluation_fn_args)
-    reduce_copies || return model, adtype
+    if !reduce_copies
+        return model, adtype
+    end
     # Try removing one copy at a time, keeping all previously accepted changes.
     for path in copied_arg_paths(model)
-        trial = remove_copy(model, path)
+        trial_model = remove_copy(model, path)
         # test_enzyme_lps_and_grads returns a new adtype if RTA was needed for the trial.
-        success, new_adtype =
-            test_enzyme_lps_and_grads(samples, reference, trial, adtype, evaluation_fn_args)
+        success, new_adtype = test_enzyme_lps_and_grads(
+            samples,
+            reference,
+            trial_model,
+            adtype,
+            evaluation_fn_args,
+        )
         # Only keep the new adtype if we also got rid of the copy.
         if success
-            model, adtype = trial, new_adtype
+            model, adtype = trial_model, new_adtype
         end
     end
     return model, adtype
@@ -236,22 +242,15 @@ function WrenCore.prep_lp_and_grad(
     vecinfo::WrenCore.VecInfo,
     accs::AccumulatorTuple,
 )
-    new_model, new_adtype = optimise_for_enzyme(
-        model,
-        adtype,
-        reduce_copies,
-        sample,
-        (lp_function, parameter_space, vecinfo, accs),
-    )
+    evaluation_fn_args = (lp_function, parameter_space, vecinfo, accs)
+    new_model, new_adtype =
+        optimise_for_enzyme(model, adtype, reduce_copies, sample, evaluation_fn_args)
     prep = DI.prepare_gradient(
         WrenCore.vectorised_lp,
         new_adtype,
         sample,
         DI.Constant(new_model),
-        DI.Constant(lp_function),
-        DI.Constant(parameter_space),
-        DI.Constant(vecinfo),
-        DI.Constant(accs),
+        DI.Constant.(evaluation_fn_args)...,
         DI.Constant(EvalContext{true}()),
     )
     return EnzymeLpAndGradPrep(new_model, new_adtype, prep)
