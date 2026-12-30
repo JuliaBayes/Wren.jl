@@ -237,6 +237,8 @@ function simplify_penalty(scope, x)
     isexpr(x, :call) || return x
     f = binding(scope, first(x.args))
     if f === sum
+        reduced = zero_mixture_sum(scope, x)
+        reduced === nothing || return reduced
         reduced = survival_sum(scope, x)
         reduced === nothing || return reduced
         # A fixed inner map can expose the next one, then a summary of the
@@ -258,6 +260,80 @@ function simplify_penalty(scope, x)
     end
     all(i -> args[i] === x.args[i], eachindex(args)) && return x
     return WrenExpr(:call, args)
+end
+
+# A zero count has probability (1-w) + w*(1-p)^n in a mixture with a
+# structural zero. The sampler also needs to check which rows use it.
+function zero_mixture(scope, x)
+    calls(scope, x, sum, 1) || return nothing
+    expr=last(x.args)
+    isexpr(expr, :., 2) && isexpr(last(expr.args), :tuple, 2) || return nothing
+    binding(scope, first(expr.args))===parentmodule(WD.log1pexp).logaddexp || return nothing
+    a, b=last(expr.args).args
+    isexpr(a, :call, 3) && first(a.args)===:.- && binding(scope, :-)===(-) || return nothing
+    _, prior, loss=a.args
+    calls(scope, prior, log, 1) && calls(scope, b, log1p, 1) || return nothing
+    w=last(prior.args)
+    w isa Symbol && calls_on(scope, last(b.args), (-), w) || return nothing
+    n=1
+    if isexpr(loss, :call, 3) && first(loss.args)===:.*
+        binding(scope, :*)===(*) || return nothing
+        _, n, loss=loss.args
+    end
+    unary_broadcast(loss) && binding(scope, first(loss.args))===WD.log1pexp ||
+        return nothing
+    data=only(loss.args[2].args)
+    if isexpr(data, :ref, 2)
+        η, rows=data.args
+        rows isa Symbol && fixed(scope, rows) isa Vector{Int} || return nothing
+    else
+        η, rows=data, nothing
+    end
+    η isa Symbol || return nothing
+    return (; w, n, η, rows)
+end
+
+function zero_mixture_sum(scope, x)
+    mix=zero_mixture(scope, x)
+    mix===nothing && return nothing
+    (; w, n, η, rows)=mix
+    trials=fixed(scope, n)
+    trials isa Int && 1<=trials<=16 || return nothing
+    return :($zero_mixture_score($w, $η, $rows, $(QuoteNode(Val(trials)))))
+end
+
+# Use the original expression for boundary weights and traced inputs.
+function zero_mixture_score(w, η, rows, ::Val{N}) where {N}
+    if WD.within_compile() || !(w isa Float64 && η isa StridedVector{Float64} && 0<w<1)
+        data=rows===nothing ? η : η[rows]
+        logaddexp=parentmodule(WD.log1pexp).logaddexp
+        return sum(logaddexp.(log(w) .- N .* WD.log1pexp.(data), log1p(-w)))
+    end
+    # A block accumulates 1/prod(P) - 1, where P is the probability
+    # of one zero. Each P is at least 1-w >= 2^-53, so the reciprocal
+    # stays below 2^849 even with sixteen factors.
+    idx=rows===nothing ? eachindex(η) : rows
+    score=0.0
+    for start in 1:16:length(idx)
+        t=0.0
+        for j in start:min(start+15, length(idx))
+            x=η[idx[j]]
+            e=exp(ifelse(x>0, -x, x))
+            q=ifelse(x>0, e, 1.0)/(1+e)
+            p=ifelse(x>0, 1.0, e)/(1+e)
+            # Keep 1-q^N accurate when q rounds to one. When q^N is
+            # small, differentiating 1-q^N directly avoids cancellation.
+            miss, hit=q, p
+            for _ in 2:N
+                hit+=p*miss
+                miss*=q
+            end
+            hit=ifelse(miss<0.5, 1.0-miss, hit)
+            t=(t+w*hit)/((1-w)+w*miss)
+        end
+        score-=log1p(t)
+    end
+    return score
 end
 
 # A row at risk contributes log(rate) only for an event, but always

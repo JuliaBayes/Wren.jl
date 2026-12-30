@@ -1051,6 +1051,16 @@ WrenOpt sums over the number of unclassified zeros that came from members. It th
 If there are `D` known members and `r` active rows among `U` unclassified zeros, the conditional law of `w` is `Beta(D+r+1, U-r+1)`.
 The row lists must partition the effects. Changing either mixture weight can change the posterior, so the matcher checks the whole term.
 
+The zero-count sum alone also helps `optimize_model`. For logits `η` and a fixed `n` from 1 to 16, it recognizes
+
+```julia
+sum(logaddexp.(log(w) .- n .* log1pexp.(η[rows]), log1p(-w)))
+```
+
+A native Float64 evaluation reads the selected logits directly and shares one logarithm across up to 16 rows.
+It keeps the small probability of at least one detection even when the zero probability rounds to one.
+The original expression still handles boundary weights and Reactant tracing.
+
 At a fixed logit, the part of the log likelihood that depends on the parameters is linear in the observed count.
 WrenOpt uses that relation to build proposals for all observed counts in one pass.
 A bound from the corners of a parameter cell can reject a candidate before any effects are drawn.

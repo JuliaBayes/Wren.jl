@@ -13,22 +13,16 @@ function unit_probability(scope, p)
     return law isa WD.Beta && law.α==law.β==1
 end
 
-# The known members each contribute log(w). An unclassified zero
-# contributes log((1-w) + w*(1-p)^n). Check the functions by identity
-# before treating the extra term as a sum over unknown memberships.
+# Known members contribute log(w) each. Only an exact partition of
+# these rows and the unknown zeros qualifies for independent draws.
 function zero_members(scope, term, seen, w, n, η)
-    f = parentmodule(WD.log1pexp).logaddexp
-    for other in keys(scope.args)
-        unseen = fixed(scope, other)
-        unseen isa Vector{Int} || continue
-        member = :($(log)($w) .- $n .* $(WD.log1pexp).($η[$other]))
-        absent = :($(log1p)($(-)($w)))
-        single = :($f.($member, $absent))
-        prefix = :($(*)($(length)($seen), $(log)($w)))
-        expected = :($(+)($prefix, $(sum)($single)))
-        same_kernel(scope, term, expected) && return unseen
-    end
-    return nothing
+    calls(scope, term, +, 2) || return nothing
+    prefix=:($(*)($(length)($seen), $(log)($w)))
+    same_kernel(scope, term.args[2], prefix) || return nothing
+    mix=zero_mixture(scope, last(term.args))
+    mix!==nothing && mix.w===w && mix.n===n && mix.η===η && mix.rows!==nothing ||
+        return nothing
+    return fixed(scope, mix.rows)
 end
 
 function capture_draw_plan(graph, i, obs)

@@ -3,6 +3,41 @@ const logit = parentmodule(WrenDists.log1pexp).logit
 const logaddexp = parentmodule(WrenDists.log1pexp).logaddexp
 const log1pexp = WrenDists.log1pexp
 
+@testset "Zero counts with uncertain membership" begin
+    @wren function zeros_only(n, rows)
+        w~Uniform()
+        @iid logits~Normal() size=3
+        @addloglikelihood sum(logaddexp.(log(w) .- n .* log1pexp.(logits[rows]), log1p(-w)))
+    end
+    rows=repeat([2, 1, 2, 3, 1], 7)
+    model=zeros_only(5, rows)
+    fast=check_model(model; backends=ALL_BACKENDS)
+    for w in (0.0, 0.3, prevfloat(1.0), 1.0)
+        values=VarNamedTuple(; w, logits=[-1000.0, 0.0, 1000.0])
+        @test loglikelihood(fast, values) ≈ loglikelihood(model, values)
+    end
+    # Each zero has probability close enough to one to round to one.
+    values=VarNamedTuple(w=0.6, logits=fill(-60.0, 3))
+    expected=length(rows)*log1p(0.6*expm1(-5log1p(exp(-60.0))))
+    @test loglikelihood(fast, values) ≈ expected
+
+    @wren function all_zeros()
+        w~Uniform()
+        @iid logits~Normal() size=4
+        @addloglikelihood sum(logaddexp.(log(w) .- log1pexp.(logits), log1p(-w)))
+    end
+    check_model(all_zeros(); backends=(DEFAULT_AD,))
+
+    @wren function shifted_zeros()
+        w~Uniform()
+        @iid logits~Normal() size=4
+        @addloglikelihood sum(logaddexp.(log(w) .- log1pexp.(logits), log1p(-w/2)))
+    end
+    other=shifted_zeros()
+    values=VarNamedTuple(w=0.3, logits=zeros(4))
+    @test loglikelihood(optimize_model(other), values) ≈ loglikelihood(other, values)
+end
+
 @testset "Binomial observations with a population probability" begin
     @wren function panel(y, n, cap=1.5)
         p ~ Uniform()
