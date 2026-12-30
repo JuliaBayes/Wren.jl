@@ -41,6 +41,13 @@ function indexed_score(scope, D, rhs, idx, y)
             coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
             stats = (; k=copy(y), trials=copy(trials), coefficient)
         end
+        if D===WD.BinomialLogit
+            groups=logit_groups(trials, y)
+            if groups!==nothing
+                c=scope.drop_constants ? 0.0 : sum(stats.coefficient)
+                return :($shared_trials($η, $(QuoteNode(stats)), $(QuoteNode(groups)), $c))
+            end
+        end
         # The trial counts are already in the per-row summaries.
         D = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
@@ -59,6 +66,50 @@ function indexed_score(scope, D, rhs, idx, y)
     end
     groups = (; labels=eachindex(y), stats)
     return :($group_score($D, $η, $(QuoteNode(groups))))
+end
+
+# Rows with the same number of trials share a multiplier on the
+# softplus sum. Keep the row formula when the large count terms in
+# that sum and the binomial coefficients could nearly cancel.
+function logit_groups(trials, y)
+    limit=length(y)÷32
+    limit>0 || return nothing
+    hi=trials isa Integer ? trials : maximum(trials)
+    length(y)*log1p(hi)*hi<=inv(sqrt(eps(Float64))) || return nothing
+    trials isa Integer && return ((Int(trials), eachindex(y)),)
+    too_many_values(identity, trials, limit) && return nothing
+    groups=partition_rows(trials, limit)
+    return groups===nothing ? nothing : collect(groups)
+end
+
+native_logits(η) = !WD.within_compile() && η isa StridedVector{Float64}
+
+function bernoulli_rows(η, y)
+    loss, _=sum_softplus(length(y), nothing) do i, state
+        return ifelse(isone(y[i]), -η[i], η[i]), state
+    end
+    return -loss
+end
+
+function shared_trials(η, s, groups, coefficient)
+    k=hasproperty(s, :k) ? s.k : s.yes
+    if !native_logits(η)
+        return group_score(WD.BernoulliLogit, η, (; labels=eachindex(k), stats=s))
+    end
+    total=coefficient
+    for (trials, rows) in groups
+        n=Int(trials)
+        mass, linear=sum_softplus(length(rows), 0.0) do j, acc
+            i=rows[j]
+            x=η[i]
+            a=ifelse(x>=0, -x, x)
+            c=ifelse(x>=0, n-k[i], k[i])
+            # A zero count must not multiply an infinite logit.
+            return a, acc+c*ifelse(c==0, 0.0, a)
+        end
+        total+=linear-n*mass
+    end
+    return total
 end
 
 @inline function score(d::WD.PoissonLog, s::NamedTuple{(:k, :logfactorial)})

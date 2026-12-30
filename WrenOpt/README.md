@@ -699,6 +699,11 @@ It checks every cell for equal replication and keeps the original log factorials
 | `NegativeBinomial(r, p)` with sampled `r` | Count how many rows reach each threshold. A histogram handles sparse counts. The first log factor uses `log(r)` for accuracy near zero.     |
 | `η = X * β` then `BernoulliLogit(η[i])`   | The observed outcomes sign the fixed Float64 design and any scalar intercept.                                                               |
 
+Native Float64 scores can also use a vector of logits from a nonlinear predictor.
+For Bernoulli observations, the outcome selects the sign of each logit.
+For Binomial observations, rows with the same trial count share a multiplier on the sum of the softplus terms.
+Each row keeps its own logit and binomial coefficient. Large trial counts or too many distinct counts keep the row formula.
+
 ### Vector observations and repeated predictors
 
 For `@observe @iid Y ~ Dirichlet(α) size=size(Y, 2)`, each column is a draw. WrenOpt checks every column.

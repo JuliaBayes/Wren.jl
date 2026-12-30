@@ -1742,6 +1742,41 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test optimize_model(invalid) === invalid
     end
 
+    @testset "Indexed binary responses and shared trial counts" begin
+        @wren function indicators(y)
+            @iid η~Normal() size=length(y)
+            @batch for i in eachindex(y)
+                @observe y[i]~BernoulliLogit(η[i])
+            end
+        end
+        y=repeat([true, false, false], 25)
+        fast=check_model(indicators(y); backends=ALL_BACKENDS)
+        certain=VarNamedTuple(η=ifelse.(y, Inf, -Inf))
+        @test loglikelihood(fast, certain)==0.0
+        @test loglikelihood(optimize_model(indicators(fill(2, 75))), certain)==-Inf
+
+        @wren function counts(y, n)
+            @iid η~Normal() size=length(y)
+            @batch for i in eachindex(y)
+                @observe y[i]~BinomialLogit(n[i], η[i])
+            end
+        end
+        n=repeat([0, 2, 4, 4], 32)
+        model=counts(repeat([0, 0, 2, 4], 32), n)
+        fast=check_model(model; backends=ALL_BACKENDS)
+        check_model(model; aggressive=true)
+        for η in (repeat([Inf, -Inf, 0.0, Inf], 32), fill(0.25f0, length(n)))
+            values=VarNamedTuple(; η)
+            @test loglikelihood(fast, values) ≈ loglikelihood(model, values)
+        end
+
+        # A tiny move away from the mode changes the total by about 1.2e-10.
+        # Combining the counts before cancellation loses several decimal places.
+        large=optimize_model(counts(fill(1_000_000, 320), fill(4_000_000, 320)))
+        at(x) = loglikelihood(large, VarNamedTuple(η=fill(x, 320)))
+        @test abs(at(-log(3.0)+1e-9)-at(-log(3.0))) < 1e-6
+    end
+
     @testset "Loop invariants and scalar promotion" begin
         @wren function centered_counts(y, n, x)
             @iid z ~ Normal() size=length(y)

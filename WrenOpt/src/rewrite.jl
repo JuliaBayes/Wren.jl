@@ -648,6 +648,17 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
         assigned === nothing || (output[previous] = replacement)
         return AddLogLikelihood(site.name, value)
     end
+    # A non-linear predictor can still share logarithms across binary responses.
+    if D===WD.BernoulliLogit &&
+       length(rhs.args)==2 &&
+       y isa Union{Vector{Int},Vector{Bool},Vector{Float64},BitVector} &&
+       length(y)>=32
+        x=indexed(parameter, idx)
+        if x isa Symbol && x!==idx && all(v->iszero(v)||isone(v), y)
+            term=AddLogLikelihood(site.name, :($bernoulli_rows($x, $(QuoteNode(copy(y))))))
+            return Rewrite(stmt, term, scope, :($native_logits($x)))
+        end
+    end
     return batch_rows(scope, stmt, loop, D, rhs)
 end
 
@@ -898,12 +909,12 @@ function cell_likelihood(::Type{D}, a, b, s, link=identity) where {D}
     end
 end
 
-function partition_rows(selector)
+function partition_rows(selector, limit=length(selector)÷2)
     groups = Dict{eltype(selector),Vector{Int}}()
     for (i, label) in enumerate(selector)
         rows = get!(Vector{Int}, groups, label)
         push!(rows, i)
-        2 * length(groups) > length(selector) && return nothing
+        length(groups)>limit && return nothing
     end
     isempty(groups) && return nothing
     return groups
