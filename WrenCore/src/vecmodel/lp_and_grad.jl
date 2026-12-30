@@ -31,6 +31,18 @@ function impl_lp_and_grad(
     # TODO: make a nicer error
     error("gradients not prepared on this VecModel")
 end
+# Fallback for preps that can't write into `grad` directly (e.g. Reactant). This also means
+# that we get the error above if gradients weren't prepared.
+function impl_lp_and_grad!(
+    grad::AbstractVector,
+    x::AbstractVector,
+    lp_and_grad_prep,
+    args...,
+)
+    lp, new_grad = impl_lp_and_grad(x, lp_and_grad_prep, args...)
+    copyto!(grad, new_grad)
+    return lp, grad
+end
 
 # Most AD backends can directly take multiple arguments, which can often be slightly
 # better for performance than using the closure
@@ -74,6 +86,31 @@ function impl_lp_and_grad(
     adtype = lp_and_grad_prep.adtype
     return DI.value_and_gradient(
         vectorised_lp,
+        lp_and_grad_prep.prep,
+        adtype,
+        x,
+        DI.Constant(model),
+        DI.Constant(lp_function),
+        DI.Constant(parameter_space),
+        DI.Constant(vecinfo),
+        DI.Constant(accs),
+        DI.Constant(EvalContext{false}()),
+    )
+end
+function impl_lp_and_grad!(
+    grad::AbstractVector,
+    x::AbstractVector,
+    lp_and_grad_prep::DILpAndGradPrep,
+    model::Model,
+    lp_function::Any,
+    parameter_space::AbstractParameterSpace,
+    vecinfo::VecInfo,
+    accs::AccumulatorTuple,
+)
+    adtype = lp_and_grad_prep.adtype
+    return DI.value_and_gradient!(
+        vectorised_lp,
+        grad,
         lp_and_grad_prep.prep,
         adtype,
         x,
@@ -140,6 +177,27 @@ function impl_lp_and_grad(
 )
     return DI.value_and_gradient(
         lp_and_grad_prep.closure,
+        lp_and_grad_prep.prep,
+        lp_and_grad_prep.adtype,
+        x,
+    )
+end
+function impl_lp_and_grad!(
+    grad::AbstractVector,
+    x::AbstractVector,
+    lp_and_grad_prep::DILpAndGradPrepClosure,
+    # all the arguments below are already captured in the closure. Since VecModel calls
+    # `impl_lp_and_grad!` with the same arguments each time, this should always be the same
+    # as the ones stored in the closure; any difference is a programming error.
+    ::Model,
+    ::Any,
+    ::AbstractParameterSpace,
+    ::VecInfo,
+    ::AccumulatorTuple,
+)
+    return DI.value_and_gradient!(
+        lp_and_grad_prep.closure,
+        grad,
         lp_and_grad_prep.prep,
         lp_and_grad_prep.adtype,
         x,

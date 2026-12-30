@@ -278,3 +278,27 @@ function WrenCore.impl_lp_and_grad(
         DI.Constant(EvalContext{true}()),
     )
 end
+function WrenCore.impl_lp_and_grad!(
+    grad::AbstractVector,
+    x::AbstractVector,
+    lp_and_grad_prep::EnzymeLpAndGradPrep,
+    ::Model, # don't use the original VecModel's model as we may have removed copies from it
+    lp_function::Any,
+    parameter_space::AbstractParameterSpace,
+    vecinfo::WrenCore.VecInfo,
+    accs::AccumulatorTuple,
+)
+    return DI.value_and_gradient!(
+        WrenCore.vectorised_lp,
+        grad,
+        lp_and_grad_prep.prep,
+        lp_and_grad_prep.adtype,
+        x,
+        DI.Constant(lp_and_grad_prep.model),
+        DI.Constant(lp_function),
+        DI.Constant(parameter_space),
+        DI.Constant(vecinfo),
+        DI.Constant(accs),
+        DI.Constant(EvalContext{true}()),
+    )
+end

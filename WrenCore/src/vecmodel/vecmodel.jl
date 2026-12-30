@@ -268,6 +268,29 @@ function lp_and_grad(vm::VecModel, x::AbstractVector)
 end
 
 """
+    lp_and_grad!(grad::AbstractVector, vm::VecModel, x::AbstractVector)
+
+Calculate the log-density of the model, and its gradient, at a given vector of latent
+variables `x`, writing the gradient into `grad`. Returns a tuple `(lp, grad)`.
+
+The note in [`lp`](@ref) about mutating latent variables applies here as well.
+"""
+function lp_and_grad!(grad::AbstractVector, vm::VecModel, x::AbstractVector)
+    # See `lp_and_grad` for why this is needed.
+    x = convert(typeof(vm.sample), x)
+    return impl_lp_and_grad!(
+        grad,
+        x,
+        vm.lp_and_grad_prep,
+        vm.model,
+        vm.lp_function,
+        vm.parameter_space,
+        vm.vecinfo,
+        vm.accs,
+    )
+end
+
+"""
     vector_parameters(vecmodel::VecModel)::AbstractVector
     vector_parameters(vecmodel::VecModel, latents)::AbstractVector
 
