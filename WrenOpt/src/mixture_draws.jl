@@ -115,7 +115,12 @@ function mixture_simplex!(rng, d)
     else
         d .= proposal_gamma.(Ref(rng), d)
     end
-    d ./= sum(d)
+    total=sum(d)
+    if isinf(total)
+        d ./= maximum(d)
+        total=sum(d)
+    end
+    d ./= total
     return d
 end
 

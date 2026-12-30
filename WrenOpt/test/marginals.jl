@@ -15,6 +15,9 @@
         p ~ Dirichlet(α)
         @observe @iid y ~ Categorical(p)
     end
+    # Each mass is finite, but adding three rounded masses can overflow.
+    law=Dirichlet(fill(floatmax(Float64)/3, 3))
+    @test WrenOpt.conditional_draw(rng, law)≈fill(1/3, 3)
     # The last category has a subunit prior and no observations.
     draws=posterior_draws(rng, categories([1.0, 2.0, 0.25], [1, 2, 2]), 4000)
     @test all(d->sum(d[@vn(p)])≈1.0, draws)

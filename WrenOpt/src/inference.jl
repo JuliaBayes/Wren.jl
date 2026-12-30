@@ -345,7 +345,6 @@ end
 
 function conditional_draw(rng, d::WD.Dirichlet)
     WD.checkparams(d) || return rand(rng, d)
-    maximum(d.α) > floatmax(Float64)/length(d.α) && return rand(rng, d)
     return mixture_simplex!(rng, copy(d.α))
 end
 function WrenCore.get_latent(
