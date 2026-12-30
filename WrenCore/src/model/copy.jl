@@ -13,8 +13,10 @@ function _copy_array(v::AbstractArray{T}) where {T}
     return _can_shallow_copy_elements(T) ? copy(v) : deepcopy(v)
 end
 # For example, @NamedTuple{x::Union{Missing,Float64}} has an inline union field and
-# is not a bits type. It has no GC-managed references, so deepcopy is unnecessary.
-# Enzyme's reverse deepcopy rule does not support a Const input with a duplicated result.
+# is not a bits type. It has no GC-managed references, so deepcopy is unnecessary, and is
+# much slower as it copies each element separately.
+# Before v0.13.242, Enzyme's reverse deepcopy rule also did not support a Const input with
+# a duplicated result (fixed in https://github.com/EnzymeAD/Enzyme.jl/pull/4456).
 _can_shallow_copy_elements(::Type{T}) where {T} =
     isbitstype(T) ||
     (isconcretetype(T) && !ismutabletype(T) && Base.datatype_pointerfree(T))
@@ -29,7 +31,7 @@ Unlike `_copy_on_model_evaluation`, this preserves the type of the argument, so 
 example a `PDMat` keeps its cached Cholesky factor. The exception is views, which are
 collected into a new array to avoid copying the entire parent array.
 """
-_copy_on_model_construction(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
+_copy_on_model_construction(v) = deepcopy(v)
 _copy_on_model_construction(v::Union{Array,SubArray}) = _copy_array(v)
 # Copy each field separately, so that views inside them are handled as above. This means
 # that aliasing between fields is not preserved.
@@ -51,7 +53,7 @@ This is called on model evaluation under Enzyme, unless the argument has been pr
 annotated to not require copying (see `_maybe_copy_on_model_evaluation`). See [the
 docs](@ref enzyme-copyargs) for why this matters.
 """
-_copy_on_model_evaluation(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
+_copy_on_model_evaluation(v) = deepcopy(v)
 _copy_on_model_evaluation(v::AbstractArray) = _copy_array(v)
 
 """
