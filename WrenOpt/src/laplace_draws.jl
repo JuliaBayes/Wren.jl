@@ -204,7 +204,7 @@ function propose(rng, model::LaplaceDrawPlan)
         # With pivoted columns the last slope finishes the last
         # residual. Charge each row immediately. Every term still
         # to come can only lower the acceptance probability.
-        threshold=log(rand(rng))+64eps(Float64)^(2/3)
+        threshold=log_uniform(rng)+64eps(Float64)^(2/3)
         for h in reverse(eachindex(rest))
             j=rest[h]
             row=length(active)+h

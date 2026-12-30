@@ -269,7 +269,7 @@ function gp_draw!(rng, M, v, m)
         end
         all(positive_scale, (rho, alpha, sigma)) || continue
         pre = gp_prefilter(s, c, i, rho, alpha, sigma, t)
-        logu = log(rand(rng))
+        logu = log_uniform(rng)
         # Near zero noise a rounded determinant can undershoot its bound.
         # Always check the full ratio in those cells.
         1-gp_fraction(s, c.z1)>s.n*sqrt(eps()) && logu>=pre && continue

@@ -266,7 +266,7 @@ function propose(rng, model::GLMDrawPlan)
     for _ in 1:10000
         r = proposal_gamma(rng, d)/λ
         # Use the same uniform for both bounds and the exact test.
-        u = λ*r-c-log(rand(rng))
+        u = λ*r-c-log_uniform(rng)
         u >= (1-p.tol)*glm_bound(-m, r)-δ*r || continue
         z = randn(rng, d)
         z .*= r/norm(z)

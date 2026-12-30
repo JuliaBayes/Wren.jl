@@ -122,18 +122,6 @@ function capture_table!(w, cdf)
     return (; cdf, w)
 end
 
-# Cells can have probabilities far below the spacing of a unit Float64.
-# Enter the bottom dyadic interval again with an independent uniform.
-function log_uniform(rng)
-    shift=0.0
-    u=rand(rng)
-    while u<0x1p-16
-        u=rand(rng)
-        shift-=16log(2.0)
-    end
-    return shift+log(u)
-end
-
 function capture_index(rng, table)
     for _ in 1:10000
         j=choose_region(rng, table.cdf)

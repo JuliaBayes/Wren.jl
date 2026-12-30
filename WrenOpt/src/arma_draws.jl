@@ -345,7 +345,7 @@ function arma_attempt(rng, p)
     r=(c.j+rand(rng))/N
     v=(near ? c.Z : c.S)/(2proposal_gamma(rng, (n-3+near)/2))
     tau=sqrt(v)
-    threshold=log(rand(rng))+table.correction[k]+1e-8
+    threshold=log_uniform(rng)+table.correction[k]+1e-8
     if b==0
         theta=r
         sigma=tau

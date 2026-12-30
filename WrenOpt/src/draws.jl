@@ -303,10 +303,22 @@ function noise_ratio(plan, v)
     return r
 end
 
+# Rejection probabilities can be far below unit Float64 spacing.
+# Enter the bottom dyadic interval again with an independent uniform.
+function log_uniform(rng)
+    shift=0.0
+    u=rand(rng)
+    while u<0x1p-16
+        u=rand(rng)
+        shift-=16log(2.0)
+    end
+    return shift+log(u)
+end
+
 function accept_ratio(rng, r)
     slack = 64eps(Float64)^(2/3)
     r<=slack || throw(ArgumentError("proposal does not bound the posterior"))
-    return log(rand(rng))<r-slack
+    return log_uniform(rng)<r-slack
 end
 
 # These draws only propose parameters. They never enter a differentiated
@@ -320,7 +332,7 @@ function proposal_gamma(rng, a)
         x = randn(rng)
         c*x > -1 || continue
         t = 3log1p(c*x)
-        log(rand(rng)) <= x^2/2 + d*(t-expm1(t)) && return d*exp(t)
+        log_uniform(rng) <= x^2/2 + d*(t-expm1(t)) && return d*exp(t)
     end
     error("Gamma proposal failed to accept a draw")
 end
