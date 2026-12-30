@@ -3,8 +3,7 @@ module WrenSubmodelTests
 @info "testing submodel.jl"
 
 using WrenCore
-using Enzyme
-using ForwardDiff
+import Enzyme, ForwardDiff
 using Test
 using Distributions
 using VarNames
@@ -386,7 +385,7 @@ end
             @wren function outerv(sub)
                 a ~ sub
             end
-            vmodel = VecModel(outerv(innerv()), AutoEnzyme(; mode=Reverse))
+            vmodel = VecModel(outerv(innerv()), DEFAULT_AD)
 
             r = vector_parameters(vmodel)
             @test r isa AbstractVector{<:Real}
@@ -438,7 +437,7 @@ end
                 a ~ sub
             end
             N = 5
-            vmodel = VecModel(outerv2(innerv2(N)), AutoEnzyme(; mode=Reverse))
+            vmodel = VecModel(outerv2(innerv2(N)), DEFAULT_AD)
 
             # Check that there's an entry for the submodel even though it has
             # no unique sitenames
@@ -461,10 +460,7 @@ end
                     a[i] ~ sub
                 end
             end
-            vmodel = VecModel(outerv3(innerv3()), AutoForwardDiff())
-            # Enzyme fails (https://github.com/JuliaBayes/Wren.jl/issues/10 ???)
-            # vmodel = VecModel(outerv3(innerv3()), AutoEnzyme(; mode=Reverse))
-            @test_broken false
+            vmodel = VecModel(outerv3(innerv3()), DEFAULT_AD)
 
             @test all(i -> haskey(vmodel.vecinfo.sitename_to_rat, @vn(a[i])), 1:5)
 

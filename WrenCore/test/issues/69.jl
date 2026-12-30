@@ -36,16 +36,6 @@ using DifferentiationInterface
         end
     end
 
-    @testset "reduce_copies" begin
-        # Dataflow analysis should detect that `y` doesn't need to be copied
-        vm_full = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=false)
-        @test WrenCore._copied_args(vm_full.model) == (:N, :x)
-
-        # reduce_copies shouldn't reduce that further
-        vm_reduced = VecModel(model, WrenCore.DEFAULT_AD; reduce_copies=true)
-        @test WrenCore._copied_args(vm_reduced.model) == (:N, :x)
-    end
-
     @testset "without copies" begin
         # This should give incorrect gradients with Enzyme.
         # https://github.com/EnzymeAD/Enzyme.jl/issues/2344

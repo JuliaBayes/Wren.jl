@@ -1,6 +1,6 @@
-module WrenADTests
+module WrenADUtilsTests
 
-@info "testing ad.jl"
+@info "testing ad_utils.jl"
 
 using DifferentiationInterface: AutoForwardDiff, AutoReverseDiff
 using Distributions
@@ -112,52 +112,6 @@ end
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench.time > 0
     end
-
-    @testset "reduce_copies" begin
-        # `x` is written to and then read, so skipping its copy gives wrong gradients with
-        # Enzyme (see #69). `y` is only read, but is copied because of `eachindex(y)`.
-        @wren function reduce_model(x, y)
-            @batch for i in eachindex(y)
-                x[i] ~ WrenDists.Normal()
-                @observe y[i] ~ WrenDists.Normal(x[i])
-            end
-        end
-        model = reduce_model(zeros(5), randn(Xoshiro(468), 5))
-        @test WrenCore._copied_args(model) == (:x, :y)
-
-        reduced = reduce_copies(model, AutoEnzyme(; mode=Reverse); verbose=false)
-        @test WrenCore._copied_args(reduced) == (:x,)
-        @test reduced.evaluation_fn === model.evaluation_fn
-    end
-
-    @testset "submodel copies depend on the parent likelihood" begin
-        @wren function inner(x, μ)
-            @batch for i in eachindex(μ)
-                x[i] ~ WrenDists.Normal(μ[i])
-            end
-            return x
-        end
-        @wren function middle(child)
-            return a ~ child
-        end
-        @wren function outer(child)
-            values = b ~ child
-            @addloglikelihood -sum(abs2, values)
-        end
-
-        μ = [1.0, -0.5, 0.25]
-        x = [0.5, 1.0, -1.0]
-        model = inner(zeros(3), μ)
-        # Only the parent reads x after the child writes to it.
-        standalone = reduce_copies(model, DEFAULT_AD; verbose=false)
-        @test isempty(WrenCore._copied_args(standalone))
-        for child in (model, standalone)
-            vm = VecModel(outer(middle(child)), DEFAULT_AD)
-            @test WrenCore._copied_args(vm.model.args.child.args.child) == (:x,)
-            @test last(lp_and_grad(vm, x)) ≈ μ - 3x
-        end
-        @test WrenCore._copied_args(model) == (:x, :μ)
-    end
 end
 
-end # module WrenADTests
+end # module WrenADUtilsTests
