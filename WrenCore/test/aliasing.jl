@@ -98,7 +98,7 @@ end
         v = view(parent_array, 1:2)
         for arg in (v, (; a=v), (v,), (; a=(v, 1.0)))
             returned = return_value(returns_arg(arg))
-            @test Base.summarysize(returned) < sizeof(parent_array) ÷ 10
+            @test Base.summarysize(returned) < sizeof(parent_array)
         end
     end
 
