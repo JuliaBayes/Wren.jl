@@ -89,6 +89,24 @@ reciprocal(scope, x, arg) =
     calls_on(scope, x, inv, arg) ||
     (calls(scope, x, /, 2) && x.args[2] == 1 && x.args[3] == arg)
 
+# Normal errors use a variance and Laplace errors use a scale. A Gamma
+# prior must act on the reciprocal. Accept inv(sqrt(t)) and sqrt(inv(t)).
+const ERROR_LAWS=(WD.Normal, WD.LogNormal, WD.Laplace)
+
+function error_parameter(scope, D, scale, precision)
+    if precision && isexpr(scale, :call) && reciprocal(scope, scale, last(scale.args))
+        scale=last(scale.args)
+        precision=false
+    end
+    if D!==WD.Laplace
+        calls(scope, scale, sqrt, 1) || return nothing
+        scale=last(scale.args)
+    end
+    precision || return scale
+    isexpr(scale, :call) && reciprocal(scope, scale, last(scale.args)) || return nothing
+    return last(scale.args)
+end
+
 function scalar_statistics(scope, prior, obs, assigned)
     (; D, args, idx, y) = obs
     x = prior.site.lhs
@@ -156,14 +174,25 @@ function scalar_statistics(scope, prior, obs, assigned)
             (inverted ? reciprocal(scope, last(args), x) : last(args) === x) ||
                 return nothing
             return scale_observations(D, y, data_argument(scope, args[1], obs))
-        elseif D in (WD.Normal, WD.LogNormal) && n == 2
-            σ = args[2]
-            if rate
-                isexpr(σ, :call) && reciprocal(scope, σ, last(σ.args)) || return nothing
-                σ = last(σ.args)
+        elseif D in ERROR_LAWS && n==2
+            error_parameter(scope, D, args[2], rate)===x || return nothing
+            μ=data_argument(scope, args[1], obs)
+            if D!==WD.Laplace && μ isa Real
+                return variance_observations(D, y, μ)
+            elseif μ!==nothing
+                a, b=zeros(1), zeros(1)
+                constant=add_errors!(a, b, D, y, μ, 1)
+                constant===nothing && return nothing
+                return (; shape=only(a), rate=only(b), constant)
+            elseif D===WD.Laplace &&
+                   args[1] isa Symbol &&
+                   args[1]!==x &&
+                   args[1]!==idx &&
+                   parameter_shape(scope, args[1])==()
+                s=summarize(D, y)
+                s===nothing && return nothing
+                return :($laplace_observations($(QuoteNode(s)), $(args[1])))
             end
-            calls_on(scope, σ, sqrt, x) || return nothing
-            return variance_observations(D, y, fixed(scope, args[1]))
         end
     end
     return nothing

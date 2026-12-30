@@ -670,6 +670,74 @@ end
     @test logjoint(marginalize(m).model, Xoshiro(4)) ≈ 3log(0.5)
 end
 
+@testset "Grouped variances and precisions" begin
+    @wren function errors(y, m, g)
+        @iid v ~ InverseGamma(2.0, 3.0) size=3
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(m[i], sqrt(v[g[i]]))
+        end
+    end
+    @wren function log_errors(y, m, g)
+        @iid v ~ Gamma(2.0, 0.5) size=3
+        for i in eachindex(y)
+            @observe y[i] ~ LogNormal(m[i], inv(sqrt(v[g[i]])))
+        end
+    end
+    y, m, g=[-1.0, 2.0, 4.0], [1.0, 0.0, 1.0], Int32[3, 1, 3]
+    # The middle group is empty. The others have squared errors 4 and 13.
+    a, b=[2.5, 2.0, 3.0], [5.0, 3.0, 9.5]
+    point=VarNamedTuple(v=[1.0, 2.0, 3.0])
+    for (model, laws) in (
+        (errors(y, m, g), InverseGamma.(a, b)),
+        (log_errors(exp.(y), m, g), Gamma.(a, inv.(b .- 1))),
+    )
+        post=posterior(model)
+        density=logdensityof(independent(laws), point[@vn(v)])
+        @test logjoint(post, point)≈density
+        @test logjoint(marginalize(model).model, Xoshiro(4))≈logjoint(model, point)-density
+    end
+    @test_throws ArgumentError marginalize(errors(y, m, [1, 4, 1]))
+    @test_throws ArgumentError marginalize(log_errors([1.0, 2.0, 0.0], m, g))
+    @wren function scales(y, g)
+        @iid b ~ Exponential(0.5) size=3
+        for i in eachindex(y)
+            @observe y[i] ~ Laplace(1.0, 1/b[g[i]])
+        end
+    end
+    law=independent(Gamma.([2.0, 1.0, 3.0], [1/3, 1/2, 1/7]))
+    @test logjoint(posterior(scales(y, g)), VarNamedTuple(b=point[@vn(v)]))≈logdensityof(
+        law,
+        point[@vn(v)],
+    )
+end
+
+@testset "Laplace scale with an unknown location" begin
+    @wren function robust(y)
+        m ~ Normal()
+        b ~ InverseGamma(2.0, 3.0)
+        @observe @iid y ~ Laplace(m, b)
+    end
+    @wren function reference(y)
+        m ~ Normal()
+        @addloglikelihood log(120*9/16)-6*log(3+sum(abs, y .- m))
+    end
+    y=[0.0, 2.0, 2.0, 5.0]
+    model=robust(y)
+    small, draw=marginalize(model, :b)
+    check_marginal(small, reference(y))
+    for m in (-1.0, 2.0, 3.0)
+        point=VarNamedTuple(; m)
+        v=draw(Xoshiro(5), point)
+        law=InverseGamma(6.0, 3+sum(abs, y .- m))
+        @test logjoint(model, v)≈logjoint(small, point)+logdensityof(law, v[@vn(b)])
+    end
+    @wren function self_dependent(y)
+        b ~ InverseGamma(2.0, 3.0)
+        @observe @iid y ~ Laplace(b, b)
+    end
+    @test_throws ArgumentError marginalize(self_dependent(y), :b)
+end
+
 @testset "Hierarchical counts across sites" begin
     @wren function risks(y, n, k, r, g)
         a ~ Exponential()

@@ -196,7 +196,7 @@ function match_block(graph, name, names=())
             pair === nothing || return (; pair..., uses, predictor)
         end
         scalar_update(scope, prior, ((data[i], assigned) for i in uses))
-    elseif prior.D in (WD.Beta, WD.Uniform, WD.Gamma, WD.Exponential)
+    elseif prior.D in (WD.Beta, WD.Uniform, WD.Gamma, WD.Exponential, WD.InverseGamma)
         count_block(scope, prior, ((data[i], assigned) for i in uses))
     elseif length(uses) == 1
         vector_update(scope, prior, data[only(uses)], assigned)

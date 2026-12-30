@@ -170,20 +170,54 @@ function variance_observations(D, y, μ)
     return (; shape=s.n / 2, rate=ss / 2, constant=-s.n * WD.log2π / 2 - s.jac)
 end
 
+function laplace_observations(s, m)
+    n=length(s.x)
+    return (; shape=n, rate=absolute_sum(s, m, 1.0), constant=-n*WD.logtwo)
+end
+
+# Independent errors add to the same shape and rate as a count block.
+# Keep the LogNormal Jacobian even when several groups share the same totals.
+function add_errors!(a, b, D, y, μ, groups)
+    μ===nothing && return nothing
+    laplace=D===WD.Laplace
+    constant=-length(y)*(laplace ? WD.logtwo : WD.log2π/2)
+    for i in eachindex(y)
+        j=group_value(groups, i)
+        1<=j<=length(a) || return nothing
+        v=Float64(y[i])
+        if D===WD.LogNormal
+            v>0 || return nothing
+            v=log(v)
+            constant-=v
+        end
+        δ=v-Float64(group_value(μ, i))
+        rate=laplace ? abs(δ) : abs2(δ)/2
+        isfinite(rate) && (iszero(δ) || rate>=floatmin(Float64)) || return nothing
+        a[j]+=laplace ? 1.0 : 0.5
+        b[j]+=rate
+    end
+    return constant
+end
+
 function add_counts!(a, b, scope, prior, obs, assigned)
     (; y, idx, D, args) = obs
     idx === nothing && return nothing
     if prior.D in (WD.Beta, WD.Uniform)
         D in (WD.Bernoulli, WD.Binomial, WD.NegativeBinomial, WD.Geometric) ||
             return nothing
+    elseif D in ERROR_LAWS
+        assigned===nothing || return nothing
     else
-        D === WD.Poisson || return nothing
+        D === WD.Poisson && prior.D!==WD.InverseGamma || return nothing
     end
-    length(args) == (D in (WD.Binomial, WD.NegativeBinomial) ? 2 : 1) || return nothing
+    length(args) == (D in (WD.Binomial, WD.NegativeBinomial, ERROR_LAWS...) ? 2 : 1) ||
+        return nothing
     x = prior.site.lhs
     parameter = assigned === nothing ? last(args) : assigned
     exposure = 1.0
-    if D === WD.Poisson && isexpr(parameter, :call)
+    if D in ERROR_LAWS
+        parameter=error_parameter(scope, D, parameter, prior.D!==WD.InverseGamma)
+    elseif D === WD.Poisson && isexpr(parameter, :call)
         pair =
             row_factor(scope, parameter, assigned === nothing ? idx : nothing, length(y), *)
         pair === nothing && return nothing
@@ -200,6 +234,8 @@ function add_counts!(a, b, scope, prior, obs, assigned)
     end
     groups isa AbstractVector{<:Base.BitInteger} && length(groups) == length(y) ||
         return nothing
+    D in ERROR_LAWS &&
+        return add_errors!(a, b, D, y, data_argument(scope, first(args), obs), groups)
     trials = if D === WD.Binomial
         trial_counts(scope, first(args), idx, length(y))
     elseif D === WD.NegativeBinomial
@@ -272,15 +308,18 @@ function count_block(scope, prior, observations)
 end
 
 count_step(d::WD.Beta, yes, no) = update(d, (; yes, no, coefficient=0.0))
-count_step(d::WD.Gamma, shape, rate) = update(d, (; shape, rate, constant=0.0))
+count_step(d::Union{WD.Gamma,WD.InverseGamma}, shape, rate) =
+    update(d, (; shape, rate, constant=0.0))
 
 function block_conditional(d, a, b)
     return WrenCore.independent(map((x, y) -> first(count_step(d, x, y)), a, b))
 end
 
 function block_evidence(d, s)
+    # Gamma and its reciprocal require the same positive, finite parameters.
+    params=d isa WD.InverseGamma ? WD.Gamma(d.α, d.θ) : d
     return WD.select(
-        WD.checkparams(d),
+        WD.checkparams(params),
         () -> begin
             isempty(s.n) && return 0.0
             term(a, b, n) = n * last(count_step(d, a, b))
