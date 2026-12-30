@@ -71,7 +71,7 @@ end
     end
 
     @testset "benchmark_model" begin
-        result = benchmark_model(ad_model(), AutoForwardDiff(); seconds=0.1)
+        result = benchmark_model(ad_model(); lp_and_grad=AutoForwardDiff(), seconds=0.1)
         @test result.parameters_bench === nothing
         @test result.logjoint_bench === nothing
         @test result.lp_bench.time > 0
@@ -105,7 +105,7 @@ end
         @test result.lp_bench.time > 0
         @test result.lp_and_grad_bench.time > 0
 
-        result = @bmodel ad_model() AutoForwardDiff() extras=true
+        result = @bmodel ad_model() lp_and_grad=AutoForwardDiff() extras=true
         @test result isa BenchmarkResult
         @test result.parameters_bench.time > 0
         @test result.logjoint_bench.time > 0

@@ -354,8 +354,9 @@ parameter values, so random parameters make results vary between calls.)
 See also [`@bmodel`](@ref).
 """
 function benchmark_model(
-    model::Model,
-    adtype::Union{Nothing,DI.AbstractADType}=nothing;
+    model::Model;
+    lp::Union{Nothing,WithReactant{Nothing}}=nothing,
+    lp_and_grad::Union{Nothing,DI.AbstractADType}=nothing,
     lp_function=logjoint_transformed,
     latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
@@ -365,8 +366,8 @@ function benchmark_model(
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
         model;
-        lp=adtype isa AutoReactant ? WithReactant() : nothing,
-        lp_and_grad=adtype,
+        lp,
+        lp_and_grad,
         latent_source=FromValues(vnt_params),
         lp_function,
         parameter_space,
@@ -384,12 +385,13 @@ function benchmark_model(
         nothing, nothing
     end
 
-    # VecModel level
-    lp_bench = _min_bench(() -> lp(vecmodel, params), seconds)
-    lp_and_grad_bench = if adtype === nothing
+    # VecModel level. The functions need to be qualified as the keyword arguments have the
+    # same names.
+    lp_bench = _min_bench(() -> WrenCore.lp(vecmodel, params), seconds)
+    lp_and_grad_bench = if lp_and_grad === nothing
         nothing
     else
-        _min_bench(() -> lp_and_grad(vecmodel, params), seconds)
+        _min_bench(() -> WrenCore.lp_and_grad(vecmodel, params), seconds)
     end
 
     return BenchmarkResult(
@@ -422,9 +424,9 @@ macro bmodel(model, args...)
     for arg in args
         if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
             key = arg.args[1]
-            key in (:seconds, :extras) || throw(
+            key in (:lp, :lp_and_grad, :seconds, :extras) || throw(
                 ArgumentError(
-                    "@bmodel: unsupported keyword argument `$key`; only `seconds` and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
+                    "@bmodel: unsupported keyword argument `$key`; only `lp`, `lp_and_grad`, `seconds`, and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
                 ),
             )
             push!(kwargs, Expr(:kw, key, esc(arg.args[2])))
@@ -437,11 +439,13 @@ macro bmodel(model, args...)
             "@bmodel: expected at most one positional argument (the AD type) after the model",
         ),
     )
-    return Expr(
-        :call,
-        :benchmark_model,
-        Expr(:parameters, kwargs...),
-        esc(model),
-        positional...,
-    )
+    if !isempty(positional)
+        isempty(kwargs) || throw(
+            ArgumentError(
+                "@bmodel: keyword arguments can't be combined with a positional AD type; use `lp_and_grad=adtype` instead",
+            ),
+        )
+        push!(kwargs, Expr(:kw, :lp_and_grad, only(positional)))
+    end
+    return Expr(:call, :benchmark_model, Expr(:parameters, kwargs...), esc(model))
 end

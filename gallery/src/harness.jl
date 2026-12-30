@@ -73,7 +73,7 @@ function bench(; matching=nothing)
     println("benchmarking $n model$(n == 1 ? "" : "s")\n")
     print_row(header)
     for (i, (name, model)) in enumerate(selected)
-        results = [benchmark_model(model, adtype) for adtype in ADTYPES]
+        results = [benchmark_model(model; lp_and_grad=adtype) for adtype in ADTYPES]
         print_row([
             string(i),
             name,
