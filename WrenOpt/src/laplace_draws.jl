@@ -121,34 +121,17 @@ function laplace_proposal(s, q, width, noise)
     M=F.R[:, invperm(order)]
     R=UpperTriangular(M[1:length(active), active])
     all(t->abs(t)>q*eps()*norm(X), diag(R)) || return nothing
-    p=(;
-        width,
-        noise,
-        active,
-        rest,
-        l,
-        M,
-        R,
-        y=Q'*y,
-        tilt=Q'*tilt,
-        x,
-        b,
-        D,
-        r,
-        c,
-        shape,
-        rate,
-    )
-    floor=laplace_floor(p, s)*exp(-2*64eps(Float64)^(2/3))
+    p=(; width, noise, active, rest, l, R, y=Q'*y, tilt=Q'*tilt, x, b, D, r, c, shape, rate)
+    floor=laplace_floor(p, s, M)*exp(-2*64eps(Float64)^(2/3))
     0.002<=floor<=1 || return nothing
-    return (; p..., floor)
+    return (; p..., floor, rows=permutedims(@view M[:, rest]))
 end
 
 # Jensen gives a lower bound on the integrated target for any Gaussian
 # distribution on the slopes and independent inverse Gamma on σ². Newton
 # updates improve that bound. They never substitute for the exact draw.
-function laplace_floor(p, s)
-    (; active, rest, M, y, x, D, b, c, shape, rate, width, R, noise, l)=p
+function laplace_floor(p, s, M)
+    (; active, rest, y, x, D, b, c, shape, rate, width, R, noise, l)=p
     η=(s.n-length(s.d)-1)/2
     q=length(l)
     G=M'M/x
@@ -184,15 +167,24 @@ function laplace_floor(p, s)
     )
 end
 
+# After pivoting, row i needs only the inactive slopes already drawn.
+# Store each such row contiguously and visit it once, in draw order.
+@inline function laplace_remainder(y, tilt, shift, rows, rest, z, i, start)
+    result=y[i]-shift*tilt[i]
+    for k in length(rest):-1:start
+        @inbounds result-=z[rest[k]]*rows[k, i]
+    end
+    return result
+end
+
 # v=x/σ² and m=min(1,rv). Above 1/r the positive correction is
 # b*(v-1)^2/v <= 2rb*(v-1-log(v)). Below 1/r the uncorrected exponent
 # is affine and the full correction increases up to the boundary.
 function propose(rng, model::LaplaceDrawPlan)
     p=model.plan
-    (; active, rest, l, M, R, y, tilt, x, b, D, r, c, shape, rate, block)=p
+    (; active, rest, l, rows, R, y, tilt, x, b, D, r, c, shape, rate, block)=p
     z=similar(l)
-    residual=similar(y)
-    u=view(residual, 1:length(active))
+    u=similar(y, length(active))
     for _ in 1:50000
         v=proposal_gamma(rng, shape)/rate
         positive_scale(v) || continue
@@ -200,26 +192,24 @@ function propose(rng, model::LaplaceDrawPlan)
         m=min(1.0, r*v)
         shift=x*min(r, 1/v)
         ratio=(1-m)*D+b*(m*min(r, 1/v)+v-2)-c*(v-1-log(v))-(σ/p.noise)^2/2
-        residual .= y .- shift .* tilt
         # With pivoted columns the last slope finishes the last
         # residual. Charge each row immediately. Every term still
         # to come can only lower the acceptance probability.
         threshold=log_uniform(rng)+64eps(Float64)^(2/3)
+        ratio<=threshold && continue
         for h in reverse(eachindex(rest))
             j=rest[h]
             row=length(active)+h
             t=m*l[j]
-            z[j]=-log1p(-rand(rng))/(2rand(rng)<1+t ? 1-t : -1-t)
-            for i in 1:row
-                residual[i]-=z[j]*M[i, j]
-            end
+            z[j]=-log_uniform(rng)/(2rand(rng)<1+t ? 1-t : -1-t)
+            e=laplace_remainder(y, tilt, shift, rows, rest, z, row, h)
             m<1 && (ratio+=log((1-l[j]^2)/(1-t^2)))
-            ratio-=(residual[row]/σ)^2/2
+            ratio-=(e/σ)^2/2
             ratio<=threshold && break
         end
         ratio<=threshold && continue
         for i in eachindex(u)
-            u[i]+=σ*randn(rng)
+            u[i]=laplace_remainder(y, tilt, shift, rows, rest, z, i, 1)+σ*randn(rng)
         end
         isempty(active) || ldiv!(R, u)
         for (i, j) in pairs(active)

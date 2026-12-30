@@ -974,6 +974,7 @@ and a zero-centered half-Normal noise prior, [the sampler](src/laplace_draws.jl)
 The design tells us which slopes the data measure well. Use a Gaussian proposal for those slopes.
 For the rest, tilt the two exponential tails toward the data. A triangular factorization lets us check
 one residual at a time and reject a poor proposal before drawing all the slopes.
+Each row waits until its last coefficient arrives. Rejected proposals often need only a few rows.
 The test includes the prior penalties and the determinant from the Gaussian integral.
 A separate lower bound from Jensen's inequality decides whether to try the method.
 An exact fit, a nearly singular Gaussian block or an inadequate bound rules it out.
