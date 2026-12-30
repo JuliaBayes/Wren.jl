@@ -83,3 +83,86 @@
     m=large_intercept(s .* y, reshape(x, :, 1), fill(1e6, 16), fill(s, 16), 0.3s)
     @test_throws ArgumentError posterior_draws(Xoshiro(1), m, 1)
 end
+
+@testset "Independent Laplace locations" begin
+    @wren function constant_scale(y, b)
+        m ~ Flat()
+        @observe @iid y ~ Laplace(m, b)
+    end
+    @wren function unknown_scale(y)
+        m ~ Flat()
+        b ~ InverseGamma(2.0, 1.0)
+        @observe @iid y ~ Laplace(m, b)
+    end
+    @wren function unknown_rate(y)
+        r ~ Gamma(2.0, 1.0)
+        m ~ Flat()
+        for i in eachindex(y)
+            @observe y[i] ~ Laplace(m, 1/r)
+        end
+    end
+    # The likelihood is flat between the readings. The two tails together
+    # weigh b for fixed scale, or (1+2)/3 after integrating the scale.
+    y=[0.0, 2.0]
+    for (model, mass, names) in (
+        (constant_scale(y, 2.0), 0.5, (:m,)),
+        (unknown_scale(y), 2/3, (:m, :b)),
+        (unknown_rate(y), 2/3, (:r, :m)),
+    )
+        xs=posterior_draws(Xoshiro(458), model, 6000)
+        @test keys(NamedTuple(first(xs)))==names
+        @test abs(mean(x->0<=x[@vn(m)]<=2, xs)-mass)<0.04
+    end
+    # At coincident readings the marginal rate is Gamma(3, 1).
+    xs=posterior_draws(Xoshiro(52), unknown_rate(zeros(2)), 6000)
+    @test abs(mean(x->x[@vn(r)], xs)-3)<0.15
+    @test abs(mean(x->abs(x[@vn(m)])>0.5, xs)-1/8)<0.03
+    @wren function clipped(y)
+        m ~ Uniform(1.0, 3.0)
+        @observe y ~ Laplace(m, 2.0)
+    end
+    xs=posterior_draws(Xoshiro(41), clipped(0.0), 6000)
+    @test all(x->1<=x[@vn(m)]<=3, xs)
+    @test abs(mean(x->x[@vn(m)]<=2, xs)-1/(1+exp(-0.5)))<0.04
+    @wren function centered(n)
+        m ~ Normal()
+        @iid y ~ Laplace(m) size=n
+    end
+    model=centered(1) | (; y=[0.0])
+    xs=posterior_draws(Xoshiro(7), model, 6000)
+    @test abs(mean(x->x[@vn(m)], xs))<0.07
+    # Completing the square gives a shifted Normal truncated at zero.
+    @test abs(mean(x->abs2(x[@vn(m)]), xs)-0.474864724)<0.06
+    @wren function one_reading(prior, y)
+        m ~ prior
+        @observe y ~ Laplace(m, 1.0)
+    end
+    xs=posterior_draws(Xoshiro(2), one_reading(Laplace(), 2.0), 6000)
+    @test abs(mean(x->0<=x[@vn(m)]<=2, xs)-2/3)<0.04
+    @wren function bounded(y, lo, hi, b)
+        m ~ Uniform(lo, hi)
+        @observe @iid y ~ Laplace(m, b)
+    end
+    wide=bounded(zeros(2), 0.0, 1e308, 1e308)
+    @test all(x->x[@vn(m)]<1e308, posterior_draws(Xoshiro(7), wide, 256))
+    narrow=bounded([2.0^53], 2^53+1, 2^53+40, 2.0)
+    @test_throws ArgumentError posterior_draws(Xoshiro(7), narrow, 1)
+    @wren function tail(y, a, c)
+        m ~ Flat()
+        b ~ InverseGamma(a, c)
+        @observe @iid y ~ Laplace(m, b)
+    end
+    @test_throws ArgumentError posterior_draws(Xoshiro(7), tail(zeros(1), 0.001, 1.0), 1)
+    @test_throws ArgumentError posterior_draws(
+        Xoshiro(7),
+        tail(zeros(2), 64.0, floatmax(Float64)),
+        1,
+    )
+    @wren function extra(y)
+        m ~ Flat()
+        @observe @iid y ~ Laplace(m, 1.0)
+        @addloglikelihood -m^2
+    end
+    @test_throws ArgumentError posterior_draws(Xoshiro(1), extra(y), 1)
+    @test_throws ArgumentError posterior_draws(Xoshiro(1), constant_scale([1e20], 1.0), 1)
+end

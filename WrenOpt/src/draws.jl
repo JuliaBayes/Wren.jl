@@ -3,7 +3,7 @@
 
 Return a vector of `n` independent parameter draws given the current observations.
 Use the normalized conjugate posterior when available. Rejection sampling
-also covers some Gaussian regressions with Laplace slopes, generalized
+also covers Laplace locations, some Gaussian regressions with Laplace slopes, generalized
 linear models, two-component Dirichlet mixtures, capture histories,
 ARMA models and Gaussian processes without a known normalizing constant.
 Throw `ArgumentError` when neither method applies. Use `marginalize` to retain
@@ -89,6 +89,7 @@ function draw_plan(graph)
     obs.D === WD.PoissonLog && return glm_draw_plan(graph, i, obs, deferred)
     deferred == 0 || return nothing
     obs.D === WD.Categorical && return mixture_draw_plan(graph)
+    obs.D === WD.Laplace && return location_draw_plan(graph, i, obs)
     obs.D in (WD.BernoulliLogit, WD.BinomialLogit) && return glm_draw_plan(graph, i, obs)
     obs.D === WD.Normal && idx !== nothing && length(args) == 2 && all(isfinite, y) ||
         return nothing

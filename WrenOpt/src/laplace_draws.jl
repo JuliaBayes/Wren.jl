@@ -243,3 +243,203 @@ function propose(rng, model::LaplaceDrawPlan)
     end
     error("Laplace regression proposal failed to accept a draw")
 end
+
+# For Laplace observations the absolute error is piecewise linear in the
+# location. Integrating a conjugate scale changes the decay from exponential
+# to a power. A Normal or Laplace location prior adds a rejection factor.
+struct LocationDrawPlan{O,S,P} <: JointProposal
+    order::O
+    sites::S
+    plan::P
+end
+
+function location_draw_plan(graph, i, obs)
+    (; scope, priors) = graph
+    (; args, y, idx) = obs
+    length(args) in (1, 2) && length(priors) in (1, 2) || return nothing
+    y isa Array{<:Union{Float64,Float32,Base.BitInteger}} && all(isfinite, y) ||
+        return nothing
+    for (name, p) in priors
+        name!==idx && p.shape==() && p.i<i && uses_of(graph, name, p.i)==[i] ||
+            return nothing
+    end
+    m=first(args)
+    haskey(priors, m) || return nothing
+    location=priors[m]
+    location.D in
+    (WD.Normal, WD.Laplace, WD.Flat, WD.PositiveFlat, WD.Uniform, WD.TruncatedFlat) ||
+        return nothing
+    loc=map(x->fixed(scope, x), location.rhs.args[2:end])
+    all(x->x isa Union{Int,Float64} && isfinite(x) && x==Float64(x), loc) || return nothing
+    d=location.D(loc...)
+    lo, hi=-Inf, Inf
+    if d isa WD.Uniform
+        positive_scale(d.b-d.a) || return nothing
+        lo, hi=d.a, d.b
+    elseif d isa WD.TruncatedFlat
+        lo, hi=d.lower, d.upper
+    elseif d isa WD.PositiveFlat
+        lo=0.0
+    elseif d isa WD.Normal
+        positive_scale(d.σ) || return nothing
+    elseif d isa WD.Laplace
+        positive_scale(d.b) || return nothing
+    end
+    lo<hi || return nothing
+    scale=length(args)==1 ? 1.0 : last(args)
+    if length(priors)==1
+        b=fixed(scope, scale)
+        b isa Union{Float64,Float32,Base.BitInteger} && positive_scale(b) || return nothing
+        sites, precision, ν = (m,), nothing, Inf
+    else
+        name=only(x for x in keys(priors) if x!==m)
+        priors[name].D in (WD.InverseGamma, WD.Gamma, WD.Exponential) || return nothing
+        law=prior_law(scope, priors[name])
+        law isa Union{WD.InverseGamma,WD.Gamma} && WD.noisetype(law)===Float64 ||
+            return nothing
+        precision=law isa WD.Gamma
+        error_parameter(scope, WD.Laplace, scale, precision)===name || return nothing
+        b=precision ? inv(Float64(law.θ)) : Float64(law.θ)
+        ν=Float64(law.α)+(length(y)-1)
+        sites=(m, name)
+        positive_scale(ν) || return nothing
+    end
+    p=location_intervals(y, d, Float64(lo), Float64(hi), ν, Float64(b))
+    p===nothing && return nothing
+    return LocationDrawPlan(source_order(priors), Val(sites), (; p..., precision))
+end
+
+struct LocationPiece
+    start::Float64
+    stop::Float64
+    mass::Float64
+    peak::Float64
+end
+
+location_weight(d, x) = 0.0
+location_weight(d::WD.Normal, x) = -abs2((x-d.μ)/d.σ)/2
+location_weight(d::WD.Laplace, x) = -abs((x-d.μ)/d.b)
+location_penalty(ν, z) = isinf(ν) ? z : (ν+1)*log1p(z/ν)
+
+# Cost above the constrained median. A reading changes its slope by two.
+# Accumulate the gaps outwards to keep small differences at a large offset.
+function location_cost(s, x)
+    (; data, cost, pivot, unit)=s
+    n=length(data)
+    if x>=pivot
+        i=searchsortedlast(data, x; lt=<)
+        slope=2i-n
+        slope==0 && return 0.0
+        i>0 && data[i]>=pivot && return cost[i]+slope*((x-data[i])/unit)
+    else
+        i=searchsortedfirst(data, x; lt=<)
+        slope=2(i-1)-n
+        slope==0 && return 0.0
+        i<=n && data[i]<=pivot && return cost[i]+slope*((x-data[i])/unit)
+    end
+    return slope*((x-pivot)/unit)
+end
+
+function location_edge!(s, side, stop)
+    (; data, cost, pivot, unit)=s
+    n=length(data)
+    i=side<0 ? searchsortedfirst(data, pivot; lt=<)-1 :
+      searchsortedlast(data, pivot; lt=<)+1
+    edge=stop
+    start=pivot
+    total=0.0
+    # The final step reaches the support boundary without another reading.
+    for j in i:side:(side<0 ? 0 : n+1)
+        endpoint=1<=j<=n ? data[j] : stop
+        slope=side<0 ? n-2j : 2(j-1)-n
+        change=slope==0 ? 0.0 : slope*(abs(endpoint-start)/unit)
+        if total<1<=total+change
+            point=start+side*unit*((1-total)/slope)
+            edge=side<0 ? max(prevfloat(point), stop) : min(nextfloat(point), stop)
+        end
+        total+=change
+        1<=j<=n && (cost[j]=total)
+        start=endpoint
+    end
+    return edge
+end
+
+function location_quantile(p, ν, pivot, u)
+    p.mass==0 && return p.start+(p.stop-p.start)*u
+    t=-log1p(-u*p.mass)
+    z=isinf(ν) ? t : (ν+1)*expm1(t/ν)
+    return p.start+(p.start-pivot)*z
+end
+
+# At distance w the scaled absolute error has grown by one. Convexity
+# bounds it below by distance/w beyond that point. On each side use a
+# uniform center and a truncated exponential or power tail.
+function location_intervals(y, d, lo, hi, ν, b)
+    data=sort!(Float64.(vec(y)))
+    pivot=clamp(data[cld(length(data), 2)], lo, hi)
+    # A finite ν gives the relative density (1+cost/ν)^(-ν-1).
+    rate=isinf(ν) ? b : b+sum(z->abs(z-pivot), data)
+    unit=isinf(ν) ? b : rate/ν
+    positive_scale(unit) || return nothing
+    cost=zeros(length(data))
+    s=(; data, cost, pivot, unit)
+    pieces=LocationPiece[]
+    upper, lower=Float64[], Float64[]
+    # Each tail's mass relative to its central width is 1/e or
+    # (1+1/ν)^(-ν), multiplied by the fraction before the support ends.
+    for (side, stop) in ((-1, lo), (1, hi))
+        pivot==stop && continue
+        edge=location_edge!(s, side, stop)
+        w=abs(edge-pivot)
+        isfinite(w) && small_design(pivot, inv(w)) || return nothing
+        for (start, endpoint) in ((pivot, edge), (edge, stop))
+            start==endpoint && continue
+            peak=d isa Union{WD.Normal,WD.Laplace} ?
+                 location_weight(d, clamp(d.μ, minmax(start, endpoint)...)) : 0.0
+            if start==pivot
+                mass=0.0
+                weight=log(w)
+                floor=min(location_weight(d, pivot), location_weight(d, edge))
+                bound=weight+floor-location_penalty(ν, location_cost(s, edge))
+            else
+                span=abs(endpoint-start)/w
+                isfinite(endpoint) && !isfinite(span) && return nothing
+                mass=-expm1(isinf(ν) ? -span : -ν*log1p(span/(ν+1)))
+                weight=log(w)+log(mass)-(isinf(ν) ? 1.0 : ν*log1p(inv(ν)))
+                bound=-Inf
+            end
+            p=LocationPiece(start, endpoint, mass, peak)
+            limit=location_quantile(p, ν, pivot, prevfloat(1.0))
+            isfinite(limit) && isfinite(weight+peak) || return nothing
+            D=location_cost(s, clamp(limit, minmax(start, endpoint)...))
+            isfinite(D) && (isinf(ν) || isfinite(rate+unit*D)) || return nothing
+            push!(pieces, p)
+            push!(upper, weight+peak)
+            push!(lower, bound)
+        end
+    end
+    table=proposal_regions(upper, lower)
+    table===nothing && return nothing
+    return (; d, s, pieces, ν, table, rate)
+end
+
+function propose(rng, model::LocationDrawPlan)
+    (; d, s, pieces, ν, table, precision, rate)=model.plan
+    for _ in 1:10000
+        i=choose_region(rng, table.cdf)
+        p=pieces[i]
+        m=clamp(location_quantile(p, ν, s.pivot, rand(rng)), minmax(p.start, p.stop)...)
+        D=location_cost(s, m)
+        bound=p.mass==0 ? 0.0 : abs(m-s.pivot)/abs(p.start-s.pivot)
+        ratio=location_weight(d, m)-p.peak+location_penalty(ν, bound)-location_penalty(ν, D)
+        accept_ratio(rng, ratio-table.correction[i]) || continue
+        precision===nothing && return named_draw(model.sites, m)
+        c=rate+s.unit*D
+        z=proposal_gamma(rng, ν+1)
+        value=precision ? z/c : c/z
+        positive_scale(value) && (!precision || isfinite(inv(value))) ||
+            throw(ArgumentError("unrepresentable Laplace scale"))
+        return ordered_draw(model.order, named_draw(model.sites, m, value))
+    end
+    error("Laplace location proposal failed to accept a draw")
+end
