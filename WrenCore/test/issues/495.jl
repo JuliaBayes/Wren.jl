@@ -16,7 +16,7 @@ using WrenCore
         x = s[@vn(x)]
         @addloglikelihood x.b * sum(x.a)
     end
-    vm = VecModel(outer(inner()), AutoEnzyme(; mode=Reverse))
+    vm = VecModel(outer(inner()); lp_and_grad=AutoEnzyme(; mode=Reverse))
     a1, a2, b = 0.1, 0.2, 0.3
     _, grad = lp_and_grad(vm, [a1, a2, b])
     @test grad ≈ [b - a1, b - a2, a1 + a2 - b]
