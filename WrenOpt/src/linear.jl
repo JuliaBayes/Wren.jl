@@ -99,27 +99,35 @@ function Base.rand(rng::WrenCore.AbstractRNG, d::SmoothedSteps)
     iszero(q) && return scale .* randn(rng, length(y))
     unit = max(q, r)
     q, r = q/unit, r/unit
-    steps, widths = similar(y), similar(y)
+    h, u, v = walk_coefficients(q, r)
+    steps, fractions = similar(y), similar(y)
     m, w = 0.0, 0.0
+    # After i observations, let s = 1 + u + … + u^(2i-1).
+    # The Kalman gain is q²*w, with w = s/(h²*(1+u^(2i+1))).
+    # Update the sum by its increment so u near one loses no steps.
+    s, den = 0.0, 1+u
     for i in eachindex(y)
-        pred = hypot(w, q)
-        h = hypot(pred, r)
-        widths[i] = w
+        carry = u*den
+        inc = (1+u)*muladd(-v, s, 1.0)
+        s += inc
+        fractions[i] = inc/s
+        den = muladd(-u*v, s, 1+u)
+        w = s/(h^2*den)
         x = y[i]/unit
-        steps[i] = (pred/h)*((x-m)/h)
-        m = pred > r ? x - (r/h)^2*(x-m) : m + (pred/h)^2 * (x - m)
-        w = r*(pred/h)
+        δ = x - m
+        steps[i] = q*w*δ
+        m = carry < den/2 ? x - (carry/den)*δ : m + q*steps[i]
     end
-    # Carry a standardized residual so a small draw survives even when
-    # adding it to the filtered mean would round it away.
-    t = randn(rng)
+    # Draw the residuals in reverse time. λ is the ratio of successive
+    # sums s[i-1]/s[i]. Store its complement to resolve small steps.
+    t = r*sqrt(w)*randn(rng)
     for i in reverse(eachindex(y))
-        w = widths[i]
-        pred = hypot(w, q)
-        z = steps[i] + (r/hypot(pred, r))*t
-        e = i == 1 ? 0.0 : randn(rng)
-        steps[i] = scale*((q/pred)*z - (w/pred)*e)
-        t = (w/pred)*z + (q/pred)*e
+        z = steps[i] + t
+        λ = 1 - fractions[i]
+        e = i == 1 ? 0.0 : (r/h)*sqrt(λ)*randn(rng)
+        step = muladd(muladd(u, fractions[i], v), z, -e)
+        steps[i] = scale*step
+        t = u*λ > 0.5 ? z - step : muladd(u*λ, z, e)
     end
     return steps
 end

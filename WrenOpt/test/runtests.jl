@@ -682,6 +682,14 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         zero_scale = VarNamedTuple(q=0.0, r=1.0)
         draw = part.reconstruct(Xoshiro(9), zero_scale)
         @test draw[@vn(step)] == randn(Xoshiro(9), 4)
+        # At this scale r² rounds to zero. The state innovations still
+        # have a representable width and arrive in reverse order.
+        narrow = marginalize(noisy_walk(zeros(4)), :step)
+        point = VarNamedTuple(q=1.0, r=1e-200)
+        draw = narrow.reconstruct(Xoshiro(82), point)
+        rng = Xoshiro(82)
+        @test cumsum(draw[@vn(step)]) ./ 1e-200 ≈ reverse([randn(rng) for _ in y])
+
         @wren function direct_walk(y)
             @iid step ~ Normal(0.0, 0.3) size=length(y)
             state = cumsum(step)
