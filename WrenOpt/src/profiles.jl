@@ -143,8 +143,10 @@ end
 function profile_score(d, g, a, σ)
     (; y, rows, index, factor, constant)=d
     if WD.within_compile()
-        e=factor===nothing ? 1.0 : factor
-        z=(y .- a[rows] .* e .* g[index]) ./ (σ .* e)
+        if factor===nothing
+            return batch_normal_score(sum(abs2, y .- a[rows] .* g[index]), σ, length(y))
+        end
+        z=(y .- a[rows] .* factor .* g[index]) ./ (σ .* factor)
         return constant-length(y)*log(σ)-sum(abs2, z)/2
     end
     # For a common schedule the cross term is a single matrix-vector
@@ -160,6 +162,7 @@ function profile_score(d, g, a, σ)
             scale=energy+aa*xx
             residual=scale-2dot(Y*a, x)
             if floatmin(Float64)<scale<Inf && residual>1e-4*scale && isfinite(residual)
+                factor===nothing && return batch_normal_score(residual, σ, length(y))
                 return constant-length(y)*log(σ)-(residual/σ)/σ/2
             end
         end
@@ -168,8 +171,11 @@ function profile_score(d, g, a, σ)
     for i in eachindex(y)
         e=factor===nothing ? 1.0 : factor[i]
         μ=a[rows[i]]*e*g[index[i]]
-        total+=abs2((y[i]-μ)/(σ*e))
+        # BatchedNormal scales the sum of squares only for shared noise.
+        residual=y[i]-μ
+        total+=abs2(factor===nothing ? residual : residual/(σ*e))
     end
+    factor===nothing && return batch_normal_score(total, σ, length(y))
     return constant-length(y)*log(σ)-total/2
 end
 

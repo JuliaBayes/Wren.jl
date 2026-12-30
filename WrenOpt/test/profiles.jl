@@ -17,6 +17,11 @@ saturation(t, speed) = -expm1(-t*speed)
         @track population = exp(a)
         return curve
     end
+    # A vector of errors scales each residual before squaring it.
+    huge=response([1e160], [1], [1], [1.0], [2.0], returned_time)
+    point=VarNamedTuple(a=0.0, s=1.0, peak=[1.0], speed=1.0, noise=5e49)
+    @test isfinite(loglikelihood(huge, point))
+    @test loglikelihood(optimize_model(huge), point) ≈ loglikelihood(huge, point)
     group=[1, 1, 1, 2, 2, 2, 1, 2]
     visit=[1, 2, 3, 1, 3, 3, 1, 2]
     times=[0.1, 1.0, 2.0]
@@ -114,6 +119,10 @@ end
         end
         return response
     end
+    # BatchedNormal squares before scaling when every row shares one noise level.
+    huge=kinetic([1e160], [1], [1], [1.0], 1, returned_time)
+    point=VarNamedTuple(μ=0.0, s=1.0, peak=[0.0], speed=1.0, noise=1e50)
+    @test loglikelihood(optimize_model(huge), point)==loglikelihood(huge, point)==-Inf
     # Each pair contributes one noise contrast. The remaining three
     # averages split into two group contrasts and one overall mean.
     for (x, noise) in ((1e18, 0.1), (7.0, 1e-20), (10.0, 1e-20))
