@@ -2639,6 +2639,15 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
             @observe @iid y ~ TDist(4.0, m, b)
         end
         check_model(symmetric([-1.0, 5.0, 4.0, 0.0], 2.0))
+        @wren function shifts(y, s)
+            μ ~ Normal()
+            @observe @iid y ~ Logistic(μ, s)
+        end
+        s=0x1p-60
+        narrow=shifts(s .* repeat([1.0, 3.0, -1.0, -3.0], 8), s)
+        native=VecModel(narrow, DEFAULT_AD)
+        counted=VecModel(optimize_model(narrow), DEFAULT_AD)
+        @test last(lp_and_grad(native, [0.0]))==last(lp_and_grad(counted, [0.0]))
         @wren function matches(y, n, g, h)
             @iid θ ~ Normal() size=2
             for i in eachindex(y)
@@ -3445,6 +3454,15 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         fast = check_model(model)
         values = VarNamedTuple(s=1.5)
         @test return_value(simulate(fast, values)) == return_value(simulate(model, values))
+
+        # A long prefix of different values can still be exactly half
+        # of the data. Keep the repeated map and restore every position.
+        levels=collect(range(0.0, 1.0; length=2048))
+        table=kernel(reshape([levels; reverse(levels)], 64, 64))
+        cached=optimize_model(table)
+        @test cached !== table
+        @test logjoint(cached, values) ≈ logjoint(table, values)
+        @test return_value(simulate(cached, values))==return_value(simulate(table, values))
 
         @wren function covariance(d)
             a ~ Normal()

@@ -58,13 +58,22 @@
     # scalar densities handle that boundary differently.
     p=VarNamedTuple(; ν=nextfloat(0.0), m=0.0, s=1.0)
     @test isequal(loglikelihood(fast, p), loglikelihood(m, p))
+    repeated=readings(fill(1.0, 2))
+    @test isequal(loglikelihood(optimize_model(repeated), p), loglikelihood(repeated, p))
+    # The iid law promotes the location before subtracting each reading.
+    integers=readings(fill(2^24+1, 2))
+    p=VarNamedTuple(; ν=4.0, m=Float32(2^24), s=1.0)
+    @test loglikelihood(optimize_model(integers), p) ≈ loglikelihood(integers, p)
     @wren function paired(y, s)
         μ ~ Normal()
         @observe @iid y ~ Cauchy(μ, s)
     end
     s=0x1p-60
-    opposite=paired([s*j*t for j in 1:16 for t in (1, -1)], s)
-    ref=VecModel(opposite, DEFAULT_AD)
-    shifted=VecModel(optimize_model(opposite), DEFAULT_AD)
-    @test last(lp_and_grad(shifted, [0.0]))==last(lp_and_grad(ref, [0.0]))
+    for data in
+        ([s*j*t for j in 1:16 for t in (1, -1)], s .* repeat([2.0, 3.0, -2.0, -3.0], 8))
+        opposite=paired(data, s)
+        ref=VecModel(opposite, DEFAULT_AD)
+        shifted=VecModel(optimize_model(opposite), DEFAULT_AD)
+        @test last(lp_and_grad(shifted, [0.0]))==last(lp_and_grad(ref, [0.0]))
+    end
 end

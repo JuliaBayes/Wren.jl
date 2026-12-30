@@ -379,12 +379,11 @@ function kernel_table(d)
     if n==size(d, 2) && n>1 && all(j->all(i->same_lag(i, j), 1:n), 1:n)
         return d[:, 1]
     end
-    table=distinct_values(d)
+    table=distinct_values(d; limit=min(256, length(d)÷2))
     table===nothing && return nothing
     # Keep the active lookup immutable. Gathering a temporary Vector
     # through a Cholesky solve can crash reverse-mode sampling.
     values, restore=table
-    length(values)<=256 || return nothing
     nblocks=nextpow(2, cld(length(values), 16))
     blocks=ntuple(nblocks) do j
         ntuple(i->values[min(16*(j-1)+i, end)], 16)

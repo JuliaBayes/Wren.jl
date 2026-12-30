@@ -115,6 +115,22 @@ function score(d::StudentLaw, s::NamedTuple{(:readings, :bounds)})
     return logdensityof(WrenCore.iid(d, size(s.readings)), s.readings)
 end
 
+# Frequencies reorder location derivatives too. Keep their original order
+# at narrow scales. IIDTDist promotes before subtraction and handles a
+# degree of freedom that halves to zero differently from the scalar law.
+function stable_counts(d, ::Type{T}) where {T}
+    WD.within_compile() && return false
+    scale=d isa WD.Logistic ? d.θ : d.σ
+    scale>=sqrt(eps()) || return false
+    d isa WD.TDist || return true
+    return d.ν>=sqrt(eps()) && (T===Float64 || d.μ isa Float64)
+end
+
+function summary_plan(scope, ::Type{<:Union{StudentLaw,WD.Logistic}}, rhs, s::Tuple)
+    guard=:($stable_counts($rhs, $(eltype(first(s)))))
+    return (; value=summary_expr(rhs, s), guard)
+end
+
 const Counted = Union{
     WD.Categorical,
     WD.NegativeBinomial,
@@ -135,13 +151,13 @@ struct CountTail{T}
     weights::Vector{Int}
 end
 
-function count_tail(counts, n, z)
-    all(valid_count, keys(counts)) || return nothing
-    hi = maximum(keys(counts))
+function count_tail(levels, counts, n, z)
+    all(valid_count, levels) || return nothing
+    hi = maximum(levels)
     # Keep the ordinary histogram for sparse counts and isolated outliers.
     0 < hi <= 2 * length(counts) || return nothing
     weights = zeros(Int, Int(hi))
-    for (k, frequency) in values(counts)
+    for (k, frequency) in zip(levels, counts)
         iszero(k) || (weights[Int(k)] = frequency)
     end
     reverse_counts!(weights)
@@ -244,21 +260,17 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
         packets=D <: StudentLaw && y isa Array{Float64} && n>=32
         # One grouped log product can cost less than a few scalar scores.
         limit=packets ? max(4, n÷16) : n÷2
-        counts = Dict{T,Tuple{T,Int}}()
-        for x in y
-            key = symmetric ? abs(x - parameter) : x
-            value, multiplicity = get(counts, key, (x, 0))
-            counts[key] = (value, multiplicity + 1)
-            if length(counts)>limit
-                packets || return nothing
-                return (; readings=copy(y), bounds=extrema(y))
-            end
+        key=symmetric ? (x->convert(T, abs(x-parameter))) : identity
+        table=distinct_values(y; counted=true, key, limit)
+        if table===nothing
+            packets || return nothing
+            return (; readings=copy(y), bounds=extrema(y))
         end
         if D === WD.NegativeBinomial
-            tail = count_tail(counts, n, z)
+            tail = count_tail(table..., n, z)
             tail === nothing || return tail
         end
-        return collect(values(counts))
+        return table
     end
 
     all(isfinite, y) || return nothing
@@ -437,17 +449,14 @@ end
     )
 end
 
-function score(d::Counted, counts)
+function score(d::Counted, table)
+    levels, counts=table
     if WD.within_compile()
-        return sum(
-            broadcast((x, n) -> n * logdensityof(d, x), first.(counts), last.(counts)),
-        )
+        return sum(broadcast((x, n) -> n * logdensityof(d, x), levels, counts))
     end
-    x, n = first(counts)
-    result = n * logdensityof(d, x)
+    result = first(counts) * logdensityof(d, first(levels))
     for i in 2:length(counts)
-        x, n = counts[i]
-        result += n * logdensityof(d, x)
+        result += counts[i] * logdensityof(d, levels[i])
     end
     return result
 end

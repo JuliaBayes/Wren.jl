@@ -491,10 +491,10 @@ function categorical_table(scope, parameter, idx, y)
     dims === nothing && return nothing
     rows = LinearIndices(dims)
     all(i -> checkbounds(Bool, rows, y[i], cols[i]), eachindex(y)) || return nothing
-    counts = summarize(WD.Categorical, getindex.(Ref(rows), y, cols))
-    counts === nothing && return nothing
-    value =
-        :($category_score($p, $(QuoteNode(first.(counts))), $(QuoteNode(last.(counts)))))
+    table = summarize(WD.Categorical, getindex.(Ref(rows), y, cols))
+    table === nothing && return nothing
+    levels, counts=table
+    value = :($category_score($p, $(QuoteNode(levels)), $(QuoteNode(counts))))
     return (; value, guard=:($(size)($p) === $(QuoteNode(dims))))
 end
 

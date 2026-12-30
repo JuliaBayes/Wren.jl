@@ -149,16 +149,41 @@ end
 
 selectable(x) = isfinite(x) && x !== -0.0
 
-function distinct_values(data)
+# Each occupied bit proves that at least one key is distinct. Collisions
+# can only send us to the exact table. A short first pass keeps a small
+# alphabet from paying for a bitmap proportional to the data.
+function too_many_values(key, data, limit)
+    limit>=1024 || return false
+    for target in (512, limit)
+        seen=falses(nextpow(2, 2target))
+        mask=UInt(length(seen)-1)
+        for x in Iterators.take(data, 2target)
+            i=Int(hash(key(x)) & mask)+1
+            @inbounds seen[i]=true
+        end
+        count(seen)>target || return false
+    end
+    return true
+end
+
+function distinct_values(data; counted=false, key=identity, limit=length(data)÷2)
+    too_many_values(key, data, limit) && return nothing
     indices = Dict{eltype(data),Int}()
     values = eltype(data)[]
-    restore = similar(data, Int)
+    restore = counted ? Int[] : similar(data, Int)
     for i in eachindex(data)
-        restore[i] = get!(indices, data[i]) do
-            push!(values, data[i])
-            length(values)
+        x=data[i]
+        j=get!(indices, key(x), length(values)+1)
+        if j>length(values)
+            j>limit && return nothing
+            push!(values, x)
+            counted && push!(restore, 0)
         end
-        2 * length(values) > length(data) && return nothing
+        if counted
+            restore[j]+=1
+        else
+            restore[i]=j
+        end
     end
     return values, restore
 end
@@ -172,17 +197,13 @@ function repeated_map(scope, x; summed=false, nested=false)
     name = only(columns)
     data = fixed(scope, name)
     isempty(data) && return x
-    table = distinct_values(data)
+    table = distinct_values(data; counted=summed)
     table === nothing && return x
     values, restore = table
     column = nested ? table_input(values) : QuoteNode(values)
     reduced = replace_columns(syntax(input), Dict(name=>column))
     if summed
-        counts = zeros(Int, length(values))
-        for i in restore
-            counts[i] += 1
-        end
-        return :($(sum)($f.($reduced) .* $(QuoteNode(counts))))
+        return :($(sum)($f.($reduced) .* $(QuoteNode(restore))))
     end
     nested && return :($gather_input($f.($reduced), $(QuoteNode(restore))))
     return :($f.($reduced)[$(QuoteNode(restore))])

@@ -92,14 +92,9 @@ function WrenOpt.literal_distribution(scope, ::Type{D.MixtureModel}, call)
 end
 function WrenOpt.summarize(::Type{D.MixtureModel}, y, _; aggressive=false)
     y isa Vector{Float64} && all(v -> abs(v) <= LOCATION_LIMIT, y) || return nothing
-    table = WrenOpt.distinct_values(y)
+    table = WrenOpt.distinct_values(y; counted=true)
     table === nothing && return (; y, count=nothing)
-    values, index = table
-    count = zeros(Int, length(values))
-    for j in index
-        count[j] += 1
-    end
-    return (; y=values, count)
+    return (; y=first(table), count=last(table))
 end
 
 regular_mixture(d) = false
