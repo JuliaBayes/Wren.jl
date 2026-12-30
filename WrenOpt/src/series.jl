@@ -417,7 +417,34 @@ function filtered_law(args...)
     return WD.Normal(fit.m, fit.s)
 end
 
-function normal_series(model)
+function step_factor(scope, expr, target)
+    same_code(expr, target) && return 1.0
+    calls(scope, expr, *, 2) || return nothing
+    _, a, b=expr.args
+    same_code(a, target) && return b
+    same_code(b, target) && return a
+    return nothing
+end
+
+function ar_update(scope, prior, y, σ, initial, step, name, t)
+    calls(scope, step, +, 2) || return nothing
+    μ=prior.site.lhs
+    scale=step_factor(scope, initial, :($μ[1]))
+    (scale===nothing || scale===t) && return nothing
+    _, lag, fresh=step.args
+    a=step_factor(scope, lag, name)
+    if a===nothing
+        lag, fresh=fresh, lag
+        a=step_factor(scope, lag, name)
+    end
+    a!==nothing && a!==t && parameter_shape(scope, a)==() || return nothing
+    same_code(step_factor(scope, fresh, :($μ[$t])), scale) || return nothing
+    multiplier=fixed(scope, scale)==1 ? nothing : scale
+    noise=sampled_scale(scope, σ) ? σ : fixed(scope, σ)
+    return path_update(scope, prior, multiplier, y, noise, fixed(scope, a)==1 ? nothing : a)
+end
+
+function normal_series(model; innovations=false)
     original = original_statements(model)
     any(s->isexpr(s, :for, 2), original) || return nothing
     stmts = filter(is_statement, original)
@@ -428,7 +455,10 @@ function normal_series(model)
     isexpr(stmts[end-1], :for, 2) &&
     (last(stmts) isa Batch || isexpr(last(stmts), :for, 2)) || return nothing
     prefix = stmts[1:(end-4)]
-    all(s->s isa Sample && s.lhs isa Symbol, prefix) || return nothing
+    for s in prefix
+        site=innovations && s isa IID ? s.tilde : s
+        site isa Sample && site.lhs isa Symbol || return nothing
+    end
     scope = analyze(model.mod, model.args, model.conditioned, stmts)
     scope===nothing && return nothing
     loop = observation_loop(scope, last(stmts))
@@ -442,14 +472,14 @@ end
 
 function series_marginal(model, names)
     length(names)<=1 || return nothing
-    terms = normal_series(model)
+    terms = normal_series(model; innovations=true)
     terms === nothing && return nothing
     (; scope, stmts, prefix, loop, path) = terms
     (; args, init, t, data, name, newstep) = path
     σ = args[3]
     sampled_scale(scope, σ) || positive_scale(fixed(scope, σ)) || return nothing
     for (i, p) in pairs(prefix)
-        μ = p.lhs
+        μ = p isa IID ? p.tilde.lhs : p.lhs
         (isempty(names) || μ in names) &&
         μ!==σ &&
         μ!==t &&
@@ -457,29 +487,40 @@ function series_marginal(model, names)
         !haskey(scope.args, μ) &&
         scope.writes[μ]==1 || continue
         prior = site_call(scope, p)
-        prior!==nothing && prior.D===WD.Normal && prior.shape==() || continue
-        d = prior_law(scope, prior)
-        d isa WD.Normal && WD.masstype(d, 0)===Float64 || continue
+        prior!==nothing && prior.D===WD.Normal || continue
         T=path.T
         (
             T === Float64 ||
             binding(scope, T)===Float64 ||
             (
-                calls(scope, T, typeof, 1) &&
-                (last(T.args)===μ || fixed(scope, last(T.args)) isa Float64)
+                calls(scope, T, typeof, 1) && (
+                    (prior.shape==() && last(T.args)===μ) ||
+                    fixed(scope, last(T.args)) isa Float64
+                )
             )
         ) || continue
         any(s->s!==p && WrenCore.occurs_in_expr(syntax(s), μ), prefix) && continue
-        start = affine_row(scope, syntax(last(stmts[init].args)), μ)
-        step = affine_row(scope, newstep, μ, name, data, t)
-        (start===nothing || step===nothing || (start[2]===0 && step[2]===0)) && continue
-        inputs = (data, QuoteNode(d), σ, Expr(:tuple, start[1:2]...), Expr(:tuple, step...))
+        initial=syntax(last(stmts[init].args))
+        if isempty(prior.shape)
+            d = prior_law(scope, prior)
+            d isa WD.Normal && WD.masstype(d, 0)===Float64 || continue
+            start = affine_row(scope, initial, μ)
+            step = affine_row(scope, newstep, μ, name, data, t)
+            (start===nothing || step===nothing || (start[2]===0 && step[2]===0)) && continue
+            inputs =
+                (data, QuoteNode(d), σ, Expr(:tuple, start[1:2]...), Expr(:tuple, step...))
+            term = :($filter_coefficient($(inputs...)).score)
+            law = :($filtered_law($(inputs...)))
+        else
+            change=ar_update(scope, prior, loop.y, σ, initial, newstep, name, t)
+            change===nothing && continue
+            term, law=change.evidence, change.law
+        end
         retained = deleteat!(copy(prefix), i)
-        term = :($filter_coefficient($(inputs...)).score)
         push!(retained, AddLogLikelihood(loop.site.name, term))
         reduced =
             inference_model(model, scope, [retained; ReturnStatement(nothing)], :marginal)
-        draw = WrenCore._with_rhs(p, :($filtered_law($(inputs...))))
+        draw = WrenCore._with_rhs(prior.site, law)
         conditional = inference_model(
             model,
             scope,

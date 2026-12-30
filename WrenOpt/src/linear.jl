@@ -1,6 +1,20 @@
 # A Gaussian random walk has a dense marginal covariance. Its innovations
 # give the same determinant and quadratic form in a single forward pass.
 function walk_update(scope, prior, steps, y, r)
+    x = prior.site.lhs
+    q = nothing
+    if steps !== x
+        isexpr(steps, :call, 3) &&
+        first(steps.args) === :.* &&
+        binding(scope, :*) === (*) || return nothing
+        _, a, b = steps.args
+        a === x || b === x || return nothing
+        q = a === x ? b : a
+    end
+    return path_update(scope, prior, q, y, r, nothing)
+end
+
+function path_update(scope, prior, multiplier, y, r, feedback)
     prior.D === WD.Normal &&
     prior.shape == size(y) &&
     y isa Vector{Float64} &&
@@ -11,20 +25,18 @@ function walk_update(scope, prior, steps, y, r)
     length(args) <= 3 || return nothing
     length(args) > 1 && fixed(scope, args[2]) != 0 && return nothing
     scale = length(args) == 3 ? last(args) : 1.0
-    q = scale
-    if steps !== prior.site.lhs
-        fixed(scope, scale) == 1 &&
-        isexpr(steps, :call, 3) &&
-        first(steps.args) === :.* &&
-        binding(scope, :*) === (*) || return nothing
-        _, a, b = steps.args
-        a === prior.site.lhs || b === prior.site.lhs || return nothing
-        q = a === prior.site.lhs ? b : a
-    end
+    multiplier === nothing || fixed(scope, scale) == 1 || return nothing
+    q = multiplier === nothing ? scale : multiplier
     sampled_scale(scope, q) || positive_scale(fixed(scope, q)) || return nothing
-    # In the fast solve, prefix sums can reach n times the peak before
-    # scaling. Keep the per-reading normalization for extreme magnitudes.
+    # A prefix sum can reach n times the peak before scaling.
     safe = 4sqrt(floatmin(Float64)) <= peak <= sqrt(floatmax(Float64))/(4*length(y))
+    if feedback !== nothing
+        score = safe ? ar_evidence : ar_filter
+        return (;
+            law=:($ARSteps($(QuoteNode(y)), $q, $r, $scale, $feedback)),
+            evidence=:($score($(QuoteNode(y)), $q, $r, $feedback)),
+        )
+    end
     evidence = safe ? walk_evidence : walk_filter
     return (;
         law=:($SmoothedSteps($(QuoteNode(y)), $q, $r, $scale)),
@@ -59,8 +71,12 @@ function walk_evidence(y, q, r)
     if WD.within_compile() || q <= sqrt(eps(Float64))*r || walk_factor(scale) != 1
         return walk_filter(y, q, r)
     end
-    n = length(y)
     h, u, v = walk_coefficients(q/scale, r/scale)
+    return path_evidence(y, scale, h, u, v, 1.0)
+end
+
+function path_evidence(y, scale, h, u, v, ψ)
+    n=length(y)
     front = back = ss = zero(h)
     for i in eachindex(y)
         x = y[i]
@@ -69,13 +85,98 @@ function walk_evidence(y, q, r)
         back = muladd(u, back, x)
         front = muladd(u, front, y[n+1-i])
     end
-    # dot(R⁻¹e₁, d) = (front + u^n * back)/(1+u).
     p = u^n
-    t = u*p^2
-    ss += u*v/((1+u)*(1+t)) * abs2(front+p*back)
-    logdet = 2n*(log(scale)+log(h)) + log1p((t-u)/(1+u))
+    a = u*ψ
+    t = a*p^2
+    ss += u*v/((1+a)*(1+t)) * abs2(front+ψ*p*back)
+    logdet = 2n*(log(scale)+log(h)) + log1p((t-a)/(1+a))
     return -(n*WD.log2π + logdet + ((ss/h^2)/scale)/scale)/2
 end
+
+# Keep physical scales if division would erase a small innovation.
+# An unstable recurrence can amplify it into a large state.
+function ar_unit(q, r)
+    s=walk_scale(q, r)
+    return ifelse(min(q, r)<floatmin(Float64)*s, one(s), s)
+end
+
+function ar_filter(y, q, r, a, steps=nothing, widths=nothing)
+    unit=ar_unit(q, r)
+    factor=walk_factor(unit)
+    norm(x) = (x*factor)/(unit*factor)
+    q, r=norm(q), norm(r)
+    m=w=total=zero(q+r+a)
+    for i in eachindex(y)
+        p=hypot(q, a*w)
+        h=hypot(p, r)
+        x=norm(series_entry(y, i))
+        δ=x-a*m
+        z=(p/h)*(δ/h)
+        if steps===nothing
+            total+=2log(h)+abs2(δ/h)
+        else
+            widths[i]=w
+            steps[i]=z
+        end
+        w=min(p, r)*(max(p, r)/h)
+        m=ifelse(p>r, x-δ*(r/h)^2, a*m+p*z)
+    end
+    return -(total+length(y)*(WD.log2π+2log(unit)))/2
+end
+
+# The first row has variance q²+r². Its missing lag leaves the same
+# rank-one correction as for a walk, with a different end weight ψ.
+function ar_coeff(q, r, a)
+    h=(sqrt(q^2+((1+a)*r)^2)+sqrt(q^2+((1-a)*r)^2))/2
+    gap=((1-a)*(1+a))/2
+    # w=(r/h)² solves (1-w)(1-a²w)=(q/h)². Form both
+    # k₀=1-a²w and k=1-w without subtracting nearly equal numbers.
+    w=(r/h)^2
+    k0=gap+sqrt(gap^2+(a*(q/h))^2)
+    k=(q/h)^2/k0
+    u, v=k>0.5 ? (a*w, a-a*w) : (a-a*k, a*k)
+    return h, u, v, v/k0
+end
+function ar_evidence(y, q, r, a)
+    scale=walk_scale(q, r)
+    a=1.0*a
+    if WD.within_compile() || q<=cbrt(eps(Float64))*r || walk_factor(scale)!=1 || abs(a)>1
+        return ar_filter(y, q, r, a)
+    end
+    h, u, v, ψ=ar_coeff(q/scale, r/scale, a)
+    return path_evidence(y, scale, h, u, v, ψ)
+end
+
+struct ARSteps{Q,R,S,A}
+    y::Vector{Float64}
+    q::Q
+    r::R
+    scale::S
+    a::A
+end
+
+# For each observation, orthogonally rotate the old standardized state
+# and the innovation into the new standardized state and an independent
+# residual. Replay the rotations in reverse to get the conditional path.
+function Base.rand(rng::WrenCore.AbstractRNG, d::ARSteps)
+    (; y, q, r, a, scale)=d
+    iszero(q) && return scale .* randn(rng, length(y))
+    steps, widths=similar(y), similar(y)
+    ar_filter(y, q, r, a, steps, widths)
+    unit=ar_unit(q, r)
+    q, r=q/unit, r/unit
+    t=randn(rng)
+    for i in reverse(eachindex(y))
+        c=a*widths[i]
+        p=hypot(q, c)
+        z=steps[i]+(r/hypot(p, r))*t
+        e=i==1 ? 0.0 : randn(rng)
+        steps[i]=scale*muladd(q/p, z, -(c/p)*e)
+        t=muladd(c/p, z, (q/p)*e)
+    end
+    return steps
+end
+
 
 # Normalize both variances before squaring. The posterior variance after a
 # measurement is r² times the Kalman gain, so the carry is dimensionless.

@@ -1376,6 +1376,30 @@ This also works for `step ~ Normal(0, q)` in an `@iid` site followed by `cumsum(
 The steps must feed only the walk, and the walk must feed one Gaussian observation per step.
 Use `optimize_model` to retain the original parameter sites. Only `marginalize` removes the steps.
 
+### Integrate Gaussian autoregressive innovations
+
+The same call to `marginalize(model, :step)` also handles a noisy AR(1) process.
+Replace the cumulative sum in the example above with a sampled coefficient and the recurrence below.
+
+```julia
+a ~ Normal()
+state = zeros(length(y))
+state[1] = q * step[1]
+for t in 2:length(y)
+    state[t] = a * state[t-1] + q * step[t]
+end
+```
+
+With 250 readings, the sampler now estimates three parameters instead of 253.
+The first state starts at `q * step[1]`. A stationary initial distribution would give a different likelihood.
+Subtracting `a` times the previous reading gives another tridiagonal covariance.
+For `abs(a) ≤ 1`, the walk's triangular solve applies with different coefficients.
+A square-root filter handles larger coefficients, extreme scales and Reactant traces.
+It keeps the standard deviations so that even a tiny innovation can grow over time.
+
+Reconstruction runs the filter once per retained draw, then samples the innovations in reverse order.
+Each step must enter the recurrence exactly once. Reusing an innovation changes the covariance and rules out the reduction.
+
 ### Other marginal models
 
 **Poisson regression.** Suppose `r = a .+ x .* b` feeds `PoissonLog(r[i])`, with a uniform prior on `a`.

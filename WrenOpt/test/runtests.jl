@@ -751,6 +751,88 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
               expected
     end
 
+    @testset "Gaussian autoregressive innovations" begin
+        @wren function noisy_ar(y)
+            q ~ Exponential()
+            r ~ Exponential()
+            a ~ Normal()
+            @iid step ~ Normal() size=length(y)
+            state=zeros(length(y))
+            state[1]=q*step[1]
+            for t in 2:length(y)
+                state[t]=a*state[t-1]+q*step[t]
+            end
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(state[i], r)
+            end
+            return state
+        end
+
+        @wren function direct_ar(y, a, q, r)
+            @iid step ~ Normal(0.0, q) size=length(y)
+            state=zeros(length(y))
+            state[1]=step[1]
+            for t in 2:length(y)
+                state[t]=step[t]+state[t-1]*a
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(state[i], r)
+            end
+            return state
+        end
+
+        @wren function repeated_ar(y)
+            @iid step ~ Normal() size=length(y)
+            state=zeros(length(y))
+            state[1]=step[1]
+            for t in 2:length(y)
+                state[t]=0.5*state[t-1]+step[t-1]
+            end
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(state[i], 0.7)
+            end
+        end
+
+
+        y=[0.35, 0.72, -0.41, 0.2]
+        n=length(y)
+        m=noisy_ar(y)
+        part=marginalize(m, :step)
+        @test_throws ArgumentError marginalize(repeated_ar(y), :step)
+        q, r=0.7, 1.4
+        for a in (-1.0, -0.7, 0.0, 1.0, 1.3)
+            point=VarNamedTuple(; q, r, a)
+            # The dense law also gives a reverse Cholesky draw in the
+            # same order as the scalar smoother.
+            A=[j>i ? 0.0 : a^(i-j) for i in 1:n, j in 1:n]
+            K=q^2*A*A'
+            L=cholesky(Symmetric(K+r^2*I)).L
+            truth=logdensityof(MvNormalScale(zeros(n), L), y)
+            @test loglikelihood(part.model, point)≈truth
+            P=K/(K+r^2*I)
+            F=cholesky(Symmetric(reverse(K-P*K))).L
+            rng=Xoshiro(282)
+            expected=P*y+reverse(F*[randn(rng) for _ in y])
+            restored=part.reconstruct(Xoshiro(282), point)
+            @test return_value(simulate(m, restored))≈expected
+            other=marginalize(direct_ar(y, a, q, r))
+            @test loglikelihood(other.model, VarNamedTuple())≈truth
+            draw=other.reconstruct(Xoshiro(282), VarNamedTuple())
+            @test draw[@vn(step)]≈q .* restored[@vn(step)]
+        end
+        x=[log(q), log(r), -0.7]
+        check_marginal(part.model; point=x)
+        ref=VecModel(part.model, AutoForwardDiff())
+        check_gradient(VecModel(part.model, AutoMooncake()), ref, x)
+        # A tiny innovation can grow past the noise scale. Squaring q
+        # first would lose it and give the independent noise density.
+        unstable=marginalize(noisy_ar(zeros(700)))
+        p=VarNamedTuple(q=1e-200, r=1.0, a=2.0)
+        score=loglikelihood(unstable.model, p)
+        @test isfinite(score)
+        @test score<700logdensityof(Normal(), 0.0)-20
+    end
+
     @testset "Repeated kernel distances" begin
         @wren function covariance(d, y)
             s ~ Exponential()
