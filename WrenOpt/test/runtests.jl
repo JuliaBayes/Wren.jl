@@ -650,6 +650,23 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         y = [0.2, 0.7, -0.5, 0.4]
         q, r = 0.3, 1.4
         m = noisy_walk(y)
+        check_model(m; backends=ALL_BACKENDS)
+        # Cross the pairwise summation threshold and compare every prefix.
+        walk = noisy_walk(repeat(y, 128))
+        fast = optimize_model(walk)
+        for T in (Float32, Float64)
+            p = VarNamedTuple(q=T(q), r=T(r), step=T.(repeat(y, 128)))
+            path = return_value(simulate(fast, p))
+            @test path isa Vector{T}
+            @test path == return_value(simulate(walk, p))
+        end
+        @wren function drift(a, b)
+            path = cumsum(a .+ b)
+            return path
+        end
+        a = repeat(y, 128)
+        b = reverse(a)
+        @test return_value(simulate(optimize_model(drift(a, b)))) == cumsum(a .+ b)
         part = marginalize(m, :step)
         point = VarNamedTuple(; q, r)
         C = cumsum(Matrix{Float64}(I, 4, 4); dims=1)

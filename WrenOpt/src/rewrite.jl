@@ -228,6 +228,17 @@ function fold_data(scope, x::Union{Expr,WrenExpr}, nested=false)
             product = fixed_selection(scope, x, f === cumsum)
             product === nothing || return product
         end
+        if f === cumsum && length(x.args) == 2 && isexpr(x.args[2], :call, 3)
+            op, a, b = x.args[2].args
+            if op in (:.+, :.-, :.*, :./) &&
+               a isa Union{Number,Symbol} &&
+               b isa Union{Number,Symbol}
+                g = binding(scope, Symbol(chop(String(op); head=1, tail=0)))
+                if g === (+) || g === (-) || g === (*) || g === (/)
+                    return :($prefix_broadcast($g, $a, $b))
+                end
+            end
+        end
         if length(x.args) == 2 && f in (sum, mean, prod, minimum, maximum)
             input = last(x.args)
             data = if unary_broadcast(input)

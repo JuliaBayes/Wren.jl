@@ -1,6 +1,19 @@
 const TOTAL_MAPS = (exp, expm1, abs, abs2, tanh, WD.logistic, -)
 const ROW_MAPS = (TOTAL_MAPS..., log, log1p, sqrt, sin, cos)
 
+# Feed each increment directly to Julia's pairwise scan. A running sum
+# in a scalar loop can change the trajectory returned by the model.
+function prefix_broadcast(f, a, b)
+    expr = Base.broadcasted(f, a, b)
+    if !WD.within_compile() &&
+       a isa Union{Float64,StridedVector{Float64}} &&
+       b isa Union{Float64,StridedVector{Float64}} &&
+       (a isa AbstractVector || b isa AbstractVector)
+        return cumsum(Effects(expr))
+    end
+    return cumsum(Base.materialize(expr))
+end
+
 function valid_input(f, x)
     isfinite(x) || return false
     f === log && return x > 0

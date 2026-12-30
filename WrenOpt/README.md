@@ -303,6 +303,10 @@ triangular with diagonal `σ`, so its log determinant is `n * log(σ)`.
 This gives the same target as independent standard Normal increments and
 `h = cumsum(σ .* z)`. The model still records and returns `h` in its original units.
 
+For an explicit `cumsum(σ .* z)`, WrenOpt can give Julia's cumulative sum
+the scaled increments one at a time. This saves an intermediate vector
+and keeps the pairwise summation order, including for returned paths.
+
 The block calculation requires a local `Vector{Float64}`, a unit range and
 one draw per iteration. Other layouts and Reactant use the scalar sites.
 They use the same coordinate map when noncentering applies.
