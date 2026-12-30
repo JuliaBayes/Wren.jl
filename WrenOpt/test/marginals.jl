@@ -39,10 +39,15 @@
     end
     m=unknown_scale(X, y)
     draw=only(posterior_draws(Xoshiro(33), m, 1))
-    expected=parameters(posterior(m), Xoshiro(33))
     @test keys(NamedTuple(draw)) == (:b, :σ)
-    @test draw[@vn(σ)] == expected[@vn(σ)]
-    @test draw[@vn(b)] == expected[@vn(b)]
+    @test draw == first(posterior_draws(Xoshiro(33), m, 2))
+    # The batch samples a precision directly. The normalized posterior
+    # samples the variance, so compare the law at the same parameter values.
+    σ = draw[@vn(σ)]
+    @test logjoint(posterior(m), draw) ≈
+          logdensityof(InverseGamma(5.0, 6.0), σ^2) +
+          log(2σ) +
+          logdensityof(Normal(2.0, σ/sqrt(12)), only(draw[@vn(b)]))
 
     @wren function location(X, y)
         @iid b ~ Normal(0.25, 1.5) size=size(X, 2)
