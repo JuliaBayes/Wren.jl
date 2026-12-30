@@ -4,6 +4,10 @@
 
 `reduce_copies` is now internal and is no longer exported. (#482, #485)
 
+# 0.3.6
+
+Preserve the type of model arguments when they are copied upon model construction. (#507, #508)
+
 # 0.3.5
 
 Reduce the amount of work done when storing parameter values that are views or reshaped arrays. (#495, #497)

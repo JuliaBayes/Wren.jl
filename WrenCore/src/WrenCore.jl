@@ -83,6 +83,7 @@ using .Expressions:
 
 include("model/dataflow.jl")
 include("model/model.jl")
+include("model/copy.jl")
 include("model/submodel.jl")
 include("model/emit.jl")
 

@@ -268,7 +268,7 @@ end
 function _reduce_copies(passes, model::Model)
     names = _copied_args(model)
     for k in names
-        _needs_copy(typeof(model.args[k])) || continue
+        _needs_copy_enzyme(typeof(model.args[k])) || continue
         trial = filter(!=(k), names)
         if passes(_with_copied_args(model, trial))
             names = trial
