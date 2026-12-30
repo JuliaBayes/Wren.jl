@@ -93,18 +93,33 @@ reciprocal(scope, x, arg) =
 # prior must act on the reciprocal. Accept inv(sqrt(t)) and sqrt(inv(t)).
 const ERROR_LAWS=(WD.Normal, WD.LogNormal, WD.Laplace)
 
+function error_link(scope, scale; preserve_division=false)
+    inverse(x) = isexpr(x, :call) && reciprocal(scope, x, last(x.args))
+    # A floating numerator can widen the division before the scale is used.
+    operation(x) =
+        preserve_division && calls(scope, x, /, 2) ? Base.Fix1(/, x.args[2]) : inv
+    if calls(scope, scale, sqrt, 1)
+        x=last(scale.args)
+        inverse(x) && return (sqrt∘operation(x), last(x.args))
+        return sqrt, x
+    elseif inverse(scale)
+        x=last(scale.args)
+        calls(scope, x, sqrt, 1) && return (operation(scale)∘sqrt, last(x.args))
+        return operation(scale), x
+    elseif calls(scope, scale, exp, 1)
+        return exp, last(scale.args)
+    end
+    return identity, scale
+end
+
 function error_parameter(scope, D, scale, precision)
-    if precision && isexpr(scale, :call) && reciprocal(scope, scale, last(scale.args))
-        scale=last(scale.args)
-        precision=false
+    link, x=error_link(scope, scale)
+    if D===WD.Laplace
+        link===(precision ? inv : identity) || return nothing
+    else
+        (precision ? link in (inv∘sqrt, sqrt∘inv) : link===sqrt) || return nothing
     end
-    if D!==WD.Laplace
-        calls(scope, scale, sqrt, 1) || return nothing
-        scale=last(scale.args)
-    end
-    precision || return scale
-    isexpr(scale, :call) && reciprocal(scope, scale, last(scale.args)) || return nothing
-    return last(scale.args)
+    return x
 end
 
 function scalar_statistics(scope, prior, obs, assigned)

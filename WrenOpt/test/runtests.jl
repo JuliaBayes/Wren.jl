@@ -436,6 +436,53 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
     end
 
+    @testset "Transformed group scales" begin
+        y=[0.1, 0.6, 0.3, 0.8, 0.9, 0.4, 0.2, 0.5]
+        m=reverse(y)
+        g=[1, 3, 3, 1, 3, 1, 1, 3]
+        @wren function variance(y, m, g)
+            @iid v ~ InverseGamma(2.0, 2.0) size=3
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(m[i], sqrt(v[g[i]]))
+            end
+        end
+        model=variance(y, m, g)
+        fast=check_model(model; backends=ALL_BACKENDS)
+        v=VarNamedTuple(v=[1.0, -1.0, 2.0])
+        @test loglikelihood(fast, v)≈loglikelihood(model, v)
+        @wren function precision(y, m, g)
+            @iid t ~ Gamma(2.0) size=3
+            for i in eachindex(y)
+                @observe y[i] ~ LogNormal(m[i], sqrt(inv(t[g[i]])))
+            end
+        end
+        check_model(precision(y, m, g))
+        @wren function robust(y, m, g)
+            @iid b ~ Exponential() size=3
+            for i in eachindex(y)
+                @observe y[i] ~ Laplace(m[i], 1/b[g[i]])
+            end
+        end
+        check_model(robust(y, m, g))
+        @wren function promoted(y, g)
+            @iid p ~ Exponential() size=3
+            for i in eachindex(y)
+                @observe y[i] ~ Laplace(0.0, 1.0/p[g[i]])
+            end
+        end
+        model=promoted(y, g)
+        p=VarNamedTuple(p=fill(1.0f-40, 3))
+        @test loglikelihood(optimize_model(model), p)≈loglikelihood(model, p)
+        @wren function varying(y, g)
+            @iid m ~ Normal() size=3
+            @iid t ~ Gamma(2.0) size=3
+            for i in eachindex(y)
+                @observe y[i] ~ Normal(m[g[i]], inv(sqrt(t[g[i]])))
+            end
+        end
+        check_model(varying(y, g))
+    end
+
     @testset "Separate summaries for group scales" begin
         @wren function noise(y, g, h)
             @iid μ ~ Normal() size=3

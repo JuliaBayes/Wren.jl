@@ -834,9 +834,26 @@ function varying_groups(scope, D, idx, rhs, y, assigned)
     ) || return nothing
     y isa Vector{Float64} || return nothing
     _, a, b = rhs.args
+    link, b=D in ERROR_LAWS ? error_link(scope, b; preserve_division=true) : (identity, b)
     second = grouped_parameter(scope, b, idx, length(y))
     second === nothing && return nothing
     b, h = second
+    # A known location can vary by row. Group its residuals by scale alone,
+    # retaining the Jacobian when taking logs of a positive response.
+    jac=nothing
+    if assigned===nothing && D in ERROR_LAWS
+        μ=indexed_vector(scope, a, idx, length(y))
+        if μ isa Vector{Float64}
+            if D===WD.LogNormal
+                all(>(0), y) || return nothing
+                y=log.(y)
+                jac=sum(y)
+                D=WD.Normal
+            end
+            y=y .- μ
+            a=0.0
+        end
+    end
     if assigned === nothing && !WrenCore.occurs_in_expr(a, idx) && scalar_input(scope, a)
         g = nothing
     else
@@ -846,7 +863,7 @@ function varying_groups(scope, D, idx, rhs, y, assigned)
         first_arg === nothing && return nothing
         a, g = first_arg
     end
-    parameter = fixed_parameter(scope, D, rhs)
+    parameter = D===WD.Laplace ? fixed(scope, a) : fixed_parameter(scope, D, rhs)
     D in (WD.Weibull, WD.Laplace) && !(parameter isa Real) && return nothing
     paired = g !== nothing && g !== h
     groups = group_statistics(paired ? zip(g, h) : h) do rows
@@ -856,13 +873,14 @@ function varying_groups(scope, D, idx, rhs, y, assigned)
     j = paired ? last.(groups.labels) : groups.labels
     i = paired ? first.(groups.labels) : g === nothing ? nothing : j
     cells = (; i, j, groups.stats)
-    return :($cell_likelihood($D, $a, $b, $(QuoteNode(cells))))
+    value=:($cell_likelihood($D, $a, $b, $(QuoteNode(cells)), $link))
+    return jac===nothing ? value : :($(-)($value, $(QuoteNode(jac))))
 end
 
 select_groups(x, labels) =
     labels === nothing || (labels isa Base.OneTo && axes(x) == (labels,)) ? x : x[labels]
 
-function cell_likelihood(::Type{D}, a, b, s) where {D}
+function cell_likelihood(::Type{D}, a, b, s, link=identity) where {D}
     if WD.within_compile()
         cols = columns(s.stats)
         cells = broadcast(
@@ -870,13 +888,13 @@ function cell_likelihood(::Type{D}, a, b, s) where {D}
             select_groups(b, s.j),
             values(cols)...,
         ) do x, y, fields...
-            score(D(x, y), NamedTuple{keys(cols)}(fields))
+            score(D(x, link(y)), NamedTuple{keys(cols)}(fields))
         end
         return sum(cells)
     end
     return sum(eachindex(s.stats)) do k
         x = s.i === nothing ? a : a[s.i[k]]
-        score(D(x, b[s.j[k]]), s.stats[k])
+        score(D(x, link(b[s.j[k]])), s.stats[k])
     end
 end
 
