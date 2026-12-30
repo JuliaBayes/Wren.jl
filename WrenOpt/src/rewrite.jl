@@ -111,7 +111,8 @@ function select_parameter(scope, stmt)
     changed || return nothing
     stats = summarize(x.D, x.y)
     stats === nothing && return nothing
-    value = summary_expr(Expr(:call, x.D, args...), stats)
+    (; value, guard)=summary_plan(scope, x.D, Expr(:call, x.D, args...), stats)
+    guard===true || return nothing
     return AddLogLikelihood(x.site.name, value)
 end
 

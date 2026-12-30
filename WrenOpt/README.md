@@ -821,6 +821,18 @@ For Normal differences, reverse the observed difference. A home advantage breaks
 Cauchy, Logistic and Student's t observations at −1 and 5 can share one evaluation around a fixed center of 2.
 When the center moves, only identical observations can share that evaluation.
 
+### Student and Cauchy tails
+
+When most readings differ, a frequency table can cost more than a direct pass.
+For shared Student, Cauchy and half-distribution parameters, the [native Float64 score](src/statistics.jl) can still share work.
+It computes the scale factor once and groups the terms `log1p((x - μ)^2 / (ν * σ^2))` in blocks of 32.
+A Cauchy uses `ν = 1`. The same rule applies to long vectors of independent latent draws.
+
+For two squared residuals `a` and `b`, the product `(1 + a) * (1 + b)` minus one is `a + b + a*b`.
+Keeping the difference from one preserves small contributions. Each block needs one logarithm.
+The source distribution still supplies the normalizer, including the probability of truncation.
+WrenOpt keeps the original calculation for narrow scales, extreme residuals, unsupported numeric types and device traces.
+
 ### Explicit likelihood terms and repeated calculations
 
 The [simplifier](src/simplify.jl) applies these identities to likelihood terms. Rounding a bound or integer conversion could change the support.

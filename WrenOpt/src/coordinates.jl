@@ -140,6 +140,27 @@ struct Restore{D} <: Plaice.AbstractBijector
     dist::D
 end
 
+# Only the native sampler score substitutes this law. Simulation,
+# callbacks and device traces see Wren's original iid distribution.
+struct StudentVector{D,S}
+    prior::D
+    dims::S
+end
+original_law(d::StudentVector) = WrenCore.iid(d.prior, d.dims)
+Plaice.from_unconstrained_vec(d::StudentVector) =
+    Plaice.from_unconstrained_vec(original_law(d))
+Plaice.from_vec(d::StudentVector) = Plaice.from_vec(original_law(d))
+function WrenCore.logdensityof(d::StudentVector, x)
+    if x isa StridedArray{Float64} &&
+       !Base.has_offset_axes(x) &&
+       size(x)==size(original_law(d)) &&
+       length(x)>=32 &&
+       student_range(d.prior, extrema(x))
+        return student_score(d.prior, x)
+    end
+    return logdensityof(original_law(d), x)
+end
+
 # Restore the simplexes in one matrix. The general product transform
 # builds a separate vector for each simplex and then stacks the results.
 struct SimplexColumns{D,S,C}
@@ -414,7 +435,10 @@ function latent_coordinates(scope, stmts, i)
     info = site_call(scope, stmt)
     info === nothing && return stmt
     (; D, rhs, shape) = info
-    if D === WD.Dirichlet
+    if D <: StudentLaw && info.dims!==nothing && all(>(0), shape) && prod(shape)>=32
+        law=:($StudentVector($rhs, $(syntax(info.dims))))
+        return WrenCore._with_rhs(site, law)
+    elseif D === WD.Dirichlet
         length(rhs.args) == 2 &&
         info.dims !== nothing &&
         all(>(0), shape) &&

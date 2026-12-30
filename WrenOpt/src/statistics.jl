@@ -58,6 +58,63 @@ function centered_moments(data; mean_only=false)
     return (; n, z=zero(eltype(data)), origin, offset, ss)
 end
 
+const StudentLaw=Union{WD.TDist,WD.Cauchy,WD.HalfTDist,WD.HalfCauchy}
+student_dof(d) = d isa Union{WD.TDist,WD.HalfTDist} ? d.ν : 1.0
+
+function student_range(d, bounds)
+    WD.within_compile() && return false
+    ν, μ, σ=student_dof(d), d.μ, d.σ
+    all(v -> v isa Union{Float64,Int}, (ν, μ, σ)) || return false
+    # At tiny scales a rounding error in a sum of opposite derivatives
+    # gets amplified by 1/σ. Keep the original sum for narrow laws.
+    isfinite(μ) && sqrt(eps())<=σ<=1e80 && sqrt(eps())<=ν<=1e12 || return false
+    lo, hi=bounds
+    d isa Union{WD.HalfCauchy,WD.HalfTDist} && lo<0 && return false
+    # A heavily truncated t can cancel almost all of the kernel
+    # against the normalizer. Preserve the rowwise order in that case.
+    d isa WD.HalfTDist && μ<0 && return false
+    # Each factor is at most 1 + 2^28. A product of 32 stays under
+    # 2^897, leaving headroom for its derivatives.
+    return max(abs(lo-μ), abs(hi-μ))<=σ*sqrt(ν)*0x1p14
+end
+
+function student_score(d, x)
+    ν, μ=student_dof(d), d.μ
+    scale=inv(d.σ)^2/ν
+    total=0.0
+    stop=length(x)-mod(length(x), 32)
+    @inbounds for base in 1:32:stop
+        # Track the product minus one. Pair adjacent factors so equal
+        # and opposite residuals share the same derivative multiplier.
+        p=0.0
+        for j in base:2:(base+31)
+            a=abs2(x[j]-μ)*scale
+            b=abs2(x[j+1]-μ)*scale
+            p+=(1+p)*(a+b+a*b)
+        end
+        total+=log1p(p)
+    end
+    for j in (stop+1):length(x)
+        total+=log1p(abs2(x[j]-μ)*scale)
+    end
+    # Keep the original normalizer, including the probability of truncation.
+    c=d isa Union{WD.HalfCauchy,WD.HalfTDist} ? -d.lognorm : logdensityof(d, Float64(μ))
+    return length(x)*c-(ν+1)/2*total
+end
+
+# Keep the original statement on a miss. An iid density and a scalar
+# loop can have different limits at the edge of their domains.
+function summary_plan(scope, ::Type{<:StudentLaw}, rhs, s::NamedTuple{(:readings, :bounds)})
+    value=:($student_score($rhs, $(QuoteNode(s.readings))))
+    guard=:($student_range($rhs, $(QuoteNode(s.bounds))))
+    return (; value, guard)
+end
+
+function score(d::StudentLaw, s::NamedTuple{(:readings, :bounds)})
+    student_range(d, s.bounds) && return student_score(d, s.readings)
+    return logdensityof(WrenCore.iid(d, size(s.readings)), s.readings)
+end
+
 const Counted = Union{
     WD.Categorical,
     WD.NegativeBinomial,
@@ -184,12 +241,18 @@ function summarize(::Type{D}, y, parameter=nothing; aggressive=false) where {D}
             parameter isa Real &&
             isfinite(parameter)
         T = eltype(y)
+        packets=D <: StudentLaw && y isa Array{Float64} && n>=32
+        # One grouped log product can cost less than a few scalar scores.
+        limit=packets ? max(4, n÷16) : n÷2
         counts = Dict{T,Tuple{T,Int}}()
         for x in y
             key = symmetric ? abs(x - parameter) : x
             value, multiplicity = get(counts, key, (x, 0))
             counts[key] = (value, multiplicity + 1)
-            2 * length(counts) > n && return nothing
+            if length(counts)>limit
+                packets || return nothing
+                return (; readings=copy(y), bounds=extrema(y))
+            end
         end
         if D === WD.NegativeBinomial
             tail = count_tail(counts, n, z)
