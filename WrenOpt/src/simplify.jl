@@ -187,7 +187,7 @@ function distinct_values(data; counted=false, key=identity, limit=length(data)÷
     return values, restore
 end
 
-function repeated_map(scope, x; summed=false, nested=false)
+function repeated_map(scope, x; summed=nothing, nested=false)
     f = binding(scope, first(x.args))
     f in (exp, expm1, tanh, sin, cos, WD.logistic) || return x
     input = only(x.args[2].args)
@@ -198,17 +198,23 @@ function repeated_map(scope, x; summed=false, nested=false)
     # Singleton expansion can produce rows that a zip would never see.
     all(v->size(v)==size(first(data)), data) || return x
     single=length(data)==1
-    table = distinct_values(single ? first(data) : zip(data...); counted=summed)
+    table = distinct_values(single ? first(data) : zip(data...); counted=summed!==nothing)
     table === nothing && return x
     values, restore = table
     inputs=Dict{Symbol,Any}()
     for (i, name) in pairs(columns)
         column=single ? values : getindex.(values, i)
+        # A shared derivative multiplies the row weight by the covariate
+        # before cancellation. Leave extreme covariates in their original order.
+        T=eltype(column)
+        T <: AbstractFloat && any(x->abs(x)>sqrt(floatmax(T)), column) && return x
         inputs[name]=nested ? table_input(column) : QuoteNode(column)
     end
     reduced = replace_columns(syntax(input), inputs)
-    if summed
-        return :($(sum)($f.($reduced) .* $(QuoteNode(restore))))
+    if summed!==nothing
+        mapped=:($f.($reduced))
+        summed===identity || (mapped=:($summed.($mapped)))
+        return :($(sum)($mapped .* $(QuoteNode(restore))))
     end
     nested && return :($gather_input($f.($reduced), $(QuoteNode(restore))))
     return :($f.($reduced)[$(QuoteNode(restore))])
@@ -516,7 +522,7 @@ function reduce_residuals(scope, expr)
                 shifted = affine_sum(scope, exp, input)
                 shifted === nothing || return shifted
             end
-            reduced = repeated_map(scope, square; summed=true)
+            reduced = repeated_map(scope, square; summed=identity)
             return reduced === square ? expr : reduced
         elseif isexpr(square, :call, 3)
             op, a, b = square.args
@@ -551,6 +557,10 @@ function reduce_residuals(scope, expr)
         f === abs2 && g === abs2 && break
         f === abs && (f = g)
         residual = inner
+    end
+    if unary_broadcast(residual)
+        reduced=repeated_map(scope, residual; summed=f)
+        return reduced===residual ? expr : reduced
     end
     if scope.aggressive && isexpr(residual, :call, 3)
         factored = factored_sum(scope, f, residual)
@@ -593,6 +603,8 @@ function reduce_residuals(scope, expr)
     end
     stats = centered_moments(data)
     stats === nothing && return expr
+    # The original subtraction precedes division and can overflow in Float32.
+    data isa Array{Float32} && maximum(abs, data)>floatmax(Float32)/2 && return expr
     return :($residual_sum($(QuoteNode(stats)), $μ, $scale, $name))
 end
 
@@ -601,7 +613,7 @@ end
     location = convert(promote_type(typeof(s.z), typeof(μ)), μ)
     δ = (location - s.origin) - s.offset
     return WD.select(
-        iszero(scale),
+        iszero(scale) | (s.z isa Float32 && abs(location)>floatmax(Float32)/2),
         () -> sum(abs2, (data .- μ) ./ scale),
         () -> convert(T, s.n * abs2(δ / scale) + abs2(sqrt(s.ss) / scale)),
     )
@@ -658,6 +670,8 @@ function expand_inputs(x, definitions, stmts, used, before)
         i = get(definitions, x, before)
         i < before || return x
         push!(used, i)
+        # A caller requesting the tracked value still needs all its inputs.
+        stmts[i] isa TrackedQuantity && return stmts[i].expr
         return expand_inputs(last(stmts[i].args), definitions, stmts, used, i)
     end
     x isa Union{Expr,WrenExpr} && x.head in (:call, :., :tuple) || return x
@@ -695,7 +709,8 @@ function fuse_penalty!(scope, stmts, definitions, stmt, i, previous)
     reduced === expr && return
     stmts[i] = AddLogLikelihood(stmt.name, fold_data(scope, reduced))
     for j in used
-        stmts[j] = OtherStatement(nothing)
+        prior=stmts[j]
+        stmts[j] = prior isa TrackedQuantity ? lazy_track(prior) : OtherStatement(nothing)
     end
 end
 
@@ -711,7 +726,8 @@ end
 # scalars: callers can observe the identity of two separately computed arrays.
 function prune!(scope, stmts)
     definitions = Dict{Symbol,Int}()
-    any(s -> isexpr(s, :(=)), stmts) || return definitions
+    any(s -> isexpr(s, :(=)) || (s isa TrackedQuantity && s.always_evaluated), stmts) ||
+        return definitions
     shapes = Dict{Symbol,Tuple}()
     for name in keys(scope.args)
         x = fixed(scope, name)
@@ -725,6 +741,17 @@ function prune!(scope, stmts)
         if site isa Sample && site.lhs isa Symbol
             dims = parameter_shape(scope, site.lhs)
             dims isa Tuple && all(d -> d isa Integer, dims) && (shapes[site.lhs] = dims)
+        end
+        if stmt isa TrackedQuantity && stmt.always_evaluated
+            name=stmt.name
+            scope.writes[name]==1 &&
+            !haskey(scope.args, name) &&
+            get(scope.uses, name, 0)==1 || continue
+            j=findnext(is_statement, stmts, i+1)
+            j!==nothing && stmts[j] isa AddLogLikelihood || continue
+            WrenCore.occurs_in_expr(syntax(stmts[j].expr), name) || continue
+            numeric_shape(scope, shapes, stmt.expr)===nothing || (definitions[name]=i)
+            continue
         end
         isexpr(stmt, :(=), 2) || continue
         name, rhs = stmt.args

@@ -1,3 +1,5 @@
+lazy_track(x) = TrackedQuantity(x.name, x.expr, false, x.tqs_triggering_evaluation)
+
 function rewrite(scope, stmts; threaded=true)
     output = copy(stmts)
     definitions = prune!(scope, output)
@@ -541,8 +543,7 @@ function rewrite_loop(scope, stmt, output, previous, definitions, i; split=false
            indexed(parameter, idx) === name &&
            known_gathers(scope, prior.expr)
             assigned = prior.expr
-            replacement =
-                TrackedQuantity(name, assigned, false, prior.tqs_triggering_evaluation)
+            replacement = lazy_track(prior)
         end
     elseif isexpr(prior, :(=), 2)
         name, expr = prior.args

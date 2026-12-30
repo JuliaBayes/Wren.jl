@@ -3399,6 +3399,25 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
             a, b = VecModel(model, ad), VecModel(fast, ad)
             @test last(lp_and_grad(a, zeros(2))) ≈ last(lp_and_grad(b, zeros(2)))
         end
+        # Dividing first can keep the norm finite even when squaring the
+        # unscaled deviations would lose the entire spread.
+        @wren function standardized(y)
+            m ~ Normal()
+            s ~ Exponential()
+            @track r=(y .- m) ./ s
+            @addloglikelihood -sum(abs2, r)
+        end
+        for (y, m, s) in (
+            ([1e-200, -1e-200], 0.0, 1e-200),
+            (fill(floatmax(Float32), 2), -floatmax(Float32), floatmax(Float32)),
+        )
+            original=standardized(y)
+            point=VarNamedTuple(; m, s)
+            @test loglikelihood(optimize_model(original), point)==loglikelihood(
+                original,
+                point,
+            )
+        end
     end
 
     @testset "Squared residuals" begin
@@ -3493,6 +3512,35 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         x1=[1, 0, 1, 1, 0, 1]
         x2=[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
         check_model(mixed_inputs(x1, x2))
+        @wren function residuals(x, y)
+            s ~ Normal()
+            @track r=tanh.(s .* x .- y)
+            @addloglikelihood -sum(abs2, r)
+            return nothing
+        end
+        penalties=residuals(x1, x2)
+        reduced=check_model(penalties; backends=ALL_BACKENDS)
+        # Both the tracked array and its sole score must change together.
+        @test length(WrenOpt.explain(reduced).rewritten)==2
+        @test tracked_quantities(simulate(reduced, values))==tracked_quantities(
+            simulate(penalties, values),
+        )
+        # A multiplicity of three would overflow each of two opposite slopes.
+        extreme=residuals(repeat([1e308, -1e308], 3), ones(6))
+        a, b=VecModel(extreme, AutoForwardDiff()),
+        VecModel(optimize_model(extreme), AutoForwardDiff())
+        @test last(lp_and_grad(a, [0.0]))==last(lp_and_grad(b, [0.0]))
+
+        @wren function additional_reader(x)
+            s ~ Normal()
+            @track r=exp.(s .* x)
+            @addloglikelihood -sum(abs, r)
+            return r
+        end
+        returned=additional_reader(x2)
+        @test return_value(simulate(optimize_model(returned), values))==return_value(
+            simulate(returned, values),
+        )
         outer=mixed_inputs(x1, reshape(x2, 1, :))
         @test optimize_model(outer)===outer
 

@@ -55,6 +55,9 @@ function centered_moments(data; mean_only=false)
     end
     ss = sum(x -> abs2((Float64(x) - origin) - offset), data)
     isfinite(ss) || return nothing
+    # Scaling the deviations before squaring can preserve a spread that
+    # would underflow here. Only a constant sample has exactly zero spread.
+    ss < n*floatmin(Float64) && (!iszero(ss) || !allequal(data)) && return nothing
     return (; n, z=zero(eltype(data)), origin, offset, ss)
 end
 
