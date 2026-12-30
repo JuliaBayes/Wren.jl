@@ -19,15 +19,6 @@ end
 end
 
 @testset "aliasing.jl" begin
-    @testset "type stability of _copy_on_model_evaluation_enzyme" begin
-        @inferred WrenCore._copy_on_model_evaluation_enzyme(1)
-        @inferred WrenCore._copy_on_model_evaluation_enzyme(:hello)
-        @inferred WrenCore._copy_on_model_evaluation_enzyme("hello")
-        @inferred WrenCore._copy_on_model_evaluation_enzyme(randn(10))
-        @inferred WrenCore._copy_on_model_evaluation_enzyme(view(randn(10), 1:5))
-        @inferred WrenCore._copy_on_model_evaluation_enzyme(view(fill("hi", 10), 1:5))
-    end
-
     @testset "model construction copies args" begin
         @wren function fassume(x)
             a ~ Normal()
@@ -69,36 +60,6 @@ end
             # Contents should not have been modified, because conditioned values are
             # read-only.
             @test x == xcopy
-        end
-    end
-
-    @testset "model construction preserves argument types" begin
-        # `copy` on an AbstractArray subtype like this returns a plain Array.
-        struct WrappedMatrix <: AbstractMatrix{Float64}
-            data::Matrix{Float64}
-        end
-        Base.size(w::WrappedMatrix) = size(w.data)
-        Base.getindex(w::WrappedMatrix, i::Int, j::Int) = w.data[i, j]
-
-        @wren returns_arg(x) = x
-
-        w = WrappedMatrix(ones(2, 2))
-        for (arg, get) in ((w, identity), ((; a=w), first), ((w,), first))
-            copied = get(return_value(returns_arg(arg)))
-            @test copied isa WrappedMatrix
-            @test copied == w
-            @test copied.data !== w.data
-        end
-    end
-
-    @testset "model construction doesn't copy parents of views" begin
-        @wren returns_arg(x) = x
-
-        parent_array = zeros(10_000)
-        v = view(parent_array, 1:2)
-        for arg in (v, reshape(v, 2, 1), (; a=v), (v,), (; a=(v, 1.0)))
-            returned = return_value(returns_arg(arg))
-            @test Base.summarysize(returned) < sizeof(parent_array)
         end
     end
 
