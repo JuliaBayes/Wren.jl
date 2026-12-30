@@ -131,24 +131,58 @@ function line_effect(graph, name, predictor, groups, names)
 end
 
 function intercept_conditional(s, β, d, σ, mult, shift)
-    return WrenCore.independent(map_intercepts(identity, s, β, d, σ, mult, shift))
+    laws=map(eachindex(s.counts)) do i
+        intercept_law(s, i, β, d, σ, mult, shift)
+    end
+    return WrenCore.independent(laws)
 end
 
-function map_intercepts(f, s, β, d, σ, mult, shift)
-    centered = WD.Normal(0.0, d.σ)
-    μ = mult * d.μ + shift
-    return map(eachindex(s.counts)) do i
-        n = s.counts[i]
-        iszero(n) && return f(d)
-        a = b = zero(μ)
-        for j in eachindex(β)
-            a += s.X[i, j]*β[j]
-            b += s.dx[i, j]*β[j]
-        end
-        error = (μ-s.y[i]) + a + (b-s.dy[i])
-        step = normal_step(centered, -error, σ / sqrt(n), mult, 0.0)
-        f(WD.Normal(d.μ + step.μ, step.σ))
+function intercept_prediction(s, i, β)
+    a=b=0.0
+    for j in eachindex(β)
+        a+=s.X[i, j]*β[j]
+        b+=s.dx[i, j]*β[j]
     end
+    return a, b
+end
+
+function intercept_law(s, i, β, d, σ, mult, shift)
+    n=s.counts[i]
+    iszero(n) && return d
+    a, b=intercept_prediction(s, i, β)
+    # A correction to a distant prior mean can erase a precise reading.
+    y=(s.y[i]-shift-a)+(s.dy[i]-b)
+    return normal_step(d, y, σ/sqrt(n), mult, 0.0)
+end
+
+# In prior units the conditional precision is 1+n*(τ/σ)^2.
+# Draw a vector of innovations and reuse it for the group effects.
+# Near the limits of the scale ratio use the scalar update with hypot.
+function draw_intercepts(rng, s, β, μ, σ, τ, raw)
+    x=randn(rng, length(s.counts))
+    t=τ/σ
+    for i in eachindex(x)
+        n=s.counts[i]
+        p=n*t^2
+        if !positive_scale(p)
+            d, m, c=raw ? (WD.Normal(), τ, μ) : (WD.Normal(μ, τ), 1.0, 0.0)
+            law=intercept_law(s, i, β, d, σ, m, c)
+            x[i]=law.μ+law.σ*x[i]
+            continue
+        end
+        a, b=intercept_prediction(s, i, β)
+        δ=((s.y[i]-μ)-a)+(s.dy[i]-b)
+        q=inv(1+p)
+        z=sqrt(q)*x[i]
+        if raw
+            v=p<1 ? (n*q)*t*(δ/σ) : (p*q)*(δ/τ)
+            x[i]=v+z
+        else
+            v=p<1 ? μ+p*q*δ : (s.y[i]-a)+(s.dy[i]-b)-q*δ
+            x[i]=v+τ*z
+        end
+    end
+    return x
 end
 
 # For balanced groups an orthogonal column gives one estimate per group.
@@ -488,30 +522,46 @@ function shared_factor(s, σ, τ)
     # The score already groups equal observation counts. The same small
     # normal equations give the conditional mean and precision. A unit
     # ridge on the final response column never enters the coefficient solve.
-    G, _ = shared_system(s.classes, σ, τ)
-    if sqrt(eps())*maximum(abs, G) < 1
-        factor = cholesky(Symmetric(G+I); check=false)
-        issuccess(factor) && return factor.U
-    end
+    G, _=shared_system(s.classes, σ, τ)
+    R=shared_root(G)
+    R===nothing || return R
     sd = hypot.(σ, s.n .* τ)
     X = s.A ./ sd
     k = size(X, 2)
     return qr!([X s.b ./ sd; Matrix{Float64}(I, k, k) zeros(k)]).R
 end
 
+function shared_root(G)
+    sqrt(eps())*maximum(abs, G)<1 || return nothing
+    factor=cholesky(Symmetric(G+I); check=false)
+    return issuccess(factor) ? factor.U : nothing
+end
+
 function restore_block(block::SharedRegression{sites}, rng, values) where {sites}
-    (; s, data, raw) = block.fit
-    noise, effect, α, β, m, scalar = sites
+    s=block.fit.s
+    noise, effect=sites
     σ = noise === nothing ? block.fit.σ : values[WrenCore.VarName{noise}()]
     τ = effect === nothing ? block.fit.τ : values[WrenCore.VarName{effect}()]
-    k = size(s.A, 2)
-    R = shared_factor(s, σ, τ)
-    z = UpperTriangular(R[1:k, 1:k]) \ (R[1:k, end] .+ randn(rng, k))
-    draw = s.μ .+ s.τ .* z
-    slopes = draw[1:size(data.X, 2)]
-    μ = m === nothing ? block.fit.m : last(draw)
-    d, mult, shift = raw ? (WD.Normal(), τ, μ) : (WD.Normal(μ, τ), 1.0, 0.0)
-    a = map_intercepts(law -> rand(rng, law), data, slopes, d, σ, mult, shift)
+    return draw_shared(block, rng, values, σ, τ, shared_factor(s, σ, τ))
+end
+
+function draw_shared(block::SharedRegression{sites}, rng, values, σ, τ, R) where {sites}
+    (; s, data, raw)=block.fit
+    _, _, α, β, m, scalar=sites
+    k = length(s.μ)
+    # Solve the small triangular system in the draw buffer. The last
+    # column of R is the transformed response.
+    slopes=randn(rng, k)
+    for j in k:-1:1
+        z=R[j, end]+slopes[j]
+        for i in (j+1):k
+            z-=R[j, i]*slopes[i]
+        end
+        slopes[j]=z/R[j, j]
+    end
+    slopes .= s.μ .+ s.τ .* slopes
+    μ = m === nothing ? block.fit.m : pop!(slopes)
+    a=draw_intercepts(rng, data, slopes, μ, σ, τ, raw)
     values = merge(values, named_draw(Val((α,)), a))
     m === nothing || (values = merge(values, named_draw(Val((m,)), μ)))
     β === nothing && return values

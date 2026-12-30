@@ -1051,6 +1051,25 @@ end
     C = I + Float64.(groups .== groups') + column * column'
     d = MvNormalScale(zeros(6), cholesky(Symmetric(C)).L)
     @test loglikelihood(small, VarNamedTuple()) ≈ logdensityof(d, readings)
+
+    # A centered prior correction of order 1e18 can erase the reading.
+    @wren function precise(y, g, x)
+        @iid a ~ Normal(1e18, 1e18) size=2
+        b ~ Normal()
+        μ = a[g] .+ b .* x
+        @batch for i in eachindex(y)
+            @observe y[i] ~ Normal(μ[i], 0.01)
+        end
+    end
+    model=precise(
+        [1.0, 1.0, 1.0, -2.0, -2.0, -2.0],
+        [1, 1, 1, 2, 2, 2],
+        [-1.0, 0.0, 1.0, -1.0, 0.0, 1.0],
+    )
+    _, reconstruct=marginalize(model)
+    a=reconstruct(Xoshiro(4), VarNamedTuple())[@vn(a)]
+    @test a≈[1.0, -2.0] atol=0.1
+
     @wren function unbalanced(y, g, X)
         m ~ Normal(0.5, 1.5)
         τ ~ Exponential()
