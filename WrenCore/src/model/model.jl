@@ -115,6 +115,9 @@ _can_shallow_copy_elements(::Type{T}) where {T} =
     isbitstype(T) ||
     (isconcretetype(T) && !ismutabletype(T) && Base.datatype_pointerfree(T))
 _dealias(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
+# Fields are copied one by one, like separate arguments, so that a view in a field does not
+# copy its whole parent array (#496). Aliasing between fields is not preserved.
+_dealias(v::Union{Tuple,NamedTuple}) = map(_dealias, v)
 # Models contain `Module`s, which can't be deepcopied by default (see the
 # `Base.deepcopy_internal` method for `Model`). It is currently my belief that models
 # should be immutable (or at least pretend to be), and thus we should not need to deepcopy
@@ -183,7 +186,8 @@ copied too. This reuses the evaluation function, so no new code is generated.
 function _copy_for_thread(model::Model)
     return Model(
         model.name,
-        map(_copy_model_arg, model.args),
+        # The constructor copies all other arguments with `_dealias`.
+        _map_models(_copy_for_thread, model.args),
         model.stmts,
         model.mod;
         conditioned=deepcopy(model.conditioned),
@@ -192,9 +196,17 @@ function _copy_for_thread(model::Model)
         _unsafe_reuse_evaluation_fn=model.evaluation_fn,
     )
 end
-# The constructor copies all other arguments with `_dealias`.
-_copy_model_arg(v) = v
-_copy_model_arg(model::Model) = _copy_for_thread(model)
+
+"""
+    _map_models(f, arg)
+
+Apply `f` to every model in a model argument, looking inside `Tuple`s and `NamedTuple`s,
+and return the argument with each model replaced by its result. Other values are returned
+unchanged.
+"""
+_map_models(f, arg) = arg
+_map_models(f, model::Model) = f(model)
+_map_models(f, arg::Union{Tuple,NamedTuple}) = map(a -> _map_models(f, a), arg)
 
 # The default `deepcopy` fails on models because the `mod` field is a `Module`. The module,
 # the evaluation function, and the statements never change, so they are shared; the

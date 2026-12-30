@@ -62,6 +62,15 @@ using Random: Xoshiro
             # read-only.
             @test x == xcopy
         end
+
+        @testset "NamedTuple of views" begin
+            @wren function fmutates_field(p)
+                p.a[1] = 100.0
+            end
+            y = zeros(4)
+            parameters(fmutates_field((a=view(y, 1:2), b=0.0)))
+            @test y == zeros(4)
+        end
     end
 
     @testset "model evaluation doesn't usually copy args" begin
