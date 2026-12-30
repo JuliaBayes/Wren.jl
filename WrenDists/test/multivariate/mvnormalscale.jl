@@ -9,12 +9,7 @@ using Enzyme
 using Plaice
 using Test
 using LinearAlgebra
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 μ = [1.0, 2.0]
 L = [1.0 0.0; 0.5 1.0]

@@ -13,7 +13,10 @@ _safe_copy(val) = isbitstype(typeof(val)) ? val : deepcopy(val)
 # collect is much faster than deepcopy on views, and for our purposes is the same (returns a
 # copy of data that is not aliased to the original).
 # See https://github.com/TuringLang/DynamicPPL.jl/pull/1350
-_safe_copy(val::SubArray) = collect(val)
+const ArrayView{T} = Union{SubArray{T},Base.ReshapedArray{T}}
+_safe_copy(val::ArrayView{<:Number}) = collect(val)
+_safe_copy(val::ArrayView) = deepcopy(collect(val))
+_safe_copy(val::Union{Tuple,NamedTuple}) = map(_safe_copy, val)
 
 struct GetParams end
 Base.copy(g::GetParams) = g
@@ -22,8 +25,10 @@ Base.copy(g::GetParams) = g
 """
     ParamsAccumulator() <: AbstractAccumulator
 
-An accumulator that keeps tracks of the model parameters exactly as they are seen in the
-model.
+An accumulator that keeps tracks of the values of model parameters at the time they are
+sampled (i.e., subsequent mutation does not affect the stored value). This means that e.g.
+arrays are copied when they are sampled, and views are converted into arrays, so the exact
+type of the stored value may differ from the type of the sampled value.
 """
 function ParamsAccumulator()
     return VNTAccumulator{PARAMS_ACCNAME}(GetParams())
