@@ -225,6 +225,10 @@ variables `x`. Returns a tuple `(lp, grad)`.
 The note in [`lp`](@ref) about mutating latent variables applies here as well.
 """
 function lp_and_grad(vm::VecModel, x::AbstractVector)
+    # This conversion is generally needed to stop DI or Reactant complaining if e.g. a view
+    # is passed in when the AD prep was done with a Vector. Since it's approximately
+    # backend-independent, we can put it here instead of inside `impl_lp_and_grad`.
+    x = convert(typeof(vm.sample), x)
     return impl_lp_and_grad(
         x,
         vm.lp_and_grad_prep,
@@ -234,4 +238,45 @@ function lp_and_grad(vm::VecModel, x::AbstractVector)
         vm.vecinfo,
         vm.accs,
     )
+end
+
+"""
+    vector_parameters(vecmodel::VecModel)::AbstractVector
+    vector_parameters(vecmodel::VecModel, latents)::AbstractVector
+
+Obtain the model's parameters from `latents` and return them as a vector compatible with
+`vecmodel`. If no latent values are provided, they are drawn from the prior distribution.
+
+The vector is in the parameter space of `vecmodel` (usually unconstrained), not in original
+space; `parameters(vecmodel, v)` converts it back.
+
+`latents` is converted to a latent source with [`to_latent_source`](@ref), so it can also
+be an `AbstractRNG` (to draw from the prior) or a `VarNamedTuple` of values.
+"""
+function vector_parameters(vecmodel::VecModel, latent_source::AbstractLatentSource)
+    return impl_vector_parameters(
+        vecmodel.model,
+        latent_source,
+        vecmodel.parameter_space,
+        vecmodel.vecinfo,
+        vecmodel.sample,
+    )
+end
+function vector_parameters(vecmodel::VecModel, latents)
+    return vector_parameters(vecmodel, to_latent_source(latents))
+end
+vector_parameters(vecmodel::VecModel) = vector_parameters(vecmodel, FromPrior())
+
+# This is separate from `vector_parameters` so that it can be used before the `VecModel` has
+# been constructed. `sample` is only used for its type and length.
+function impl_vector_parameters(
+    model::Model,
+    latent_source::AbstractLatentSource,
+    parameter_space::AbstractParameterSpace,
+    vecinfo::VecInfo,
+    sample::AbstractVector,
+)
+    accs = AccumulatorTuple(VecSampleAccumulator(similar(sample), vecinfo))
+    _, accs = evaluate(model, latent_source, parameter_space, accs, EvalContext{false}())
+    return vector_parameters(accs)
 end

@@ -499,33 +499,3 @@ function LogDensityProblems.logdensity_and_gradient(
 )
     return lp_and_grad(vecmodel, params)
 end
-
-"""
-    vector_parameters(vecmodel::VecModel)::AbstractVector
-    vector_parameters(vecmodel::VecModel, latents)::AbstractVector
-
-Obtain the model's parameters from `latents` and return them as a vector compatible with
-`vecmodel`. If no latent values are provided, they are drawn from the prior distribution.
-
-The vector is in the parameter space of `vecmodel` (usually unconstrained), not in original
-space; `parameters(vecmodel, v)` converts it back.
-
-`latents` is converted to a latent source with [`to_latent_source`](@ref), so it can also
-be an `AbstractRNG` (to draw from the prior) or a `VarNamedTuple` of values.
-"""
-function vector_parameters(vecmodel::VecModel, latent_source::AbstractLatentSource)
-    params = similar(vecmodel.sample)
-    accs = AccumulatorTuple(VecSampleAccumulator(params, vecmodel.vecinfo))
-    _, accs = evaluate(
-        vecmodel.model,
-        latent_source,
-        vecmodel.parameter_space,
-        accs,
-        EvalContext{false}(),
-    )
-    return vector_parameters(accs)
-end
-function vector_parameters(vecmodel::VecModel, latents)
-    return vector_parameters(vecmodel, to_latent_source(latents))
-end
-vector_parameters(vecmodel::VecModel) = vector_parameters(vecmodel, FromPrior())
