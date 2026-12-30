@@ -5,7 +5,7 @@
 
 Copy an array, only copying its elements if necessary. Views are collected into a new array.
 """
-function _copy_array(v::SubArray{T}) where {T}
+function _copy_array(v::Union{SubArray{T},Base.ReshapedArray{T}}) where {T}
     v = collect(v)  # Avoid copying the entire parent array.
     return _can_shallow_copy_elements(T) ? v : deepcopy(v)
 end
@@ -35,7 +35,7 @@ it's only done once per model construction.
 However, for views we still use `_copy_array` to avoid copying more data than we need to.
 """
 _copy_on_model_construction(v) = deepcopy(v)
-_copy_on_model_construction(v::Union{Array,SubArray}) = _copy_array(v)
+_copy_on_model_construction(v::Union{Array,SubArray,Base.ReshapedArray}) = _copy_array(v)
 # Copy each field separately, so that views inside them are handled as above. This means
 # that aliasing between fields is not preserved.
 _copy_on_model_construction(v::Union{Tuple,NamedTuple}) =
