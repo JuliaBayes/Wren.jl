@@ -3,7 +3,19 @@ using EnzymeCore: Reverse
 
 const AUTO_RUNTIME_ACTIVITY = Ref{Union{Nothing,Bool}}(true)
 
+"""
+    DEFAULT_AD
+
+Alias for `AutoEnzyme(; mode=Reverse)`, i.e., reverse-mode Enzyme.
+"""
 const DEFAULT_AD = DI.AutoEnzyme(; mode=Reverse)
+
+"""
+    REACTANT_AD
+
+Alias for `AutoReactant(AutoEnzyme(; mode=Reverse))`, i.e., reverse-mode gradients computed
+with Reactant (and the MLIR version of Enzyme wrapped in it).
+"""
 const REACTANT_AD = AutoReactant(DEFAULT_AD)
 
 
@@ -136,18 +148,108 @@ end
 
 
 """
-    VecModel
+    VecModel(
+        model::Model;
+        lp_function=logjoint_transformed,
+        latent_source::AbstractLatentSource=FromPrior(),
+        parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
+        accs::AccumulatorTuple=DEFAULT_ACCS,
+        reduce_copies::Bool=true,
+        lp::Union{Nothing,WithReactant{Nothing}}=nothing,
+        lp_and_grad::Union{Nothing,DI.AbstractADType}=nothing,
+    )
 
-Blah
+A wrapper around a `Model` that provides a vectorised interface to log-densities and
+gradients. Conceptually, a `VecModel` associates a model with a mapping between a flattened
+vector of parameters (which may often be in unconstrained space), and the `VarNamedTuple` of
+latent variables that the vector represents.
 
-!!! note "Thread safety"
+## Preparation targets
 
-    Note that a `VecModel` may contain mutable state (this includes both model arguments as
-    well as [AD preparation objects from
-    DifferentiationInterface.jl](https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading)). Thus, using the same
-    `VecModel` instance across different threads is generally unsafe. To use a `VecModel` in
-    a multi-threaded context (e.g. parallelised MCMC sampling), you should create one copy
-    per thread using `deepcopy(vm)`.
+The following functions allow you to calculate the log-density of the model, and/or its
+gradients, at a given vector of latent variables.
+
+- [`lp`](@ref)
+- [`lp_and_grad`](@ref)
+- [`lp_and_grad!`](@ref)
+
+However, the exact behaviour of these will depend on the `lp` and `lp_and_grad` arguments
+passed to the `VecModel` constructor.
+
+The default argument for `lp` is `nothing`, which simply calculates a plain log-density by
+evaluating the model. However, you can also pass `lp=WithReactant()` to compile the
+log-density using Reactant.jl.
+
+For `lp_and_grad`, this can either be `nothing` (in which case gradients are not available;
+trying to call `lp_and_grad` will throw an error), or an `AbstractADType` in order to use
+automatic differentiation. Wren's default AD backend is reverse-mode Enzyme, which you can
+access with [`DEFAULT_AD`](@ref). To use Reactant.jl for AD, you can pass
+[`REACTANT_AD`](@ref) instead.
+
+Note that each of these targets are prepared independently; thus, the value passed to
+`lp_and_grad` does not affect the behaviour of `lp`.
+
+We expect more preparation targets to be added in the future.
+
+## Other arguments
+
+The `parameter_space` argument controls whether the vectorised parameters are interpreted in
+unconstrained space (the default), or in the original model space. Most users will want the
+unconstrained space as that is better for many inference processes; however, you can pass
+`parameter_space=OriginalSpace()` if you want the opposite behaviour.
+
+To vectorise a model and perform any preparation for the log-density targets, Wren must
+obtain a single sample of the latent variables. This is done by evaluating the model once,
+at the given `latent_source`. You can pass a specific set of variables if you want to
+control exactly how preparation occurs.
+
+However, note that the choice of sample may affect the behaviour of e.g. compiled tapes. For
+example, if you have
+
+```julia
+@wren function f()
+    x ~ Normal()
+    if x > 0
+        y ~ Normal(5.0)
+    else
+        y ~ Normal(-5.0)
+    end
+end
+```
+
+then when using compiled ReverseDiff (i.e., `lp_and_grad=AutoReverseDiff(; compile=true)`),
+AD preparation will only compile the branch that the sample falls into (depending on its
+value of `x`). This can lead to errors if you later evaluate the model at a different
+branch. (If you have such a model, you should probably use a different AD backend.)
+
+Similar issues can happen with Reactant: in such cases you should use `@trace if` to make
+Reactant 'aware' of your control flow.
+
+The `lp_function` argument should be a function that takes an `AccumulatorTuple` and returns
+a single real-valued output. This is used to define the meaning of 'log-density'. For
+example, if `lp_function` is `loglikelihood`, then the `VecModel` will return the
+log-likelihood of the model and its gradient, rather than the log-joint. We plan in the
+future to generalise this so that a `VecModel` can define multiple log-density targets, but
+for now you can only have one.
+
+The `accs` argument allows you to control exactly which accumulators are used for evaluating
+the log-densities and gradients. Most of the time you will need to use all three
+log-probability accumulators (i.e. prior, likelihood, and Jacobian), but if `lp_function`
+only reads from a subset of these you can pass a custom `AccumulatorTuple` to avoid
+unnecessary computation.
+
+`reduce_copies` controls whether Wren performs [copy elision](@ref enzyme-copyargs) when
+preparing AD with Enzyme. You should _not_ need to change this; the interested reader is
+referred to the documentation.
+
+## Thread safety
+
+Note that a `VecModel` may contain mutable state (this includes both model arguments as well
+as [AD preparation objects from
+DifferentiationInterface.jl](https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading)).
+Thus, using the same `VecModel` instance across different threads is generally unsafe. To
+use a `VecModel` in a multi-threaded context (e.g. parallelised MCMC sampling), you should
+create one copy per thread using `deepcopy(vm)`.
 """
 function VecModel(
     model::Model;

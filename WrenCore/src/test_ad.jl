@@ -105,9 +105,10 @@ end
 # Prints `title` followed by `lines` as a tree.
 function _print_tree(io::IO, title::String, lines::Vector{Pair{String,String}})
     println(io, title)
+    width = maximum(length(key) for (key, _) in lines)
     for (i, (key, val)) in enumerate(lines)
         connector = i == length(lines) ? "└" : "├"
-        padded_key = rpad(key, 12)
+        padded_key = rpad(key, width)
         if i == length(lines)
             print(io, "  $connector $padded_key: $val")
         else
@@ -119,13 +120,10 @@ end
 
 # Lines describing the model and vectorised model, shared by both result types.
 function _model_lines(vecmodel::VecModel)
-    lines = Pair{String,String}["model"=>string(vecmodel.model.name)]
-    adtype = lp_and_grad_adtype(vecmodel.lp_and_grad_prep)
-    if adtype !== nothing
-        push!(lines, "backend" => string(adtype))
-    end
-    push!(lines, "n_params" => string(length(vecmodel.sample)))
-    return lines
+    return Pair{String,String}[
+        "model"=>string(vecmodel.model.name),
+        "n_params"=>string(length(vecmodel.sample)),
+    ]
 end
 
 """
@@ -154,6 +152,9 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::ADTestResult)
     lines = _model_lines(result.vecmodel)
+    # `test_ad` only calls `lp_and_grad`, so there is only one backend to show.
+    adtype = lp_and_grad_adtype(result.vecmodel.lp_and_grad_prep)
+    push!(lines, "backend" => string(adtype))
     push!(lines, "correctness" => "passed")
     _print_tree(io, "ADTestResult", lines)
     return nothing
@@ -306,6 +307,11 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::BenchmarkResult)
     lines = _model_lines(result.vecmodel)
+    push!(lines, "lp_backend" => string(lp_backend(result.vecmodel.lp_prep)))
+    if result.lp_and_grad_bench !== nothing
+        adtype = lp_and_grad_adtype(result.vecmodel.lp_and_grad_prep)
+        push!(lines, "lp_and_grad_backend" => string(adtype))
+    end
     if result.parameters_bench !== nothing
         push!(lines, "parameters" => _show_sample(result.parameters_bench))
     end
@@ -324,8 +330,9 @@ end
 
 """
     benchmark_model(
-        model::Model,
-        adtype::Union{Nothing,DI.AbstractADType}=nothing;
+        model::Model;
+        lp::Union{Nothing,WithReactant{Nothing}}=nothing,
+        lp_and_grad::Union{Nothing,DI.AbstractADType}=nothing,
         lp_function=logjoint_transformed,
         latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
         parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
@@ -335,13 +342,15 @@ end
 
 Benchmark a model. By default this benchmarks:
 
-- [`lp`](@ref) (log-density of the vectorised model), and
-- if `adtype` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+- [`lp`](@ref) (log-density of the vectorised model, optionally compiled with Reactant if
+  `lp` is given);
+- if `lp_and_grad` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
 
 If `extras=true`, it also benchmarks [`parameters`](@ref) (sampling from the prior) and
 [`logjoint`](@ref) (log-joint density evaluation without vectorisation).
 
-Note that if `adtype` is given, the corresponding backend package must be loaded first.
+Note that compiling log-densities or gradients with an external package (e.g. AD backends or
+Reactant) require the corresponding backend package to be loaded first.
 
 The `lp_function`, `latent_source`, and `parameter_space` keywords are forwarded to
 [`VecModel`](@ref). `lp_function` and `parameter_space` have the same defaults as for
@@ -404,19 +413,34 @@ function benchmark_model(
 end
 
 """
-    @bmodel model [key=value ...]
-    @bmodel model adtype [key=value ...]
+    @bmodel model [lp=nothing] [lp_and_grad=nothing] [seconds=1] [extras=false]
+    @bmodel model lp_and_grad
+    @bmodel model
 
-Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument form
-benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
-backend.
+Benchmark a model. This is shorthand for [`benchmark_model`](@ref); usage is best
+illustrated by examples.
 
-Two keyword arguments are accepted, and passed on to `benchmark_model`:
+```julia
+# Benchmark the vectorised log-density of a model (i.e., `WrenCore.lp`)
+@bmodel model
+```
 
-- `seconds=5` to run each benchmark for roughly 5 seconds
-- `extras=true` to also benchmark `parameters` and `logjoint`
+```julia
+# Additionally benchmark the gradient with `adtype`.
+#
+# Note that `@bmodel model adtype` is shorthand for `@bmodel model lp=nothing
+# lp_and_grad=adtype`, which we'll see soon.
+@bmodel model adtype
+```
 
-For the other keyword arguments, use [`benchmark_model`](@ref) directly.
+```julia
+# Compile the log-density and gradient separately using the specified backends. In this case
+# this compiles both the log-density and gradient with Reactant.
+@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD
+```
+
+For other keyword arguments e.g. controlling the exact point used for benchmarking, use
+[`benchmark_model`](@ref) directly.
 """
 macro bmodel(model, args...)
     positional = Any[]

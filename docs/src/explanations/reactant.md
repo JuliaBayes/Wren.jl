@@ -271,7 +271,7 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
     One could argue that `@compile` takes a long time to run on a new model, but that's not totally true; it's usually the very first `@compile` in a Julia session that takes the longest time.
     Compiling a second model is likely to be much faster.
 
-### `VecModel` interface
+### [`VecModel` interface](@id reactant-vecmodel)
 
 Although the direct `@compile` approach is very powerful, it can also be tricky to use (as evidenced by all the information above!).
 
@@ -331,8 +331,12 @@ The implementation of `lp` and `lp_and_grad` above encompasses all of these step
 This transfer can be quite expensive, and can **easily** dominate the time taken to evaluate a small model.
 Eight-schools firmly falls into the small-model category:
 
+!!! note "Using `@bmodel` with Reactant"
+
+    When benchmarking Reactant with `@bmodel` you will need to pass `lp=WithReactant()`, otherwise it will benchmark the normal, uncompiled log-density.
+
 ```@example reactant
-@bmodel model REACTANT_AD
+@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD # With Reactant.
 ```
 
 ```@example reactant

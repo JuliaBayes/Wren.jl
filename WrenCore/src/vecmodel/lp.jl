@@ -23,6 +23,10 @@ function vectorised_lp(
     return lp_function(accs)
 end
 
+# The backend that `lp` was prepared with. Like `lp_and_grad_adtype`, this is only used for
+# printing.
+lp_backend(::Any) = nothing
+
 function prep_lp(
     ::Model,
     ::Nothing,

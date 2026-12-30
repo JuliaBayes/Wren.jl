@@ -22,6 +22,7 @@ struct ReactantLpPrep{F,M<:WrenCore.Model,X<:AbstractVector}
     model::M
     sample::X
 end
+WrenCore.lp_backend(::ReactantLpPrep) = WrenCore.WithReactant()
 function WrenCore.prep_lp(
     model::WrenCore.Model,
     ::WrenCore.WithReactant{Nothing},
