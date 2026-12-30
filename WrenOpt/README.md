@@ -994,12 +994,16 @@ Each cell must have a positive total.
 
 More generally, the [regression sampler](src/glm_draws.jl) supports small fixed designs with Bernoulli or Binomial logits and Poisson log rates.
 Each of the 16 or fewer coefficients needs a fixed Normal, flat or bounded uniform prior.
+Repeated design rows share one predictor. WrenOpt adds the responses and trial counts in each group.
+For a Poisson model, a group of `k` rows contributes `k * exp(η)` to the total rate. WrenOpt adds `log(k)` to its log rate.
+
 WrenOpt finds a center near the mode and uses the local curvature to rescale the coefficients.
-In these coordinates, a bound on how fast the curvature can change gives a proposal with exponential tails.
+A bound on how fast the curvature can change gives a proposal with exponential tails.
 The center only helps choose the proposal. The acceptance test corrects for the full posterior.
 
-Most proposals need no pass over the observations. A cubic expansion bounds the change in log density from both sides.
-When those bounds disagree on acceptance, WrenOpt computes the change from the original rows and uses the same uniform variate.
+For each proposal, WrenOpt estimates the change in log density with a cubic polynomial.
+A small matrix of products of design columns bounds the error in the proposed direction.
+When the bounds disagree on acceptance, WrenOpt sums the exact changes over the rows and tests the same uniform variate.
 Separation, an ill-conditioned design or a poor acceptance bound can rule out this method.
 
 #### Poisson regression with a Gaussian effect per count

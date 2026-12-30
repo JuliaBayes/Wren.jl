@@ -9,6 +9,7 @@ using LinearAlgebra:
     cholesky,
     cholesky!,
     ldiv!,
+    mul!,
     Symmetric,
     I,
     issuccess,

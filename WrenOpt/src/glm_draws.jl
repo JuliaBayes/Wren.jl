@@ -178,30 +178,60 @@ function glm_draw_plan(graph, i, obs, deferred=0)
     return GLMDrawPlan(Val(names), sites, plan)
 end
 
-function glm_center(X, y, trials, μ, precision)
-    β = copy(μ)
+# Identical predictors share one nonlinear term. Sum binomial trials
+# or put the log of the Poisson exposure in the linear predictor.
+function glm_cells(X, y, trials)
+    # A single high-cardinality column can rule out grouping without hashing rows.
+    for col in eachcol(X)
+        too_many_values(identity, col, size(X, 1)÷2) && return (X, y, trials, nothing)
+    end
+    cells=distinct_values(eachrow(X))
+    cells===nothing && return (X, y, trials, nothing)
+    rows, ids=cells
+    totals=zeros(length(rows))
+    weights=zeros(length(rows))
+    for i in eachindex(ids)
+        j=ids[i]
+        totals[j]+=y[i]
+        weights[j]+=trials===nothing ? 1.0 : trials[i]
+    end
+    offset=trials===nothing ? log.(weights) : nothing
+    return stack(rows; dims=1), totals, trials===nothing ? nothing : weights, offset
+end
+
+function glm_center(X, y, trials, μ, precision, offset=nothing)
+    β=copy(μ)
+    η, w, error=ntuple(_->Vector{Float64}(undef, length(y)), 3)
+    p=trials===nothing ? nothing : similar(η)
+    WX=similar(X)
     for _ in 1:32
-        η = X*β
+        mul!(η, X, β)
+        offset===nothing || (η.+=offset)
         all(isfinite, η) || return nothing
         if trials === nothing
-            w = exp.(η)
-            error = w .- y
+            w .= exp.(η)
+            error .= w .- y
         else
-            p = @. inv(1 + exp(abs(η)))
-            w = @. trials*p*(1-p)
-            error = @. ifelse(η>0, (trials-y)-trials*p, trials*p-y)
+            @inbounds for i in eachindex(η, y, trials)
+                p[i]=inv(1+exp(abs(η[i])))
+                mass=trials[i]*p[i]
+                w[i]=mass*(1-p[i])
+                error[i]=ifelse(η[i]>0, (trials[i]-y[i])-mass, mass-y[i])
+            end
         end
         all(isfinite, w) || return nothing
-        H = transpose(X)*(w .* X) + Diagonal(precision)
+        WX .= w .* X
+        H = transpose(X)*WX + Diagonal(precision)
         factor = cholesky(Symmetric(H); check=false)
         issuccess(factor) || return nothing
         gradient = transpose(X)*error + precision .* (β .- μ)
         g = factor.L \ gradient
         if norm(g) < 1e-6
-            return (; β, η, w, g, B=inv(factor.U))
+            return (; β, η, w, g, probs=p, B=inv(factor.U))
         end
         step = factor.U \ g
-        β .-= step .* min(1.0, 2/maximum(abs, X*step))
+        mul!(η, X, step)
+        β .-= step .* min(1.0, 2/maximum(abs, η))
     end
     return nothing
 end
@@ -215,8 +245,46 @@ function glm_bound(x, r)
     return (expm1(q)-q)/x^2
 end
 
+# Write v for the distinct products z[i]*z[j]. One Gram matrix gives
+# the cubic term v'Tz and the fourth-order bound v'Qv for every proposal.
+# Build it in blocks so temporary storage stays below 256 KiB.
+function glm_terms(A, η, w, probs, trials)
+    n, d=size(A)
+    m=d*(d+1)÷2
+    r=min(n, max(1, 32768÷(m+d)))
+    P=Matrix{Float64}(undef, r, m+d)
+    G=zeros(m+d, m+d)
+    for from in 1:r:n
+        b=min(n-from+1, r)
+        for i in 1:b
+            row=from+i-1
+            q=trials===nothing ? sqrt(w[row]) : sqrt(trials[row]/8)
+            h = if trials===nothing
+                q
+            elseif iszero(q)
+                0.0
+            else
+                -w[row]*copysign(1-2probs[row], η[row])/q
+            end
+            idx=0
+            for j in 1:d
+                v=A[row, j]
+                P[i, m+j]=h*v
+                for l in 1:j
+                    idx+=1
+                    P[i, idx]=q*v*A[row, l]*(j==l ? 1 : 2)
+                end
+            end
+        end
+        rows=view(P, 1:b, :)
+        mul!(G, transpose(rows), rows, 1.0, 1.0)
+    end
+    return G[1:m, (m+1):end], G[1:m, 1:m]
+end
+
 function glm_envelope(X, y, trials, μ, precision, lo, hi)
-    center = glm_center(X, y, trials, μ, precision)
+    X, y, trials, offset=glm_cells(X, y, trials)
+    center = glm_center(X, y, trials, μ, precision, offset)
     center === nothing && return nothing
     (; β, η, w, g, B) = center
     A = X*B
@@ -228,38 +296,50 @@ function glm_envelope(X, y, trials, μ, precision, lo, hi)
     H = transpose(A)*(w .* A) + prior
     tol = 1e-8
     norm(H-I) < tol/2 && positive_scale(M) || return nothing
-    # Jensen's inequality tightens the lower bound. Along a unit
-    # direction the curvature-weighted mean squared row projection is
-    # at most ||K|| / (1-tol). A single long row need not set the rate.
-    K = transpose(A)*((w .* lengths) .* A)
-    m = min(M, sqrt(norm(K)/(1-tol)))
-    positive_scale(m) || return nothing
-    # A tangent to the lower bound is an exponential envelope. In d
-    # dimensions its radius has a Gamma distribution.
-    t = sqrt(d)
-    slope = -(1-tol)*expm1(-m*t)/m
+    # Each row's log curvature has slope at most its length. For
+    # logits the slope can grow by at most length²/2 per unit distance.
+    # Integrate to t, then average the decay rates by curvature (Jensen).
+    t=sqrt(d)
+    probs=center.probs
+    h=sqrt.(lengths)
+    if probs!==nothing
+        @. h*=min(1, 1-2probs+t*h/4)
+    end
+    P=transpose(A)*((w .* h) .* A)
+    all(isfinite, P) || return nothing
+    rate=min(M, first(svdvals(P))/(1-tol)+tol)
+    positive_scale(rate) || return nothing
+    # Convexity extends the tangent at t to the whole ray. The early
+    # radial test needs a global curvature bound even beyond t.
+    m=trials===nothing ? rate : M
+    slope = -(1-tol)*expm1(-rate*t)/rate
     λ = slope-δ
     λ>0 || return nothing
-    c = slope*t-(1-tol)*glm_bound(-m, t)
+    c = slope*t-(1-tol)*glm_bound(-rate, t)
     # Integrate a lower bound over shells inside the box. Decline a
     # proposal if we cannot guarantee at least one percent acceptance.
     distance = min.(β .- lo, hi .- β)
     radius = minimum(distance ./ norm.(eachrow(B)))
     radius>0 || return nothing
     h = min(radius, 2t+2)/64
+    # On a sphere odd terms vanish. Bound the mean loss using
+    # E[(a'u)^4]=3||a||^4/(d(d+2)) for uniform unit u, or the
+    # Poisson bound E[exp(a'u)] <= exp(||a||^2/(2d)).
+    fourth=trials===nothing ? nothing : dot(trials, abs2.(lengths))/(192*d*(d+2))
     mass = sum(1:64) do j
         r = j*h
-        (r^d-(r-h)^d)*exp(-(1+tol)*glm_bound(M, r)-δ*r-c)
+        f=if fourth===nothing
+            b=max(M^2*r^2/(2d), eps())
+            (1+tol)*r^2/2*(expm1(b)/b)
+        else
+            (1+tol)*r^2/2+fourth*r^4
+        end
+        f=min((1+tol)*glm_bound(M, r)+δ*r, f)
+        (r^d-(r-h)^d)*exp(-f-c)
     end
     mass*exp(d*log(λ)-WD.loggamma(d+1.0)) > 0.01 || return nothing
-    third = trials===nothing ? w : @. -w*tanh(η/2)
-    T = stack(eachcol(A)) do col
-        transpose(A)*((third .* col) .* A)
-    end
-    # For logit links the absolute fourth derivative per trial never
-    # exceeds 1/8, even far from the center.
-    remainder = trials===nothing ? K : transpose(A)*((trials .* lengths ./ 8) .* A)
-    probs = trials===nothing ? nothing : @. inv(1+exp(abs(η)))
+    T, Q=glm_terms(A, η, w, probs, trials)
+    all(isfinite, T) && all(isfinite, Q) || return nothing
     return (;
         β,
         B,
@@ -276,8 +356,8 @@ function glm_envelope(X, y, trials, μ, precision, lo, hi)
         c,
         lo,
         hi,
-        remainder,
         probs,
+        Q,
         T,
         tol,
     )
@@ -301,18 +381,35 @@ function glm_difference(plan, z)
     return value
 end
 
-# The fourth derivative is bounded by the local curvature. Test the same
-# uniform against both sides of the Taylor remainder before reading rows.
-function glm_accept(p, z, r, u)
-    third = sum(k -> z[k]*dot(z, view(p.T, :, :, k), z), eachindex(z))
-    approx = dot(p.g, z) + r^2/2 + third/6
-    multiplier = p.trials===nothing ? exp(p.M*r) : 1.0
-    error = r^2*(p.tol/2 + multiplier*dot(z, p.remainder, z)/24)
-    0 <= error < abs(approx-u) && return u>approx
+# Per trial the fourth derivative of the logit loss lies in [-1/8,1/24].
+# Poisson curvature can grow by at most exp(M*r) along the segment.
+function glm_accept(p, z, r, u, v)
+    k=0
+    for i in eachindex(z), j in 1:i
+        k+=1
+        v[k]=z[i]*z[j]
+    end
+    approx = dot(p.g, z)+r^2/2+dot(v, p.T, z)/6
+    # The Poisson fourth derivative is nonnegative.
+    p.trials===nothing && approx-u>p.tol*r^2/2 && return false
+    multiplier=p.trials===nothing ? exp(p.M*r) : (u>approx ? 1/3 : 1.0)
+    q=dot(v, p.Q, v)
+    error=p.tol*r^2/2+multiplier*q/24
+    q>=0 && error<abs(approx-u) && return u>approx
     return u>=glm_difference(p, z)
 end
 
-function propose(rng, model::GLMDrawPlan)
+# Each call owns its workspace. Indexing x by a site's range copies
+# that block so later proposals cannot change an earlier draw.
+glm_scratch(p) = (; z=similar(p.β), v=Vector{Float64}(undef, size(p.Q, 1)), x=similar(p.β))
+
+function independent_draws(rng, ::Model, m::GLMDrawPlan, n)
+    scratch=glm_scratch(m.plan)
+    return [propose(rng, m, scratch) for _ in 1:n]
+end
+
+function propose(rng, model::GLMDrawPlan, scratch=glm_scratch(model.plan))
+    (; z, v, x)=scratch
     p = model.plan
     (; β, B, m, δ, λ, c, lo, hi) = p
     d = length(β)
@@ -321,10 +418,13 @@ function propose(rng, model::GLMDrawPlan)
         # Use the same uniform for both bounds and the exact test.
         u = λ*r-c-log_uniform(rng)
         u >= (1-p.tol)*glm_bound(-m, r)-δ*r || continue
-        z = randn(rng, d)
+        for i in eachindex(z)
+            z[i]=randn(rng)
+        end
         z .*= r/norm(z)
-        glm_accept(p, z, r, u) || continue
-        x = β + B*z
+        glm_accept(p, z, r, u, v) || continue
+        mul!(x, B, z)
+        x .+= β
         all(i->lo[i]<=x[i]<=hi[i], eachindex(x)) || continue
         return named_draw(model.order, map(s->x[s], model.sites)...)
     end

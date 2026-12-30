@@ -55,6 +55,28 @@
     empty_cell[1:8:end].=0
     @test_throws ArgumentError posterior_draws(Xoshiro(29), events(empty_cell, design), 1)
 
+    # Two distinct predictors x and 2x per coordinate of G*b prevent
+    # a saturated fit. Their one-dimensional posteriors still factor.
+    predictors=repeat([G; 2G], 4, 1)
+    responses=repeat(observed, 2)
+    grid=-16.0:0.005:16.0
+    for (model, link, weight) in (
+        (
+            levels(responses, predictors),
+            WrenDists.logistic,
+            @. inv(cosh(grid/2)*cosh(grid))^4
+        ),
+        (events(responses, predictors), exp, @. exp(6grid-4*(exp(grid)+exp(2grid)))),
+    )
+        μ=sum(weight .* link.(grid))/sum(weight)
+        variance=sum(weight .* (link.(grid) .- μ) .^ 2)/sum(weight)
+        sample=posterior_draws(Xoshiro(29), model, 3000)
+        @test sample[1][@vn(b)] !== sample[2][@vn(b)]
+        z=stack(d->link.(G*d[@vn(b)]) .- μ, sample)
+        @test maximum(abs, mean(z; dims=2)) < 5sqrt(variance/length(sample))
+        @test maximum(abs, z*z'/length(sample)-variance*I) < 0.15variance
+    end
+
     @wren function scalar_sum(y)
         @iid b ~ Normal() size=2
         η = b[1] .+ b[2]
