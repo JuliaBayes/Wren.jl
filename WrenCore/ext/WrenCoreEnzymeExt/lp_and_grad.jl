@@ -102,7 +102,7 @@ function copied_arg_paths(model::Model)
     for (k, arg) in pairs(model.args)
         if arg isa Model
             append!(paths, [(k, path...) for path in copied_arg_paths(arg)])
-        elseif k in WrenCore._copied_args(model) && WrenCore._needs_copy(typeof(arg))
+        elseif k in WrenCore._copied_args(model) && WrenCore._needs_copy_enzyme(typeof(arg))
             # checking against `_copied_args` helps us avoid testing args that are already
             # ruled out by dataflow analysis.
             push!(paths, (k,))

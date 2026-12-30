@@ -19,6 +19,9 @@ using Test
     @wren function wraps_arg(sub)
         a ~ sub
     end
+    @wren function wraps_tuple_arg(subs)
+        a ~ subs.sub
+    end
 
     n = 1000
     vm = VecModel(writes_arg(zeros(n), zeros(n)); lp_and_grad=AutoForwardDiff())
@@ -32,6 +35,10 @@ using Test
 
         outer = wraps_arg(writes_arg(zeros(n), zeros(n)))
         @test deepcopy(outer).args.sub.args.x !== outer.args.sub.args.x
+
+        outer = wraps_tuple_arg((; sub=writes_arg(zeros(n), zeros(n))))
+        @test deepcopy(outer).args.subs.sub.args.x !== outer.args.subs.sub.args.x
+
         conditioned_model = vm.model | (; x=zeros(n))
         @test conditioned(deepcopy(conditioned_model)).x !==
               conditioned(conditioned_model).x

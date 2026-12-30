@@ -57,10 +57,12 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
         enzyme_copy_argnames::Val=Val{sort(keys(args))}(),
         conditioned::NamedTuple=NamedTuple(),
         _unsafe_reuse_evaluation_fn::Union{Nothing,EvaluationFn}=nothing,
-        _unsafe_skip_dealias::Bool=false,
+        _unsafe_skip_copy_on_construction::Bool=false,
     )
         # Copy arguments upon model construction.
-        dealiased_args = _unsafe_skip_dealias ? args : map(_dealias, args)
+        copied_args =
+            _unsafe_skip_copy_on_construction ? args :
+            map(_copy_on_model_construction, args)
         # Regenerate the evaluation function if it wasn't provided.
         evaluation_fn = if _unsafe_reuse_evaluation_fn === nothing
             make_evaluation_fn(keys(args), stmts.stmts, mod)
@@ -68,13 +70,13 @@ struct Model{A<:NamedTuple,C<:NamedTuple,F,CA<:Val}
             _unsafe_reuse_evaluation_fn
         end
         return new{
-            typeof(dealiased_args),
+            typeof(copied_args),
             typeof(conditioned),
             typeof(evaluation_fn),
             typeof(enzyme_copy_argnames),
         }(
             name,
-            dealiased_args,
+            copied_args,
             stmts,
             mod,
             conditioned,
@@ -92,113 +94,6 @@ Return the model's statements as a `Vector`.
 _model_stmts(model::Model) = model.stmts.stmts
 
 """
-    _dealias
-
-Create a copy of a model argument that has the same contents, but avoids aliasing the user's
-data.
-
-This is called on model construction, as well as on model evaluation (unless the argument
-has been proven or annotated to not require copying). See [the docs](@ref enzyme-copyargs)
-for why this matters.
-"""
-function _dealias(v::SubArray{T}) where {T}
-    v = collect(v)  # Avoid copying the entire parent array.
-    return _can_shallow_copy_elements(T) ? v : deepcopy(v)
-end
-function _dealias(v::AbstractArray{T}) where {T}
-    return _can_shallow_copy_elements(T) ? copy(v) : deepcopy(v)
-end
-# For example, @NamedTuple{x::Union{Missing,Float64}} has an inline union field and
-# is not a bits type. It has no GC-managed references, so deepcopy is unnecessary.
-# Enzyme's reverse deepcopy rule does not support a Const input with a duplicated result.
-_can_shallow_copy_elements(::Type{T}) where {T} =
-    isbitstype(T) ||
-    (isconcretetype(T) && !ismutabletype(T) && Base.datatype_pointerfree(T))
-_dealias(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
-# Models contain `Module`s, which can't be deepcopied by default (see the
-# `Base.deepcopy_internal` method for `Model`). It is currently my belief that models
-# should be immutable (or at least pretend to be), and thus we should not need to deepcopy
-# models that are passed as arguments to models. However, this may need to be revisited.
-_dealias(model::Model) = model
-
-"""
-    _needs_copy(::Type{T})
-
-Whether a model argument of type `T` needs to be copied on every evaluation, assuming that
-the dataflow analysis (or the user) has not ruled it out. The only reason for these copies
-is to stop differentiable data being written into the model's arguments (see `_dealias`),
-so types that can't hold differentiable data, or that `_dealias` returns unchanged anyway,
-are never copied.
-
-Note that this is separate from the copy made when the model is constructed, which protects
-the user's data and always uses `_dealias`.
-"""
-_needs_copy(::Type{T}) where {T} = !isbitstype(T)
-# Integers can't hold differentiable data: writing a float into an integer array either
-# errors or creates a new array.
-_needs_copy(::Type{<:AbstractArray{<:Integer}}) = false
-_needs_copy(::Type{<:Model}) = false
-
-"""
-    _copied_args(::Model)
-
-Get the set of argument names that are marked for copying. NOTE: This is for internal use
-only. Be careful interpreting the results of this function! For example, even if
-`_copied_args(model)` returns a nonempty set, this does not mean that the model's arguments
-are actually copied. Outside of Enzyme contexts (i.e., in normal evaluation like
-`parameters(model)`, the copies are always disabled. This includes AD with non-Enzyme
-backends. And with Enzyme, it's very possible that [Wren's copy elision](@ref
-enzyme-copyargs) will prune this set of arguments down.
-"""
-_copied_args(::Model{A,C,F,Val{CA}}) where {A,C,F,CA} = CA
-
-"""
-    set_args_and_copied_arg_names(model::Model, args, copy_argnames)
-
-Update the `args` and `enzyme_copy_argnames` of a model. This reuses the evaluation
-function, so no new code is generated.
-
-The names are sorted so that the same set of arguments always gives the same type (as in the
-`@wren` macro).
-"""
-function _with_copied_args(model::Model, copy_argnames; args=model.args)
-    return Model(
-        model.name,
-        args,
-        model.stmts,
-        model.mod;
-        conditioned=model.conditioned,
-        enzyme_copy_argnames=Val(Tuple(sort!(collect(Symbol, copy_argnames)))),
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-    )
-end
-
-# The default `deepcopy` fails on models because the `mod` field is a `Module`. The module,
-# the evaluation function, and the statements never change, so they are shared; the
-# arguments and conditioned values are deepcopied. The constructor's `_dealias` step is
-# skipped so that the copied arguments stay the same objects as those in `stackdict` (e.g.
-# a `VecModel`'s log-density function refers to the model's arguments too).
-#
-# This is also used to give each thread its own model, so that evaluations on different
-# threads cannot write into each other's data. Outside Enzyme, evaluation does not copy
-# arguments (see `_maybe_dealias`).
-function Base.deepcopy_internal(model::Model, stackdict::IdDict)
-    haskey(stackdict, model) && return stackdict[model]::typeof(model)
-    copied = Model(
-        model.name,
-        Base.deepcopy_internal(model.args, stackdict),
-        model.stmts,
-        model.mod;
-        conditioned=Base.deepcopy_internal(model.conditioned, stackdict),
-        enzyme_copy_argnames=model.enzyme_copy_argnames,
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-        _unsafe_skip_dealias=true,
-    )
-    stackdict[model] = copied
-    return copied
-end
-
-"""
     EvalContext{Enzyme}
 
 Information about how a model is being evaluated. It is passed to the model's evaluation
@@ -206,32 +101,9 @@ function, and from there on to any submodels, so that they are evaluated in the 
 
 `EnzymeCopies` is a `Bool` that says whether we are running under Enzyme AD. In such a case,
 the arguments in the model's `enzyme_copy_argnames` should be copied on evaluation (see
-`_maybe_dealias`).
+`_maybe_copy_on_model_evaluation`).
 """
 struct EvalContext{Enzyme} end
-
-"""
-    _maybe_dealias(::EvalContext, ::Val{S}, ::Val{name}, v)
-
-Return `_dealias(v)` if the following all hold true:
-
-- `EvalContext` tells us that we are running under Enzyme AD, which is the only situation where
-  copies need to be made for correctness;
-- `name` is in `S`, the set of argument names which must be copied (`S` can be pruned either through
-  Wren's dataflow analysis, or by copy elision; and
-- `v` is a type that needs copying (see `_needs_copy`).
-
-Otherwise, returns `v`.
-
-The decision only depends on types, so should be resolvable at compile-time.
-
-Apparently, making this a generated function means that it's impossible for e.g. extensions
-to overload `_needs_copy`, as the generated function only has access to the methods of
-`_needs_copy` that were present at the compilation world age.
-"""
-@inline _maybe_dealias(::EvalContext{true}, ::Val{S}, ::Val{name}, v::V) where {S,name,V} =
-    (name in S && _needs_copy(V)) ? _dealias(v) : v
-@inline _maybe_dealias(::EvalContext{false}, ::Val, ::Val, v) = v
 
 function evaluation_fn_expr(
     argnames::Tuple{Vararg{Symbol}},
@@ -258,7 +130,7 @@ function evaluation_fn_expr(
                 $(k) = if $(haskey)($conditioned, $(QuoteNode(k)))
                     $(getproperty)($conditioned, $(QuoteNode(k)))
                 else
-                    $(WrenCore._maybe_dealias)(
+                    $(WrenCore._maybe_copy_on_model_evaluation)(
                         $ctx,
                         $enzyme_copy_argnames,
                         Val($(QuoteNode(k))),
