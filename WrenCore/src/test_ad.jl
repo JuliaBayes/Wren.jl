@@ -212,26 +212,31 @@ function test_ad(
     lp_expected, grad_expected = if reference isa WithExpectedResult
         reference.lp, reference.grad === nothing ? nothing : collect(reference.grad)
     else
-        # The expected lp is computed without any backend. This usually doesn't really
-        # need to be tested, except for Reactant where the computation graph is different.
-        no_ad_vecmodel = VecModel(
-            vecmodel.model,
-            nothing,
-            vecmodel.lp_function,
-            vecmodel.parameter_space,
-            vecmodel.vecinfo,
-            vecmodel.sample,
-        )
-        ref_vecmodel = VecModel(
-            vecmodel.model,
-            reference.adtype,
-            vecmodel.lp_function,
-            vecmodel.parameter_space,
-            vecmodel.vecinfo,
-            vecmodel.sample,
+        # Reuse the vecinfo and sample, so that both are evaluated at the same point.
+        ref_vecmodel = VecModel(;
+            model=vecmodel.model,
+            lp_function=vecmodel.lp_function,
+            parameter_space=vecmodel.parameter_space,
+            vecinfo=vecmodel.vecinfo,
+            accs=vecmodel.accs,
+            dimension=vecmodel.dimension,
+            sample=vecmodel.sample,
+            # The expected lp is computed without any backend. This usually doesn't really
+            # need to be tested, except for Reactant where the computation graph is different.
+            lp_prep=nothing,
+            lp_and_grad_prep=prep_lp_and_grad(
+                vecmodel.model,
+                reference.adtype,
+                true, # reduce_copies
+                vecmodel.sample,
+                vecmodel.lp_function,
+                vecmodel.parameter_space,
+                vecmodel.vecinfo,
+                vecmodel.accs,
+            ),
         )
         _, grad = lp_and_grad(ref_vecmodel, params)
-        lp(no_ad_vecmodel, params), collect(grad)
+        lp(ref_vecmodel, params), collect(grad)
     end
 
     lp_passed = _check_passed(lp_expected, lp_actual, atol, rtol)
