@@ -157,6 +157,18 @@ end
             @test last(lp_and_grad(vm, x)) ≈ μ - 3x
         end
         @test WrenCore._copied_args(model) == (:x, :μ)
+
+        @testset "submodel inside a tuple argument" begin
+            @wren function outer_tuple(nt)
+                values = b ~ nt.c[1]
+                @addloglikelihood -sum(abs2, values)
+            end
+            for child in (model, standalone)
+                vm = VecModel(outer_tuple((; c=(child,))), DEFAULT_AD)
+                @test WrenCore._copied_args(vm.model.args.nt.c[1]) == (:x,)
+                @test last(lp_and_grad(vm, x)) ≈ μ - 3x
+            end
+        end
     end
 end
 

@@ -1,6 +1,6 @@
 # 0.3.6
 
-Avoid copying the whole parent array of views inside `Tuple` or `NamedTuple` model arguments, e.g. when passing a parameter to a submodel. Fields of such arguments are now copied separately, so aliasing between them is not preserved. (#496)
+Avoid copying the whole parent array of views inside `Tuple` or `NamedTuple` model arguments, e.g. when passing a parameter to a submodel. Fields of such arguments are now copied separately, so aliasing between them is not preserved. `reduce_copies` and per-thread model copies now also handle submodels passed inside `Tuple` or `NamedTuple` arguments. (#496)
 
 # 0.3.5
 

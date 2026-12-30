@@ -266,8 +266,7 @@ end
 # A child may have been reduced in isolation, where its return value does not contribute
 # to the gradient. Start from the dataflow analysis again when embedding it in a parent.
 function _copy_reference(model::Model, names=_copied_args(model))
-    args = map(model.args) do arg
-        arg isa Model || return arg
+    args = _map_models(model.args) do arg
         argnames = Set{Symbol}(keys(arg.args))
         _, candidates = get_required_syms_and_args(_model_stmts(arg), argnames)
         return _copy_reference(arg, candidates)
@@ -288,15 +287,25 @@ function _reduce_copies(passes, model::Model, removed, prefix="")
         end
     end
 
-    args = model.args
-    for (k, child) in pairs(args)
-        child isa Model || continue
-        reduced = _reduce_copies(child, removed, string(prefix, k, ".")) do trial
-            passes(_with_copied_args(model, names; args=Base.setindex(args, trial, k)))
-        end
-        args = Base.setindex(args, reduced, k)
+    args = _reduce_arg(model.args, removed, prefix) do trial
+        passes(_with_copied_args(model, names; args=trial))
     end
     return _with_copied_args(model, names; args)
+end
+
+# Reduce the copies of every model in a model argument, looking inside `Tuple`s and
+# `NamedTuple`s (`model.args` included), in the same way as `_map_models`.
+_reduce_arg(passes, arg, removed, prefix) = arg
+_reduce_arg(passes, child::Model, removed, prefix) =
+    _reduce_copies(passes, child, removed, prefix)
+function _reduce_arg(passes, arg::Union{Tuple,NamedTuple}, removed, prefix)
+    for k in keys(arg)
+        reduced = _reduce_arg(arg[k], removed, string(prefix, k, ".")) do trial
+            passes(Base.setindex(arg, trial, k))
+        end
+        arg = Base.setindex(arg, reduced, k)
+    end
+    return arg
 end
 
 """
@@ -342,7 +351,7 @@ function reduce_copies(
         return lp, collect(grad)
     end
 
-    reference = any(arg -> arg isa Model, model.args) ? _copy_reference(model) : model
+    reference = _copy_reference(model)
     ref_vecmodel = VecModel(
         reference,
         adtype;
