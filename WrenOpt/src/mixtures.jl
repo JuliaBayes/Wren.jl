@@ -38,7 +38,19 @@ function mixture_weights(A, words, levels)
     for t in axes(words, 2)
         (; source, weight) = levels[t]
         terms = A[words[:, t], :]
+        if eltype(terms)!==T
+            terms=T.(terms)
+        end
         scale = maximum(terms; dims=2)
+        # The reciprocal of a positive subnormal maximum can overflow
+        # in a derivative even when the log likelihood has a finite slope.
+        if WD.within_compile() || any(<(sqrt(floatmin(Float64))), scale)
+            lift=ifelse.(scale .< sqrt(floatmin(Float64)), 0x1p600, 1.0)
+            terms=terms .* lift
+            # A forward tangent also has to fit before weighting by α.
+            scale=max.(maximum(terms; dims=2), floatmin(Float64) .* lift)
+            score-=sum(log, lift)
+        end
         score += sum(log, scale)
         terms = terms ./ ifelse.(iszero.(scale), one(eltype(terms)), scale)
         if WD.within_compile()
@@ -145,20 +157,22 @@ end
 function restore(original, conditional::MixtureConditional, rng, values)
     (; θ, φ, α, levels, short, keep, m) = conditional.data
     A = retained_value(values, φ)
-    B = Matrix{Float64}(undef, length(α), m)
-    isempty(keep) || (B[:, keep] = retained_value(values, θ))
+    # The simplex support tolerance depends on the precision of the draw.
+    retained=isempty(keep) ? nothing : retained_value(values, θ)
+    T=retained===nothing ? Float64 : float(eltype(retained))
+    B = Matrix{T}(undef, length(α), m)
+    isempty(keep) || (B[:, keep] = retained)
     for batch in short
         p, _ = mixture_weights(A, batch.words, levels)
         for (i, j) in pairs(batch.ids)
             t = size(batch.words, 2)
             if t==0
-                law = WD.Dirichlet(α)
-            else
-                weights = p[i, :]
-                col = Int(rand(rng, WD.Categorical(weights ./ sum(weights))))
-                law = WD.Dirichlet(α+levels[t].counts[:, col])
+                B[:, j]=mixture_simplex!(rng, copy(α))
+                continue
             end
-            B[:, j] = rand(rng, law)
+            weights = p[i, :]
+            col = Int(rand(rng, WD.Categorical(weights ./ sum(weights))))
+            B[:, j] = rand(rng, WD.Dirichlet(α+levels[t].counts[:, col]))
         end
     end
     full = WrenCore.VarNamedTuple(; φ=>A, θ=>B)

@@ -93,7 +93,11 @@ end
 
 # For more than two topics use orthogonal log ratios. The determinant
 # of the map to reference logits is 1+(k-1)c per word.
-word_logits(z, c) = vcat(z, -c .* sum(z; dims=1))
+function word_logits(z, c)
+    # Match the accumulation precision in word_score before the last logit.
+    T=promote_type(eltype(z), typeof(c))
+    return vcat(z, -c .* sum(x->convert(T, x), z; dims=1))
+end
 
 @inline function word_mass(R, j, a::NTuple{K}) where {K}
     p = R[1, j]*a[1]

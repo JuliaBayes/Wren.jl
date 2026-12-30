@@ -110,6 +110,22 @@ end
     expected=log(evidence(y[1:3]))+sum(log, (A*θ)[y[4:9]])+log(evidence(y[10:13]))
     @test loglikelihood(reduced, point) ≈ expected
     @test restore(Xoshiro(2), point)[@vn(θ)][:, 2] == vec(θ)
+    # A valid Float32 column can miss the Float64 support tolerance.
+    f32=reshape(Float32[0.1, 0.9], 2, 1)
+    draw=restore(Xoshiro(2), VarNamedTuple(; φ=A, θ=f32))
+    @test draw[@vn(θ)][:, 2] == vec(f32)
+    @test isfinite(logjoint(m, draw))
+    # No observation lifts either shape away from zero in the empty column.
+    empty_doc=mixed_documents(ones(Int, 12), repeat(1:2; inner=6), [1e-310, 2e-310])
+    _, sample=marginalize(empty_doc)
+    kept=VarNamedTuple(; φ=A, θ=fill(0.5, 2, 2))
+    @test sum(sample(Xoshiro(4), kept)[@vn(θ)][:, 3]) ≈ 1
+
+    # A subnormal probability may still have a finite log derivative.
+    singleton, _=marginalize(mixed_documents([1, 2, 2], [1, 2, 3], ones(2)), :θ)
+    score(x) = loglikelihood(singleton, VarNamedTuple(; φ=[x 5e-309; 1-x 1.0]))
+    @test ForwardDiff.derivative(score, 4e-309) ≈ inv(9e-309)
+
     ref=VecModel(reduced, AutoForwardDiff(); latent_source=FromValues(point))
     check_gradient(VecModel(reduced, DEFAULT_AD), ref, ref.sample)
     rare=VarNamedTuple(; φ=[1.0e-200 1.0e-200; 1.0 1.0], θ)

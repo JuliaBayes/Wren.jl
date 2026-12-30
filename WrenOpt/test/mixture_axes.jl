@@ -55,6 +55,11 @@ import FlexiChains
     reduced, reconstruct = marginalize(three)
     p3, _ = check_axes(a, three, reduced)
     @test size(reconstruct(Xoshiro(42), p3)[@vn(φ)]) == (length(β), 3)
+    # Two distinct ratios can have equal sums at lower precision.
+    z=repeat(Float32[-1e8, 0, -1e8, 1], length(β)÷2)
+    restored_topics(T) = reconstruct(Xoshiro(42), VarNamedTuple(; φ=T.(z), θ=zeros(T, 6)))
+    @test restored_topics(Float32)[@vn(φ)] ≈ restored_topics(Float64)[@vn(φ)]
+
     check_marginal(reduced)
 
     at(T) = VarNamedTuple(; φ=zeros(T, length(β)), θ=fill(T(-30), 4))
