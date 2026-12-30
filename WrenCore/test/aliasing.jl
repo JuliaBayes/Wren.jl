@@ -9,15 +9,23 @@ using Chairmarks
 using Test
 using Random: Xoshiro
 
+# Submodels need to be defined at top level so that they're visible.
+@wren function takes_namedtuple(p)
+    @addloglikelihood -p.b * sum(abs2, p.a)
+end
+@wren function passes_namedtuple()
+    x ~ MvNormal(zeros(3), I)
+    s ~ takes_namedtuple((a=view(x, 1:2), b=x[3]))
+end
 
 @testset "aliasing.jl" begin
-    @testset "type stability of _copy_on_model_evaluation" begin
-        @inferred WrenCore._copy_on_model_evaluation(1)
-        @inferred WrenCore._copy_on_model_evaluation(:hello)
-        @inferred WrenCore._copy_on_model_evaluation("hello")
-        @inferred WrenCore._copy_on_model_evaluation(randn(10))
-        @inferred WrenCore._copy_on_model_evaluation(view(randn(10), 1:5))
-        @inferred WrenCore._copy_on_model_evaluation(view(fill("hi", 10), 1:5))
+    @testset "type stability of _copy_on_model_evaluation_enzyme" begin
+        @inferred WrenCore._copy_on_model_evaluation_enzyme(1)
+        @inferred WrenCore._copy_on_model_evaluation_enzyme(:hello)
+        @inferred WrenCore._copy_on_model_evaluation_enzyme("hello")
+        @inferred WrenCore._copy_on_model_evaluation_enzyme(randn(10))
+        @inferred WrenCore._copy_on_model_evaluation_enzyme(view(randn(10), 1:5))
+        @inferred WrenCore._copy_on_model_evaluation_enzyme(view(fill("hi", 10), 1:5))
     end
 
     @testset "model construction copies args" begin
@@ -210,6 +218,12 @@ using Random: Xoshiro
         vm_fd = VecModel(model, AutoForwardDiff())
         params = vector_parameters(vm_enzyme)
         @test lp_and_grad(vm_enzyme, params)[2] ≈ lp_and_grad(vm_fd, params)[2]
+    end
+
+    @testset "Enzyme gradient with a NamedTuple submodel argument" begin
+        adtype = AutoEnzyme(; mode=Reverse)
+        reference = WithBackend(AutoForwardDiff())
+        @test test_ad(passes_namedtuple(), adtype; reference) isa Any
     end
 
     @testset "only arguments that can hold differentiable data are copied" begin

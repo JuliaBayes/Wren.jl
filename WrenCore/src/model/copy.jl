@@ -27,8 +27,8 @@ _can_shallow_copy_elements(::Type{T}) where {T} =
 Copy a model argument when the model is constructed, so that evaluating the model does not
 modify the user's data.
 
-Unlike `_copy_on_model_evaluation`, this preserves the type of the argument, so that for
-example a `PDMat` keeps its cached Cholesky factor. The exception is views, which are
+Unlike `_copy_on_model_evaluation_enzyme`, this preserves the type of the argument, so that
+for example a `PDMat` keeps its cached Cholesky factor. The exception is views, which are
 collected into a new array to avoid copying the entire parent array.
 """
 _copy_on_model_construction(v) = deepcopy(v)
@@ -44,7 +44,7 @@ _copy_on_model_construction(v::Union{Tuple,NamedTuple}) =
 _copy_on_model_construction(model::Model) = model
 
 """
-    _copy_on_model_evaluation(v)
+    _copy_on_model_evaluation_enzyme(v)
 
 Create a copy of a model argument that has the same contents, but avoids aliasing the
 model's own copy of it.
@@ -53,52 +53,57 @@ This is called on model evaluation under Enzyme, unless the argument has been pr
 annotated to not require copying (see `_maybe_copy_on_model_evaluation`). See [the
 docs](@ref enzyme-copyargs) for why this matters.
 """
-_copy_on_model_evaluation(v) = deepcopy(v)
-_copy_on_model_evaluation(v::AbstractArray) = _copy_array(v)
+_copy_on_model_evaluation_enzyme(v) = deepcopy(v)
+_copy_on_model_evaluation_enzyme(v::AbstractArray) = _copy_array(v)
+# Structs are not copied field by field like this: copying a field can change its type, and
+# then there is no general way to rebuild the struct.
+_copy_on_model_evaluation_enzyme(v::Union{Tuple,NamedTuple}) =
+    map(_copy_on_model_evaluation_enzyme, v)
 
 """
-    _needs_copy(::Type{T})
+    _needs_copy_enzyme(::Type{T})
 
-Whether a model argument of type `T` needs to be copied on every evaluation, assuming that
-the dataflow analysis (or the user) has not ruled it out. The only reason for these copies
-is to stop differentiable data being written into the model's arguments (see
-`_copy_on_model_evaluation`), so types that can't hold differentiable data are never copied.
-Neither are models (see `_copy_on_model_construction`).
+Whether a model argument of type `T` needs to be copied on every evaluation under Enzyme
+differentiation, assuming that the dataflow analysis (or the user) has not ruled it out. The
+only reason for these copies is to stop differentiable data being written into the model's
+arguments (see `_copy_on_model_evaluation_enzyme`), so types that can't hold differentiable
+data are never copied. Neither are models (see `_copy_on_model_construction`).
 
 Note that this is separate from the copy made when the model is constructed, which protects
 the user's data (see `_copy_on_model_construction`).
 """
-_needs_copy(::Type{T}) where {T} = !isbitstype(T)
+_needs_copy_enzyme(::Type{T}) where {T} = !isbitstype(T)
 # Integers can't hold differentiable data: writing a float into an integer array either
 # errors or creates a new array.
-_needs_copy(::Type{<:AbstractArray{<:Integer}}) = false
-_needs_copy(::Type{<:Model}) = false
+_needs_copy_enzyme(::Type{<:AbstractArray{<:Integer}}) = false
+_needs_copy_enzyme(::Type{<:Model}) = false
 
 """
     _maybe_copy_on_model_evaluation(::EvalContext, ::Val{S}, ::Val{name}, v)
 
-Return `_copy_on_model_evaluation(v)` if the following all hold true:
+Return `_copy_on_model_evaluation_enzyme(v)` if the following all hold true:
 
 - `EvalContext` tells us that we are running under Enzyme AD, which is the only situation where
   copies need to be made for correctness;
-- `name` is in `S`, the set of argument names which must be copied (`S` can be pruned either through
-  Wren's dataflow analysis, or by [`reduce_copies`](@ref)); and
-- `v` is a type that needs copying (see `_needs_copy`).
+- `name` is in `S`, the set of argument names which must be copied (`S` can be pruned either
+  through Wren's dataflow analysis, or by [`reduce_copies`](@ref)); and
+- `v` is a type that needs copying (see `_needs_copy_enzyme`).
 
 Otherwise, returns `v`.
 
 The decision only depends on types, so should be resolvable at compile-time.
 
 Apparently, making this a generated function means that it's impossible for e.g. extensions
-to overload `_needs_copy`, as the generated function only has access to the methods of
-`_needs_copy` that were present at the compilation world age.
+to overload `_needs_copy_enzyme`, as the generated function only has access to the methods of
+`_needs_copy_enzyme` that were present at the compilation world age.
 """
 @inline _maybe_copy_on_model_evaluation(
     ::EvalContext{true},
     ::Val{S},
     ::Val{name},
     v::V,
-) where {S,name,V} = (name in S && _needs_copy(V)) ? _copy_on_model_evaluation(v) : v
+) where {S,name,V} =
+    (name in S && _needs_copy_enzyme(V)) ? _copy_on_model_evaluation_enzyme(v) : v
 @inline _maybe_copy_on_model_evaluation(::EvalContext{false}, ::Val, ::Val, v) = v
 
 """
