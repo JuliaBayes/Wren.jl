@@ -25,11 +25,7 @@ Random.rand(rng::LogisticUniform{T}, ::Type{T}) where {T} = rng.value
     end
 end
 
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 test_dist(
     "Logistic",

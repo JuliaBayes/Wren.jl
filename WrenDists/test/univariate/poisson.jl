@@ -9,12 +9,7 @@ using Enzyme
 using Plaice
 using Test
 using Random: Xoshiro
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 test_dist(
     "Poisson",
@@ -168,7 +163,7 @@ end
         for x in points
             @test logdensityof(d, x) == sum(logdensityof.(scalar.(rates), x))
         end
-        RUN_REACTANT && WrenDists.test_dist_reactant(d, points)
+        WrenDists.test_dist_reactant(d, points)
     end
 end
 

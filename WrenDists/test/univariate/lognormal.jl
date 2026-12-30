@@ -10,12 +10,7 @@ using Plaice
 using Random: Xoshiro
 using Test
 using FillArrays: Fill
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 sample_lognormal(s, rng) = rand(rng, WrenDists.BatchedLogNormal(zero(s), s))
 sum_lognormal(s, rng=Xoshiro(8675309)) = sum(sample_lognormal(s, rng))
@@ -31,14 +26,12 @@ sum_lognormal(s, rng=Xoshiro(8675309)) = sum(sample_lognormal(s, rng))
     f(p, x) = logdensityof(WrenDists.BatchedLogNormal(p, p), x)
     @test first(Enzyme.gradient(Enzyme.Reverse, f, Float32[1], Enzyme.Const(points[2]))) ==
           [0]
-    @static if RUN_REACTANT
-        WrenDists.test_dist_reactant(d, Float32[0, -1])
-        WrenDists.test_dist_reactant(batch, points)
-        p, x = Reactant.to_rarray.((Float32[1], points[2]))
-        grad(p, x) = Enzyme.gradient(Enzyme.Reverse, f, p, Enzyme.Const(x))[1]
-        compiled = Reactant.@compile grad(p, x)
-        @test Array(compiled(p, x)) == [0]
-    end
+    WrenDists.test_dist_reactant(d, Float32[0, -1])
+    WrenDists.test_dist_reactant(batch, points)
+    p, x = Reactant.to_rarray.((Float32[1], points[2]))
+    grad(p, x) = Enzyme.gradient(Enzyme.Reverse, f, p, Enzyme.Const(x))[1]
+    compiled = Reactant.@compile grad(p, x)
+    @test Array(compiled(p, x)) == [0]
 end
 
 test_dist(
@@ -77,18 +70,16 @@ test_dist(
 end
 
 @testset "BatchedLogNormal compiled sampling" begin
-    @static if RUN_REACTANT
-        sample_and_gradient(s, rng) = (
-            sample_lognormal(s, copy(rng)),
-            first(Enzyme.gradient(Reverse, sum_lognormal, s, Const(copy(rng)))),
-        )
-        sigma = Reactant.to_rarray(fill(0.7f0, 8))
-        rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[8675309, 0]))
-        compiled = Reactant.@compile sample_and_gradient(sigma, rng)
-        sample, gradient = compiled(sigma, rng)
-        x = Array(sample)
-        @test Array(gradient) ≈ x .* log.(x) ./ 0.7f0
-    end
+    sample_and_gradient(s, rng) = (
+        sample_lognormal(s, copy(rng)),
+        first(Enzyme.gradient(Reverse, sum_lognormal, s, Const(copy(rng)))),
+    )
+    sigma = Reactant.to_rarray(fill(0.7f0, 8))
+    rng = Reactant.ReactantRNG(Reactant.to_rarray(UInt64[8675309, 0]))
+    compiled = Reactant.@compile sample_and_gradient(sigma, rng)
+    sample, gradient = compiled(sigma, rng)
+    x = Array(sample)
+    @test Array(gradient) ≈ x .* log.(x) ./ 0.7f0
 end
 
 @test logdensityof(WrenDists.BatchedLogNormal(Float64[], Fill(-1.0, 0)), Float64[]) == 0.0

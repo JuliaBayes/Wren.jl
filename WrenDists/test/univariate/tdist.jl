@@ -10,12 +10,7 @@ using Plaice
 using Test
 using FillArrays
 using Random: Xoshiro
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 @testset "TDist typed defaults" begin
     d = WrenDists.TDist(4.0f0)
@@ -52,16 +47,14 @@ end
         @test only(DI.gradient(nu_tie_score, adtype, [1.0])) ≈ log(2) / 2
         @test only(DI.gradient(nu_score, adtype, [1e-300])) ≈ 1e300
     end
-    @static if RUN_REACTANT
-        d = WrenDists.TDist(1.0f0)
-        WrenDists.test_dist_reactant(d, Float32[2*sqrt(floatmax(Float32)), Inf])
-        g(ν, x) = logdensityof(WrenDists.TDist(ν), x)
-        gradient(ν, x) = Enzyme.gradient(Reverse, g, ν, x)
-        ν = Reactant.to_rarray(1.0f0; track_numbers=true)
-        x = Reactant.to_rarray(1.0f0; track_numbers=true)
-        compiled = Reactant.@compile gradient(ν, x)
-        @test collect(Float32.(compiled(ν, x))) ≈ [log(2.0f0) / 2, -1.0f0]
-    end
+    d = WrenDists.TDist(1.0f0)
+    WrenDists.test_dist_reactant(d, Float32[2*sqrt(floatmax(Float32)), Inf])
+    g(ν, x) = logdensityof(WrenDists.TDist(ν), x)
+    gradient(ν, x) = Enzyme.gradient(Reverse, g, ν, x)
+    ν = Reactant.to_rarray(1.0f0; track_numbers=true)
+    x = Reactant.to_rarray(1.0f0; track_numbers=true)
+    compiled = Reactant.@compile gradient(ν, x)
+    @test collect(Float32.(compiled(ν, x))) ≈ [log(2.0f0) / 2, -1.0f0]
 end
 
 test_dist(

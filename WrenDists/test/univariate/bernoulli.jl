@@ -7,13 +7,8 @@ using ReverseDiff
 using Mooncake
 using Enzyme
 using Plaice
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 @testset "BatchedBernoulli support" begin
     d = WrenDists.BatchedBernoulli(Float32[0, 1])
@@ -26,14 +21,12 @@ end
     for (_, adtype) in Base.get_extension(WrenDists, :WrenDistsTestUtils).TESTED_ADTYPES
         @test last(DI.value_and_gradient(f, adtype, d.p, DI.Constant(points[1]))) ≈ [-1, 1]
     end
-    @static if RUN_REACTANT
-        WrenDists.test_dist_reactant(d, points)
-        WrenDists.test_dist_reactant(interior, [[0.0, 1.0], [2.0, 1.0]])
-        p, x = Reactant.to_rarray.((d.p, points[1]))
-        grad(p, x) = Enzyme.gradient(Enzyme.Reverse, f, p, Enzyme.Const(x))[1]
-        compiled = Reactant.@compile grad(p, x)
-        @test Array(compiled(p, x)) ≈ [-1, 1]
-    end
+    WrenDists.test_dist_reactant(d, points)
+    WrenDists.test_dist_reactant(interior, [[0.0, 1.0], [2.0, 1.0]])
+    p, x = Reactant.to_rarray.((d.p, points[1]))
+    grad(p, x) = Enzyme.gradient(Enzyme.Reverse, f, p, Enzyme.Const(x))[1]
+    compiled = Reactant.@compile grad(p, x)
+    @test Array(compiled(p, x)) ≈ [-1, 1]
 end
 
 test_dist(
@@ -116,38 +109,36 @@ end
     end
 end
 
-@static if RUN_REACTANT
-    @testset "BatchedBernoulliLogit compiled tails" begin
-        f(η, x) = logdensityof(WrenDists.BatchedBernoulliLogit(η), x)
-        grad(η, x) = Enzyme.gradient(Enzyme.Reverse, f, η, Enzyme.Const(x))[1]
-        η, x = Reactant.to_rarray.(([40.0, -50.0], [1, 0]))
-        compiled_value = Reactant.@compile f(η, x)
-        compiled_grad = Reactant.@compile grad(η, x)
-        for logits in ([40.0, -50.0], [-40.0, 50.0], [0.0, 0.0])
-            η = Reactant.to_rarray(logits)
-            expected = [
-                exp(-logits[1]) / (1 + exp(-logits[1])),
-                -exp(logits[2]) / (1 + exp(logits[2])),
-            ]
-            @test Float64(compiled_value(η, x)) ≈ f(logits, [1, 0]) rtol = 1e-12 atol = 0
-            @test Array(compiled_grad(η, x)) ≈ expected rtol = 1e-12 atol = 0
-        end
+@testset "BatchedBernoulliLogit compiled tails" begin
+    f(η, x) = logdensityof(WrenDists.BatchedBernoulliLogit(η), x)
+    grad(η, x) = Enzyme.gradient(Enzyme.Reverse, f, η, Enzyme.Const(x))[1]
+    η, x = Reactant.to_rarray.(([40.0, -50.0], [1, 0]))
+    compiled_value = Reactant.@compile f(η, x)
+    compiled_grad = Reactant.@compile grad(η, x)
+    for logits in ([40.0, -50.0], [-40.0, 50.0], [0.0, 0.0])
+        η = Reactant.to_rarray(logits)
+        expected = [
+            exp(-logits[1]) / (1 + exp(-logits[1])),
+            -exp(logits[2]) / (1 + exp(logits[2])),
+        ]
+        @test Float64(compiled_value(η, x)) ≈ f(logits, [1, 0]) rtol = 1e-12 atol = 0
+        @test Array(compiled_grad(η, x)) ≈ expected rtol = 1e-12 atol = 0
     end
+end
 
-    @testset "BatchedBernoulliLogit compiled promotion" begin
-        # The compiled path promotes like the native one: integer logits work, and
-        # Float32 logits with Float64 outcomes give a Float64 result.
-        for (logits, x) in (
-            ([2, -1, 0], [1.0, 0.0, 1.0]),
-            (Float32[40, -50], [1.0, 0.0]),
-            ([40.0, -50.0, 0.0], [1.0, 0.0, 2.0]),
-        )
-            d = WrenDists.BatchedBernoulliLogit(logits)
-            native = logdensityof(d, x)
-            d_ra, x_ra = Reactant.to_rarray(d), Reactant.to_rarray(x)
-            compiled = Reactant.@jit logdensityof(d_ra, x_ra)
-            @test Reactant.unwrapped_eltype(compiled) == typeof(native)
-            @test typeof(native)(compiled) ≈ native rtol = 1e-12 atol = 0
-        end
+@testset "BatchedBernoulliLogit compiled promotion" begin
+    # The compiled path promotes like the native one: integer logits work, and
+    # Float32 logits with Float64 outcomes give a Float64 result.
+    for (logits, x) in (
+        ([2, -1, 0], [1.0, 0.0, 1.0]),
+        (Float32[40, -50], [1.0, 0.0]),
+        ([40.0, -50.0, 0.0], [1.0, 0.0, 2.0]),
+    )
+        d = WrenDists.BatchedBernoulliLogit(logits)
+        native = logdensityof(d, x)
+        d_ra, x_ra = Reactant.to_rarray(d), Reactant.to_rarray(x)
+        compiled = Reactant.@jit logdensityof(d_ra, x_ra)
+        @test Reactant.unwrapped_eltype(compiled) == typeof(native)
+        @test typeof(native)(compiled) ≈ native rtol = 1e-12 atol = 0
     end
 end

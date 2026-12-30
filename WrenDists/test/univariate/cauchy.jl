@@ -7,13 +7,8 @@ using ReverseDiff
 using Mooncake
 using Enzyme
 using Plaice
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 test_dist(
     "Cauchy",
