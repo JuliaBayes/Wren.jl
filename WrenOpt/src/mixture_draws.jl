@@ -109,9 +109,7 @@ function mixture_simplex!(rng, d)
     if minimum(d)<1
         s=sqrt(floatmin(Float64))
         for i in eachindex(d)
-            a=d[i]
-            d[i]=a<1 ? s*log(proposal_gamma(rng, a+1))+(s/a)*log1p(-rand(rng)) :
-                 s*log(proposal_gamma(rng, a))
+            d[i]=log_gamma_draw(rng, d[i], s)
         end
         d .= exp.((d .- maximum(d)) ./ s)
     else

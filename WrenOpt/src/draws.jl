@@ -305,9 +305,8 @@ end
 
 # Rejection probabilities can be far below unit Float64 spacing.
 # Enter the bottom dyadic interval again with an independent uniform.
-function log_uniform(rng)
+function log_uniform(rng, u=rand(rng))
     shift=0.0
-    u=rand(rng)
     while u<0x1p-16
         u=rand(rng)
         shift-=16log(2.0)
@@ -325,16 +324,31 @@ end
 # evaluator, so we can sample the unit-rate Gamma by Marsaglia and Tsang
 # instead of inverting its CDF. Here t is the log of the cubic transform.
 function proposal_gamma(rng, a)
-    a < 1 && return rand(rng, WD.Gamma(a, 1.0))
+    a == 1 && return -log_uniform(rng)
+    a == 0.5 && return abs2(randn(rng))/2
+    a < 1 && return a > 0 ? exp(log_gamma_draw(rng, a)) : rand(rng, WD.Gamma(a, 1.0))
     d = a-1/3
     c = inv(3sqrt(d))
     for _ in 1:10000
         x = randn(rng)
-        c*x > -1 || continue
-        t = 3log1p(c*x)
-        log_uniform(rng) <= x^2/2 + d*(t-expm1(t)) && return d*exp(t)
+        s = c*x
+        s > -1 || continue
+        # The log acceptance is -3d times the integral of t³/(1+t)
+        # from 0 to s. Bound the denominator below and use exp(-b) ≥ 1-b.
+        # Reuse the same uniform if this bound cannot decide.
+        u = rand(rng)
+        u>=0x1p-16 && (1-u)*(108d)*min(1.0, 1+s) >= x^4 && return d*(1+s)^3
+        t = 3log1p(s)
+        log_uniform(rng, u) <= x^2/2 + d*(t-expm1(t)) && return d*exp(t)
     end
     error("Gamma proposal failed to accept a draw")
+end
+
+# A unit-rate Gamma of shape a < 1 is Gamma(a+1) times U^(1/a).
+# Scale the logarithms before dividing when normalizing tiny masses.
+function log_gamma_draw(rng, a, scale=1.0)
+    a>=1 && return scale*log(proposal_gamma(rng, a))
+    return scale*log(proposal_gamma(rng, a+1))+(scale/a)*log_uniform(rng)
 end
 
 proposal_variance(rng, law::WD.InverseGamma) = law.θ / proposal_gamma(rng, law.α)

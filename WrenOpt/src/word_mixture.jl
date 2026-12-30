@@ -226,10 +226,7 @@ function restore(original, conditional::WordConditional, rng, values)
     X = reshape(x, :, k)
     # Independent Gamma word masses restore the topic totals. Use
     # logarithms so even a topic with all odds below floatmin survives.
-    h = map(totals) do a
-        a < 1 ? log(proposal_gamma(rng, a+1)) + log1p(-rand(rng))/a :
-        log(proposal_gamma(rng, a))
-    end
+    h = log_gamma_draw.(Ref(rng), totals)
     U = log_columns(word_logits(reshape(z, k-1, :), c))
     Y = h .+ transpose(U)
     top = maximum(Y; dims=1)
