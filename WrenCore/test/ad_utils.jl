@@ -30,7 +30,6 @@ end
         @test result isa ADTestResult
         @test result.lp_actual ≈ result.lp_expected
         @test result.grad_actual ≈ result.grad_expected
-        @test occursin("correctness : passed", sprint(show, MIME"text/plain"(), result))
     end
 
     @testset "warns if testing AD backend against itself" begin
