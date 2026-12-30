@@ -657,6 +657,20 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         L = cholesky(Symmetric(K+r^2*I)).L
         @test loglikelihood(part.model, point) ≈ logdensityof(MvNormalScale(zeros(4), L), y)
         check_marginal(part.model; point=log.([q, r]))
+        single = marginalize(noisy_walk(y[1:1]), :step)
+        @test loglikelihood(single.model, point) ≈
+              logdensityof(Normal(0.0, hypot(q, r)), y[1])
+        for unit in (1e-200, 1e200)
+            scaled = marginalize(noisy_walk(unit .* y), :step)
+            p = VarNamedTuple(q=q*unit, r=r*unit)
+            @test loglikelihood(scaled.model, p) ≈
+                  loglikelihood(part.model, point) - length(y)*log(unit)
+        end
+        # The increment variance enters quadratically, so its score has
+        # zero slope at q = 0 even for a nonzero first observation.
+        @test ForwardDiff.derivative(0.0) do x
+            loglikelihood(part.model, VarNamedTuple(q=x, r=r))
+        end == 0.0
         # In reverse time a dense Cholesky draw uses the same independent
         # normals as backward sampling from the scalar filters.
         A = K/(K+r^2*I)

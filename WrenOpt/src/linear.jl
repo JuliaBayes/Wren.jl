@@ -4,8 +4,9 @@ function walk_update(scope, prior, steps, y, r)
     prior.D === WD.Normal &&
     prior.shape == size(y) &&
     y isa Vector{Float64} &&
-    all(isfinite, y) &&
     (r isa Real || sampled_scale(scope, r)) || return nothing
+    peak = maximum(abs, y; init=0.0)
+    isfinite(peak) || return nothing
     args = prior.rhs.args
     length(args) <= 3 || return nothing
     length(args) > 1 && fixed(scope, args[2]) != 0 && return nothing
@@ -21,15 +22,55 @@ function walk_update(scope, prior, steps, y, r)
         q = a === prior.site.lhs ? b : a
     end
     sampled_scale(scope, q) || positive_scale(fixed(scope, q)) || return nothing
+    # In the fast solve, prefix sums can reach n times the peak before
+    # scaling. Keep the per-reading normalization for extreme magnitudes.
+    safe = 4sqrt(floatmin(Float64)) <= peak <= sqrt(floatmax(Float64))/(4*length(y))
+    evidence = safe ? walk_evidence : walk_filter
     return (;
         law=:($SmoothedSteps($(QuoteNode(y)), $q, $r, $scale)),
-        evidence=:($walk_evidence($(QuoteNode(y)), $q, $r)),
+        evidence=:($evidence($(QuoteNode(y)), $q, $r)),
     )
+end
+
+# q and r are in units of their maximum. With this choice of h,
+# u = (r/h)^2 and v = q/h sum to one. Compute the smaller directly.
+function walk_coefficients(q, r)
+    h = q/2 + sqrt((q/2)^2 + r^2)
+    u, v = (r/h)^2, q/h
+    return q > r ? (h, u, 1-u) : (h, 1-v, v)
+end
+
+# Let S shift the series down one row. After first differences and
+# division by scale*h, the covariance is R*R' - u*v*e₁*e₁' with
+# R = I-u*S. The triangular solve has constant coefficients. One
+# rank-one correction accounts for the known starting value.
+function walk_evidence(y, q, r)
+    # Near q = 0 the derivative cancels against the initial correction.
+    if WD.within_compile() || q <= sqrt(eps(Float64))*r
+        return walk_filter(y, q, r)
+    end
+    n = length(y)
+    scale = max(q, r)
+    h, u, v = walk_coefficients(q/scale, r/scale)
+    front = back = ss = zero(h)
+    for i in eachindex(y)
+        x = y[i]
+        d = muladd(-v, back, x)
+        ss = muladd(d, d, ss)
+        back = muladd(u, back, x)
+        front = muladd(u, front, y[n+1-i])
+    end
+    # dot(R⁻¹e₁, d) = (front + u^n * back)/(1+u).
+    p = u^n
+    t = u*p^2
+    ss += u*v/((1+u)*(1+t)) * abs2(front+p*back)
+    logdet = 2n*(log(scale)+log(h)) + log1p((t-u)/(1+u))
+    return -(n*WD.log2π + logdet + ((ss/h^2)/scale)/scale)/2
 end
 
 # Normalize both variances before squaring. The posterior variance after a
 # measurement is r² times the Kalman gain, so the carry is dimensionless.
-function walk_evidence(y, q, r)
+function walk_filter(y, q, r)
     scale = max(q, r)
     a, b = abs2(q/scale), abs2(r/scale)
     m, gain, total = zero(a), zero(a), zero(a)
