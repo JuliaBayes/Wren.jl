@@ -195,7 +195,7 @@ function _nuts_chain(
                   DynamicHMC.default_warmup_stages(; stepsize_search=nothing),
     dynamichmc_kwargs...,
 )
-    vm = WrenCore._copy_for_thread(vm_single)
+    vm = deepcopy(vm_single)
     rng = Random.TaskLocalRNG()
     if q === nothing
         q = WrenCore.vector_parameters(vm, WrenCore.FromPrior(rng))

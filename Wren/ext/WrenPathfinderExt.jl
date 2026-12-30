@@ -216,7 +216,7 @@ function _pathfinder_wrapper(
         ),
     )
     vecmodel = VecModel(
-        WrenCore._copy_for_thread(model);
+        deepcopy(model);
         lp_and_grad=adtype,
         latent_source=_prep_source(sources),
         reduce_copies,

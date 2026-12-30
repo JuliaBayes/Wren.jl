@@ -143,10 +143,11 @@ Blah
 !!! note "Thread safety"
 
     Note that a `VecModel` may contain mutable state (this includes both model arguments as
-    well as AD preparation objects from DifferentiationInterface.jl). Thus, using the same
+    well as [AD preparation objects from
+    DifferentiationInterface.jl](https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading)). Thus, using the same
     `VecModel` instance across different threads is generally unsafe. To use a `VecModel` in
     a multi-threaded context (e.g. parallelised MCMC sampling), you should create one copy
-    per thread using `copy_for_thread(vm)`.
+    per thread using `deepcopy(vm)`.
 """
 function VecModel(
     model::Model;
@@ -181,9 +182,35 @@ function VecModel(
     )
 end
 
-# TODO(penelopeysm): Base.show
-
-# TODO(penelopeysm): copy_for_thread (this probably needs to be exported)
+function Base.show(io::IO, ::MIME"text/plain", vm::VecModel)
+    printstyled(io, "VecModel ", vm.model.name; bold=true)
+    println(io)
+    entries = Any[
+        "lp_and_grad"=>lp_and_grad_adtype(vm.lp_and_grad_prep),
+        "dimension"=>vm.dimension,
+        "parameter space"=>vm.parameter_space,
+        "model"=>vm.model,
+    ]
+    for (i, (label, value)) in enumerate(entries)
+        last = i == length(entries)
+        connector = last ? "└─ " : "├─ "
+        child_prefix = last ? "   " : "│  "
+        print(io, connector)
+        if label == "model"
+            show(
+                IOContext(io, :max_wren_exprs => 10, :tree_prefix => child_prefix),
+                MIME"text/plain"(),
+                value,
+            )
+        else
+            printstyled(io, label; bold=true)
+            print(io, " => ")
+            show(io, value)
+        end
+        last || println(io)
+    end
+    return nothing
+end
 
 """
     lp(vm::VecModel, x::AbstractVector)

@@ -329,36 +329,6 @@ function VecModel(
     return VecModel(model, adtype, lp_function, parameter_space, vecinfo, sample)
 end
 
-function Base.show(io::IO, ::MIME"text/plain", vm::VecModel)
-    printstyled(io, "VecModel ", vm.model.name; bold=true)
-    println(io)
-    entries = Any[
-        "adtype"=>vm.adtype,
-        "dimension"=>vm.dimension,
-        "parameter space"=>vm.parameter_space,
-        "model"=>vm.model,
-    ]
-    for (i, (label, value)) in enumerate(entries)
-        last = i == length(entries)
-        connector = last ? "└─ " : "├─ "
-        child_prefix = last ? "   " : "│  "
-        print(io, connector)
-        if label == "model"
-            show(
-                IOContext(io, :max_wren_exprs => 10, :tree_prefix => child_prefix),
-                MIME"text/plain"(),
-                value,
-            )
-        else
-            printstyled(io, label; bold=true)
-            print(io, " => ")
-            show(io, value)
-        end
-        last || println(io)
-    end
-    return nothing
-end
-
 _use_closure(::DI.AutoReverseDiff{compile}) where {compile} = compile
 _use_closure(::DI.AbstractADType) = false
 
@@ -377,38 +347,6 @@ _copied_args(vm::VecModel) = _copied_args(vm.model)
 
 # overloaded in EnzymeExt as it depends on runtime activity error which isn't in Core
 _handle_enzyme(@nospecialize(vm::VecModel)) = vm
-
-# Create a copy of a VecModel with its own model arguments and a deepcopied adprep. This is
-# necessary for multithreaded sampling because models may write into their arguments, and
-# AD preparation objects are not thread-safe.
-# https://juliadiff.org/DifferentiationInterface.jl/DifferentiationInterface/stable/faq/limitations/#Multithreading
-function _copy_for_thread(vm::VecModel)
-    model = _copy_for_thread(vm.model)
-    f = vm.lp_func
-    lp_func = _VecModelLP(
-        model.evaluation_fn,
-        model.args,
-        model.conditioned,
-        model.enzyme_copy_argnames,
-        f.ctx,
-        f.lp_function,
-        f.parameter_space,
-        f.vecinfo,
-        f.accs,
-    )
-    return VecModel(
-        model,
-        vm.adtype,
-        vm.lp_function,
-        vm.parameter_space,
-        vm.vecinfo,
-        vm.accs,
-        vm.dimension,
-        lp_func,
-        deepcopy(vm.adprep),
-        copy(vm.sample),
-    )
-end
 
 """
     lp_and_grad!(grad::AbstractVector, vecmodel::VecModel, params::AbstractVector)

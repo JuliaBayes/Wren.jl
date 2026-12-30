@@ -225,6 +225,7 @@ struct EnzymeLpAndGradPrep{M<:WrenCore.Model,A<:DI.AutoEnzyme,P}
     adtype::A
     prep::P
 end
+WrenCore.lp_and_grad_adtype(prep::EnzymeLpAndGradPrep) = prep.adtype
 function WrenCore.prep_lp_and_grad(
     model::Model,
     adtype::DI.AutoEnzyme,

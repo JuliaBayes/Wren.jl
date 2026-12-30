@@ -120,8 +120,9 @@ end
 # Lines describing the model and vectorised model, shared by both result types.
 function _model_lines(vecmodel::VecModel)
     lines = Pair{String,String}["model"=>string(vecmodel.model.name)]
-    if vecmodel.adtype !== nothing
-        push!(lines, "backend" => string(vecmodel.adtype))
+    adtype = lp_and_grad_adtype(vecmodel.lp_and_grad_prep)
+    if adtype !== nothing
+        push!(lines, "backend" => string(adtype))
     end
     push!(lines, "n_params" => string(length(vecmodel.sample)))
     return lines

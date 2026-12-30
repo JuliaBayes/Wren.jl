@@ -1,6 +1,12 @@
 using ADTypes: ADTypes
 import DifferentiationInterface as DI
 
+# The AD backend that `lp_and_grad` was prepared with.
+#
+# Silent fallback, but it's only used for printing so not a massive problem
+lp_and_grad_adtype(::Any) = nothing
+lp_and_grad_adtype(::Nothing) = nothing
+
 function prep_lp_and_grad(
     ::Model,
     ::Union{Nothing,ADTypes.NoAutoDiff},
@@ -32,6 +38,7 @@ struct DILpAndGradPrep{A<:DI.AbstractADType,P}
     adtype::A
     prep::P
 end
+lp_and_grad_adtype(prep::DILpAndGradPrep) = prep.adtype
 function prep_lp_and_grad(
     model::Model,
     adtype::DI.AbstractADType,
@@ -102,6 +109,7 @@ struct DILpAndGradPrepClosure{C<:LpAndGradClosure,A<:DI.AbstractADType,P}
     adtype::A
     prep::P
 end
+lp_and_grad_adtype(prep::DILpAndGradPrepClosure) = prep.adtype
 function prep_lp_and_grad(
     model::Model,
     adtype::DI.AutoReverseDiff{true},
