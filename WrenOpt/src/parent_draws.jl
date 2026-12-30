@@ -1,17 +1,16 @@
 # Both the intercept and the slope vary across groups. Sample their two
-# scale ratios jointly. The existing conditional model restores all effects.
-struct ParentDrawPlan{O,S,P}
+# scale ratios jointly and reuse the accepted fit to draw the effects.
+struct ParentDrawPlan{O,S,P} <: JointProposal
     order::O
     sites::S
     plan::P
 end
 
-function parent_draw_plan(graph, expr, eliminated)
-    length(eliminated)==4 && last(expr.args)==QuoteNode(:score) || return nothing
-    call=first(expr.args)
-    isexpr(call, :call, 8) && first(call.args)===parent_fit || return nothing
-    _, data, rows, σ, da, τa, db, τb=call.args
-    sites=(σ, τa, τb)
+function parent_draw_plan(graph, block, eliminated)
+    length(eliminated)==4 || return nothing
+    (; data, scales)=block.fit
+    all(x->x isa WrenCore.VarName, scales) || return nothing
+    sites=map(WrenCore.VarNames.getsym, scales)
     allunique(sites) && isdisjoint(sites, eliminated) || return nothing
     widths=map(sites) do name
         p=get(graph.priors, name, nothing)
@@ -22,7 +21,7 @@ function parent_draw_plan(graph, expr, eliminated)
     end
     all(positive_scale, widths) || return nothing
     _, obs=only(graph.data)
-    (; total, residual, groups)=data.value
+    (; total, residual, groups)=data
     unit=sqrt(residual)
     unit>total*eps()*norm(obs.y) && isfinite(inv(residual)) || return nothing
     # Work in residual units. A change of measurement units must not
@@ -30,10 +29,10 @@ function parent_draw_plan(graph, expr, eliminated)
     scaled=map(groups) do (key, (count, terms))
         key=>(count, terms ./ residual)
     end
-    classes=(; total, groups=scaled, unit, rows=rows.value, da=da.value, db=db.value)
+    classes=(; total, groups=scaled, unit)
     plan=parent_grid(classes, widths ./ unit)
-    return plan===nothing ? nothing :
-           ParentDrawPlan(source_order(graph.priors), Val(sites), plan)
+    plan===nothing && return nothing
+    return ParentDrawPlan(source_order(graph.priors), Val(sites), (; plan..., block))
 end
 
 # At ratios t and u, set r=t² and s=u². Fit the two standardized
@@ -41,20 +40,22 @@ end
 # to the residual R, keep the summaries of their mean m and covariance
 # multiplier C needed for the Normal prior correction.
 function parent_reference(classes, r, s)
-    (; groups)=classes
-    gram, cost=parent_gram(groups, 1.0, r, s, 0.0)
+    return parent_reference(parent_gram(classes.groups, 1.0, r, s, 0.0)...)
+end
+function parent_reference(gram, cost)
     aa, ab, bb, ay, by, yy=gram
-    w=bb-ab^2/aa
-    shift=by-ab*ay/aa
-    scale=aa*w
-    trace=(aa+bb)/scale
+    # The pivots can be finite even when their product overflows.
+    w=bb-ab*(ab/aa)
+    aa>0 && w>0 || return nothing
+    shift=by-(ab/aa)*ay
+    trace=inv(aa)+(1+(ab/aa)^2)/w
     slope=shift/w
     location2=((ay-ab*slope)/aa)^2+slope^2
-    gain=ay^2/aa+shift^2/w
+    gain=ay*(ay/aa)+shift*slope
     loss=yy-gain
-    aa>0 && w>0 && loss >= -sqrt(eps()) || return nothing
-    logD=-(cost+log(scale))/2
-    return (; logD, R=1+loss, logR=log1p(loss), trace, location2, gain, scale)
+    loss >= -sqrt(eps()) || return nothing
+    logD=-(cost+log(aa)+log(w))/2
+    return (; logD, R=1+loss, logR=log1p(loss), trace, location2, gain, aa, w)
 end
 
 
@@ -141,7 +142,13 @@ function parent_grid(classes, widths)
     end
     regions=proposal_regions(upper, lower)
     regions===nothing && return nothing
-    return (; classes, a, widths, k, h, cells, regions...)
+    # For G=R/(2v) the noise prior contributes at most exp(-c/G).
+    # If δ(a+δ)=c, then -c/G ≤ -2δ + δG/(a+δ). Tilt the Gamma
+    # proposal by this linear term. Its normalization is common to
+    # all cells, including the strips, whose reference has R=1.
+    c=(1-sqrt(eps()))/(4widths[1]^2)
+    δ=2c/(a+hypot(a, 2sqrt(c)))
+    return (; classes, a, widths, k, h, cells, δ, regions...)
 end
 
 function draw_ratio(rng, x, y, k)
@@ -152,37 +159,56 @@ function draw_ratio(rng, x, y, k)
 end
 
 function propose(rng, p::ParentDrawPlan)
-    (; classes, a, widths, k, h, cells, cdf, correction)=p.plan
+    (; classes, a, widths, k, h, cells, δ, cdf, correction, block)=p.plan
     for _ in 1:10000
         i=choose_region(rng, cdf)
         t0, t1, u0, u1, d=cells[i]
         t, x=draw_ratio(rng, t0, t1, k)
         u, y=draw_ratio(rng, u0, u1, h)
-        if isfinite(t1) && isfinite(u1)
-            ref=parent_reference(classes, t^2, u^2)
-            v=ref.R/(2proposal_gamma(rng, a))
+        min(t, u)>0 || continue
+        inside=isfinite(t1) && isfinite(u1)
+        g=proposal_gamma(rng, a)
+        G=g*(1+δ/a)
+        if inside
+            gram, cost=parent_gram(classes.groups, 1.0, t^2, u^2, 0.0)
+            ref=parent_reference(gram, cost)
+            v=ref.R/(2G)
             # Integrate the parent prior under N(m,vC).
-            det=1+v*(ref.trace+v/ref.scale)
-            loss=log(det)+(ref.location2+v*ref.gain/ref.scale)/det
+            c=(v/ref.aa)/ref.w
+            det=1+v*(ref.trace+c)
+            loss=log(det)+(ref.location2+c*ref.gain)/det
             ratio=ref.logD-a*ref.logR-loss/2
         else
             # The flat reference can become singular far out on a strip.
             # Its envelope uses only the within-group residual. Propose
             # from that bound and score the proper parents by rotations.
-            v=inv(2proposal_gamma(rng, a))
-            (; rows, da, db, total, unit)=classes
+            v=inv(2G)
+            (; total, unit)=classes
+            (; rows, da, db)=block.fit
             σ=unit*sqrt(v)
             # At an unrepresentable scale the half-Normal has zero density.
             isfinite(t*σ) && isfinite(u*σ) || continue
-            score=parent_factor(rows, σ, da, t*σ, db, u*σ).score
-            ratio=score+total*(WD.log2π/2+log(σ))-log(v)+inv(2v)
+            fit=parent_factor(rows, σ, da, t*σ, db, u*σ)
+            ratio=fit.score+total*(WD.log2π/2+log(σ))-log(v)+inv(2v)
         end
         σ=sqrt(v)
         penalty=(σ/widths[1])^2+(σ*t/widths[2])^2+(σ*u/widths[3])^2
-        ratio+=x+y-d-correction[i]-penalty/2
+        ratio+=x+y-d-correction[i]-penalty/2+δ*(2-g/a)
         if accept_ratio(rng, ratio)
+            if inside
+                # The standardized parents have precision (Gram+v*I)/v.
+                aa, ab, bb, ay, by, _=gram
+                A=aa+v
+                B=bb+v-ab*(ab/A)
+                zb=(by-ab*(ay/A))/B+sqrt(v/B)*randn(rng)
+                za=(ay-ab*zb)/A+sqrt(v/A)*randn(rng)
+            else
+                za, zb=parent_pair(rng, fit)
+            end
             σ*=classes.unit
-            return named_draw(p.sites, σ, t*σ, u*σ)
+            scales=named_draw(p.sites, σ, t*σ, u*σ)
+            effects=parent_effects(rng, block, σ, t*σ, u*σ, za, zb)
+            return ordered_draw(p.order, merge(scales, effects))
         end
     end
     error("group scale proposal failed to accept a draw")

@@ -350,7 +350,7 @@ function marginalize(model::Model, names::Symbol...)
     (; stmts, priors, data) = graph
     retained = copy(stmts)
     draws = Sample[]
-    blocks = Union{NamedTuple,SharedRegression}[]
+    blocks = Union{NamedTuple,SharedRegression,GroupedLines}[]
     consumed = Set{Int}()
     eliminated = Set{Symbol}()
     for (i, obs) in data

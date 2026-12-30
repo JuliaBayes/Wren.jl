@@ -25,18 +25,21 @@ end
 function group_draw_plan(graph)
     (; scope, priors, stmts) = graph
     i, obs = only(graph.data)
-    blocks = SharedRegression[]
+    blocks = Union{SharedRegression,GroupedLines}[]
     eliminated = Set{Symbol}()
     retained = copy(stmts)
     # The half-Normal proposal uses the two-column Gram even when
     # identical group designs permit a pooled marginal score.
     pool = length(priors)!=7 || count(p->p.D===WD.HalfNormal, values(priors))!=3
     line_block!(graph, i, obs, (), retained, Sample[], blocks, eliminated; pool)
+    if !isempty(blocks) && only(blocks) isa GroupedLines
+        return length(priors)==7 ? parent_draw_plan(graph, only(blocks), eliminated) :
+               nothing
+    end
     if length(priors)==7
         term = retained[i]
         term isa AddLogLikelihood || return nothing
-        return isexpr(term.expr, :., 2) ? parent_draw_plan(graph, term.expr, eliminated) :
-               contrast_draw_plan(graph, term, eliminated)
+        return contrast_draw_plan(graph, term, eliminated)
     end
     length(blocks) == 1 || return nothing
     block = only(blocks)

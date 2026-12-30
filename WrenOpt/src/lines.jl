@@ -740,12 +740,13 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated; 
                 eliminated,
             )
         end
+    together=false
     if score === nothing
         if β !== nothing &&
            β.take &&
            (α === nothing || α.take) &&
            (x isa Vector{Float64} || (x isa Vector{Int} && all(v->Float64(v)==v, x)))
-            score = joint_population!(
+            score, together = joint_population!(
                 graph,
                 names,
                 rows,
@@ -756,6 +757,7 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated; 
                 j,
                 retained,
                 draws,
+                blocks,
                 eliminated,
             )
         end
@@ -770,6 +772,7 @@ function line_block!(graph, i, obs, names, retained, draws, blocks, eliminated; 
         push!(eliminated, effect.name)
         retained[effect.prior.i] = OtherStatement(nothing)
         effect.index == i || (retained[effect.index] = OtherStatement(nothing))
+        together && continue
         law = :($line_conditional(
             $stats,
             $σ,
@@ -825,14 +828,35 @@ function group_parent(graph, effect, shared, reader, names)
     return (; p, name, width, law)
 end
 
-function joint_population!(graph, names, rows, α, β, a, σ, j, retained, draws, eliminated)
-    β.prior.shape == () && return nothing
+# A sampled or fixed scale can be read directly during reconstruction.
+# More general scale expressions still use the conditional model.
+struct GroupedLines{N,F}
+    sites::N
+    fit::F
+end
+
+function joint_population!(
+    graph,
+    names,
+    rows,
+    α,
+    β,
+    a,
+    σ,
+    j,
+    retained,
+    draws,
+    blocks,
+    eliminated,
+)
+    β.prior.shape == () && return nothing, false
     left = group_parent(graph, α, a, j, names)
     right = group_parent(graph, β, nothing, j, names)
-    (left === nothing || right === nothing) && return nothing
-    left.name !== right.name && !(σ in (left.name, right.name)) || return nothing
+    (left === nothing || right === nothing) && return nothing, false
+    left.name !== right.name && !(σ in (left.name, right.name)) || return nothing, false
+    data=parent_classes(rows, left.law, right.law)
     args = (
-        QuoteNode(parent_classes(rows, left.law, right.law)),
+        QuoteNode(data),
         QuoteNode(rows),
         σ,
         QuoteNode(left.law),
@@ -840,15 +864,26 @@ function joint_population!(graph, names, rows, α, β, a, σ, j, retained, draws
         QuoteNode(right.law),
         right.width,
     )
+    scales=map((σ, left.width, right.width)) do x
+        sampled_scale(graph.scope, x) ? WrenCore.VarName{x}() : fixed(graph.scope, x)
+    end
+    together=α!==nothing && all(x->x isa WrenCore.VarName || positive_scale(x), scales)
+    if together
+        sites=Val((left.name, right.name, α.name, β.name))
+        raw=(α.index!=j, β.index!=j)
+        fit=(; data, rows, da=left.law, db=right.law, raw, scales)
+        push!(blocks, GroupedLines(sites, fit))
+    end
     # Back substitution needs the slope before the intercept.
     for parent in (right, left)
         retained[parent.p.i] = OtherStatement(nothing)
         push!(eliminated, parent.name)
+        together && continue
         slope = parent === right ? nothing : right.name
         law = :($parent_conditional($slope, $(args...)))
         push!(draws, WrenCore._with_rhs(parent.p.site, law))
     end
-    return :($parent_fit($(args...)).score)
+    return :($parent_fit($(args...)).score), together
 end
 
 # Eliminate each group's slope projection, then condition its mean on that
@@ -911,12 +946,23 @@ end
 
 function parent_gram(groups, v, r, s, cost)
     gram = zero(SVector{6,Float64})
+    product=1.0
     for ((n, x, t), (count, (G, H, J))) in groups
         det = v*(v+n*r+x*s) + t*r*s
         gram += (v*G+r*H+s*J)/det
-        cost += count*log(det)
+        # Combine singleton determinants, keeping the product and
+        # its reciprocal well inside the normal range.
+        if count==1 && 1e-75 <= det <= 1e75
+            product*=det
+            if product<1e-75 || product>1e75
+                cost+=log(product)
+                product=1.0
+            end
+        else
+            cost+=count*log(det)
+        end
     end
-    return gram, cost
+    return gram, cost+log(product)
 end
 
 function parent_fit(classes, rows, σ, a, τa, b, τb)
@@ -949,4 +995,62 @@ function parent_conditional(slope, classes, rows, σ, a, τa, b, τb)
     (; u, v, w, h, k) = parent_fit(classes, rows, σ, a, τa, b, τb)
     slope === nothing && return WD.Normal(b.μ+b.σ*k/w, b.σ/w)
     return WD.Normal(a.μ+a.σ*(h-v*((slope-b.μ)/b.σ))/u, a.σ/u)
+end
+
+function parent_pair(rng, fit)
+    zb=(fit.k+randn(rng))/fit.w
+    za=(fit.h-fit.v*zb+randn(rng))/fit.u
+    return za, zb
+end
+
+function restore_block(block::GroupedLines, rng, values)
+    (; data, rows, da, db, scales)=block.fit
+    σ, τa, τb=map(x->x isa WrenCore.VarName ? values[x] : x, scales)
+    fit=parent_fit(data, rows, σ, da, τa, db, τb)
+    z=parent_pair(rng, fit)
+    return merge(values, parent_effects(rng, block, σ, τa, τb, z...))
+end
+
+# For grouped lines the centered projection first updates the slope.
+# The group mean then updates both coefficients. Draw standardized effects
+# directly, even for small group scales that round away in the sum.
+function parent_effects(rng, block, σ, τa, τb, za, zb)
+    (; rows, da, db, raw)=block.fit
+    a=da.μ+da.σ*za
+    b=db.μ+db.σ*zb
+    β=randn(rng, length(rows))
+    α=randn(rng, length(rows))
+    t, w=τa/σ, τb/σ
+    weight=inv(σ)
+    for (i, s) in pairs(rows)
+        x=s.x0+s.mx
+        y=(s.y0-a-b*s.x0)+(s.my-b*s.mx)
+        # Complete the square in the intercept. The mean adds precision
+        # c to the slope fit after accounting for the unknown intercept.
+        Q=w*s.scale
+        X=w*x
+        A=1+s.n*t^2
+        ia=inv(A)
+        c=s.n*ia
+        B=1+Q^2+c*X^2
+        if A+B<inv(sqrt(eps())) && isfinite(weight)
+            ib=inv(B)
+            z=(s.projection-b*s.scale)*weight
+            r=y*weight
+            v=(Q*z+c*X*r)*ib+β[i]*sqrt(ib)
+            u=c*t*(r-X*v)+α[i]*sqrt(ia)
+            α[i]=raw[1] ? u : a+τa*u
+            β[i]=raw[2] ? v : b+τb*v
+        else
+            # A precise reading can cancel the prior mean. Update in
+            # the original units instead of adding a large deviation.
+            ai, am, ac=raw[1] ? (WD.Normal(), τa, a) : (WD.Normal(a, τa), 1.0, 0.0)
+            bi, bm, bc=raw[2] ? (WD.Normal(), τb, b) : (WD.Normal(b, τb), 1.0, 0.0)
+            d=line_conditional((s,), σ, ai, bi, am, ac, bm, bc, true, true)
+            β[i]=d.μ+d.σ*β[i]
+            e=line_conditional((s,), σ, ai, β[i], am, ac, bm, bc, false, true)
+            α[i]=e.μ+e.σ*α[i]
+        end
+    end
+    return named_draw(block.sites, a, b, α, β)
 end
