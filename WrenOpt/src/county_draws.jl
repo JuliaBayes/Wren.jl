@@ -49,40 +49,42 @@ function county_draw_plan(graph, fit)
     # log det(I+vC) ≤ v tr(C). Jensen then bounds the acceptance
     # probability from below using E[v] under the inverse gamma.
     -(precision+trace)*scale/(2*(a-1)) > log(0.01) || return nothing
+    # Only the residual scale penalty remains after shifting the slopes
+    # and intercepts. Its tangent tightens the Gamma envelope, so the
+    # lower bound on acceptance above still applies.
+    δ₀ = noise_tilt(a, residual*sqrt(penalty))
     μ = [s.μ; fill(raw ? 0.0 : m, n)]
     width = [s.τ; fill(raw ? 1.0 : τ, n)]
     slopes = scalar ? 1 : (1:p)
-    plan = (;
-        W,
-        d,
-        shift,
-        center,
-        penalty,
-        μ,
-        width,
-        slopes,
-        groups,
-        proposal=WD.InverseGamma(a, scale),
-    )
+    plan = (; W, d, shift, center, penalty, μ, width, slopes, groups, a, scale, δ₀)
     order = source_order(priors)
     return CountyDrawPlan(order, Val((σ, α, β)), plan)
 end
 
 function propose(rng, g::CountyDrawPlan)
-    (; W, d, shift, center, penalty, μ, width, slopes, groups, proposal) = g.plan
+    (; W, d, shift, center, penalty, μ, width, slopes, groups, a, scale, δ₀) = g.plan
     for _ in 1:10000
-        v = proposal_variance(rng, proposal)
+        G, tilt = tilted_gamma(rng, a, δ₀)
+        v = scale/G
         positive_scale(v) || continue
         σ = sqrt(v)
         # Tilt the flat regression conditional by the linear term in the
         # Normal prior. The displacement has mean -v C center and covariance
         # vC. Only its squared length and the residual scale penalty remain.
-        δ = W*randn(rng, size(W, 2))
-        δ[groups] .+= d .* randn(rng, length(d))
+        # Use the group draw as the destination of the dense update. Only
+        # the small slope vector needs a separate input to mul!.
+        p=size(W, 2)
+        δ=randn(rng, length(center))
+        ξ=δ[1:p]
+        δ[1:p].=0
+        @views δ[groups] .*= d
+        mul!(δ, W, ξ, 1.0, 1.0)
         δ .= σ .* δ .- v .* shift
-        accept_ratio(rng, -(sum(abs2, δ) + v*penalty)/2) || continue
+        accept_ratio(rng, tilt-(sum(abs2, δ) + v*penalty)/2) || continue
         δ .= μ .+ width .* (center .+ δ)
-        return ordered_draw(g.order, named_draw(g.sites, σ, δ[groups], δ[slopes]))
+        β=δ[slopes]
+        deleteat!(δ, 1:p)
+        return ordered_draw(g.order, named_draw(g.sites, σ, δ, β))
     end
     error("group regression proposal failed to accept a draw")
 end

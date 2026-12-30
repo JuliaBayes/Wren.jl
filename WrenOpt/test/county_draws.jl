@@ -23,6 +23,9 @@
     μ = sum(grid .* mass)/sum(mass)
     variance = sum((grid .- μ) .^ 2 .* mass)/sum(mass)
     @test abs(mean(d[@vn(σ)] for d in draws)-μ) < 5sqrt(variance/length(draws))
+    spread = sum((grid .- μ) .^ 4 .* mass)/sum(mass) - variance^2
+    @test abs(mean((d[@vn(σ)]-μ)^2 for d in draws)-variance) < 5sqrt(spread/length(draws))
+    @test !Base.mightalias(draws[1][@vn(a)], draws[2][@vn(a)])
 
     # Conditioning on every intercept leaves a standard Normal pivot.
     z = map(draws) do d

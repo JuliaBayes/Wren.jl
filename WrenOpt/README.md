@@ -1090,6 +1090,10 @@ WrenOpt uses this to propose `σ²` at the sampled ratio. A Pareto tail covers a
 The acceptance test uses both priors and the exact integrated likelihood. The accepted factor also supplies the conditional coefficient draw.
 
 With [fixed group priors](src/county_draws.jl), a least squares fit supplies the proposal for the noise variance and all coefficients.
+The Normal priors shift the proposed coefficients toward their prior means.
+After that shift, a penalty on large noise variances remains. WrenOpt uses it to propose smaller variances more often.
+The acceptance test corrects for both changes.
+
 With [two balanced sets of effects](src/contrast_draws.jl), as in Rats and Pilots, group differences supply two more variance proposals.
 Each contrast variance includes the measurement variance. Near that lower limit, WrenOpt proposes the group scale directly.
 This keeps values near zero in the posterior even when most variation comes from measurement error.
