@@ -20,6 +20,10 @@ using Test
         a ~ sub
     end
 
+    @wren function wraps_tuple_arg(subs)
+        a ~ subs.sub
+    end
+
     n = 1000
     vm = VecModel(writes_arg(zeros(n), zeros(n)), AutoForwardDiff())
 
@@ -31,6 +35,10 @@ using Test
 
         outer = wraps_arg(writes_arg(zeros(n), zeros(n)))
         @test WrenCore._copy_for_thread(outer).args.sub.args.x !== outer.args.sub.args.x
+
+        outer = wraps_tuple_arg((; sub=writes_arg(zeros(n), zeros(n))))
+        @test WrenCore._copy_for_thread(outer).args.subs.sub.args.x !==
+              outer.args.subs.sub.args.x
     end
 
     @testset "deepcopy" begin

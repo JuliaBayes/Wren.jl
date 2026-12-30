@@ -11,13 +11,13 @@ using Random: Xoshiro
 
 
 @testset "aliasing.jl" begin
-    @testset "type stability of _dealias" begin
-        @inferred WrenCore._dealias(1)
-        @inferred WrenCore._dealias(:hello)
-        @inferred WrenCore._dealias("hello")
-        @inferred WrenCore._dealias(randn(10))
-        @inferred WrenCore._dealias(view(randn(10), 1:5))
-        @inferred WrenCore._dealias(view(fill("hi", 10), 1:5))
+    @testset "type stability of _copy_on_model_evaluation" begin
+        @inferred WrenCore._copy_on_model_evaluation(1)
+        @inferred WrenCore._copy_on_model_evaluation(:hello)
+        @inferred WrenCore._copy_on_model_evaluation("hello")
+        @inferred WrenCore._copy_on_model_evaluation(randn(10))
+        @inferred WrenCore._copy_on_model_evaluation(view(randn(10), 1:5))
+        @inferred WrenCore._copy_on_model_evaluation(view(fill("hi", 10), 1:5))
     end
 
     @testset "model construction copies args" begin
@@ -39,7 +39,7 @@ using Random: Xoshiro
 
         @testset "assumed x" begin
             model = fassume(x)
-            @test model.args.x !== x # Should be dealiased.
+            @test model.args.x !== x # Should be copied.
             parameters(model) # Run the model
             # Contents should not have been modified, because the model writes
             # into a copy of x.
@@ -55,12 +55,42 @@ using Random: Xoshiro
 
         @testset "conditioned x" begin
             model = fassume(x) | (; x=x)
-            @test model.args.x !== x # Should be dealiased.
+            @test model.args.x !== x # Should be copied.
             @test model.conditioned.x === x # Should be the same.
             parameters(model) # Run the model
             # Contents should not have been modified, because conditioned values are
             # read-only.
             @test x == xcopy
+        end
+    end
+
+    @testset "model construction preserves argument types" begin
+        # `copy` on an AbstractArray subtype like this returns a plain Array.
+        struct WrappedMatrix <: AbstractMatrix{Float64}
+            data::Matrix{Float64}
+        end
+        Base.size(w::WrappedMatrix) = size(w.data)
+        Base.getindex(w::WrappedMatrix, i::Int, j::Int) = w.data[i, j]
+
+        @wren returns_arg(x) = x
+
+        w = WrappedMatrix(ones(2, 2))
+        for (arg, get) in ((w, identity), ((; a=w), first), ((w,), first))
+            copied = get(return_value(returns_arg(arg)))
+            @test copied isa WrappedMatrix
+            @test copied == w
+            @test copied.data !== w.data
+        end
+    end
+
+    @testset "model construction doesn't copy parents of views" begin
+        @wren returns_arg(x) = x
+
+        parent_array = zeros(10_000)
+        v = view(parent_array, 1:2)
+        for arg in (v, (; a=v), (v,), (; a=(v, 1.0)))
+            returned = return_value(returns_arg(arg))
+            @test Base.summarysize(returned) < sizeof(parent_array) ÷ 10
         end
     end
 
@@ -183,18 +213,27 @@ using Random: Xoshiro
     end
 
     @testset "only arguments that can hold differentiable data are copied" begin
-        maybe_dealias(v) =
-            WrenCore._maybe_dealias(EvalContext{true}(), Val((:v,)), Val(:v), v)
+        maybe_copy(v) = WrenCore._maybe_copy_on_model_evaluation(
+            EvalContext{true}(),
+            Val((:v,)),
+            Val(:v),
+            v,
+        )
         # Copied
         v = [1.0, 2.0]
-        @test maybe_dealias(v) !== v
+        @test maybe_copy(v) !== v
         # Not copied
         for v in ([1, 2], [true, false], view([1, 2, 3], 1:2), 1, (1.0, 2.0))
-            @test maybe_dealias(v) === v
+            @test maybe_copy(v) === v
         end
         # Not in the copy set, so not copied even though it could hold differentiable data
         v = [1.0, 2.0]
-        @test WrenCore._maybe_dealias(EvalContext{true}(), Val((:w,)), Val(:v), v) === v
+        @test WrenCore._maybe_copy_on_model_evaluation(
+            EvalContext{true}(),
+            Val((:w,)),
+            Val(:v),
+            v,
+        ) === v
 
         @testset "integer arrays are still copied on model construction" begin
             @wren function int_arg(z)

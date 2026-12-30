@@ -230,7 +230,7 @@ Thus, even though `d(m)/d(params)` is nonzero, this fact isn't captured anywhere
 So when we reach the log-likelihood term, Enzyme has no way of 'tracking' the gradient of the log-likelihood with respect to `params`.
 
 This behaviour is intentional in Enzyme, so there isn't an 'upstream fix' available.
-Thus, when evaluating models with Enzyme, Wren will sometimes insert calls to `_dealias` at the top of the model evaluation function.
+Thus, when evaluating models with Enzyme, Wren will sometimes insert calls to `_copy_on_model_evaluation` at the top of the model evaluation function.
 (We detect when models are being run with Enzyme using the `EvalContext` struct, which is passed as an argument to the evaluation function.)
 
 To see which model arguments will be copied when using Enzyme, you can call the internal `WrenCore._copied_args` function:
