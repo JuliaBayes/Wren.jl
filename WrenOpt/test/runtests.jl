@@ -2808,7 +2808,12 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
             end
         end
         half = shifted_half(y)
-        @test optimize_model(half) === half
+        # The shifted truncation constant still depends on each scale.
+        # Only the standard Normal prior can use a reduction.
+        fast=check_model(half; backends=(DEFAULT_AD, AutoMooncake()))
+        @test length(WrenOpt.explain(fast).rewritten)==1
+        small=shifted_half(y[1:31])
+        @test optimize_model(small)===small
     end
 
     @testset "Binary regression" begin
@@ -3187,7 +3192,12 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         y = reshape(sin.(1:60), 10, 6)
         check_model(loadings(y, 2))
         dense = loadings(y, 4)
-        @test optimize_model(dense) === dense
+        # The wider product stays on BLAS. Only the 40-entry prior on W
+        # qualifies for a separate reduction.
+        fast=check_model(dense)
+        @test WrenCore.occurs_in_expr(only(WrenOpt.explain(fast).rewritten), :W)
+        small=loadings(y[1:6, :], 4)
+        @test optimize_model(small)===small
 
         @wren function factors(y, k, d)
             @iid X ~ Normal() size=(k, size(y, 1))
