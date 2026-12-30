@@ -526,6 +526,16 @@ end
           logdensityof(InverseGamma(1.0, 1.4), sigma^2) +
           log(2*sigma)
     @test parameters(p, Xoshiro(2))[@vn(σ)] ≈ sqrt(rand(Xoshiro(2), InverseGamma(1.0, 1.4)))
+    # The independent draw uses the Gamma precision directly. The slope
+    # contrast is Normal after dividing by the sampled scale.
+    samples=posterior_draws(Xoshiro(2), m, 4000)
+    @test keys(NamedTuple(first(samples)))==(:β, :σ)
+    @test samples[1:4]==posterior_draws(Xoshiro(2), m, 4)
+    precision=map(s->1.4/s[@vn(σ)]^2, samples)
+    slope=map(s->sqrt(10)*s[@vn(β)][2]/s[@vn(σ)], samples)
+    @test abs(mean(precision)-1)<5/sqrt(length(samples))
+    @test abs(mean(abs2, slope)-1)<5sqrt(2/length(samples))
+    @test abs(mean(precision .* slope))<5sqrt(2/length(samples))
     @test_throws ArgumentError posterior(regression(y, ones(5, 2)))
     @test_throws ArgumentError posterior(regression(ones(5), X))
 

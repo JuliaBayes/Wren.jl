@@ -296,14 +296,27 @@ function (r::Reconstruction)(rng, params)
     return restore(r.original, r.conditional, rng, values)
 end
 
-# Restoring a missing group is a plain draw. No derivative of the gamma
-# quantile is needed. The original source handles all other distributions.
+# Reconstruction and independent draws do not differentiate the Gamma
+# quantile. Ordinary model evaluation keeps its original source.
 struct ConditionalSource{R} <: WrenCore.AbstractLatentSource
     rng::R
 end
 WrenCore.scope(s::ConditionalSource, ::WrenCore.VarName) = s
 WrenCore.get_latent(s::ConditionalSource, vn::WrenCore.VarName, d, name::Val) =
     WrenCore.get_latent(WrenCore.FromPrior(s.rng), vn, d, name)
+
+conditional_source(rng) =
+    WD.within_compile() ? WrenCore.FromPrior(rng) : ConditionalSource(rng)
+
+function WrenCore.get_latent(
+    s::ConditionalSource,
+    vn::WrenCore.VarName,
+    d::ResidualScale,
+    name::Val,
+)
+    σ=sqrt(d.scale)/sqrt(proposal_gamma(s.rng, d.shape))
+    return WrenCore.TransformedValue(σ, WrenCore.AsOriginal())
+end
 
 const ScaleDraw=Union{WD.Gamma{Float64,Float64},WD.InverseGamma{Float64,Float64}}
 function WrenCore.get_latent(
@@ -320,8 +333,7 @@ function WrenCore.get_latent(
 end
 
 function restore(original, conditional, rng, values)
-    fallback = WD.within_compile() ? WrenCore.FromPrior(rng) : ConditionalSource(rng)
-    source = WrenCore.FromValues(values, fallback)
+    source = WrenCore.FromValues(values, conditional_source(rng))
     return WrenCore.parameters(conditional, source)
 end
 

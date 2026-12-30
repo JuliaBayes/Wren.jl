@@ -17,7 +17,8 @@ function posterior_draws(rng::WrenCore.AbstractRNG, model::Model, n::Integer)
         # even when the original model declares the coefficients first.
         post = posterior_model(model, graph)
         order = source_order(graph.priors)
-        return [ordered_draw(order, WrenCore.parameters(post, rng)) for _ in 1:n]
+        source=conditional_source(rng)
+        return [ordered_draw(order, WrenCore.parameters(post, source)) for _ in 1:n]
     end
     return independent_draws(rng, model, plan, n)
 end
