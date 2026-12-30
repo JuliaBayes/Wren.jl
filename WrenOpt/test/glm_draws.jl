@@ -22,6 +22,39 @@
     @test_throws ArgumentError posterior_draws(Xoshiro(29), votes(ones(Int, 160), X), 1)
     @test_throws ArgumentError posterior_draws(Xoshiro(29), votes([y; y], hcat(X, X)), 1)
 
+    @wren function levels(y, X)
+        @iid b~Flat() size=size(X, 2)
+        η=X*b
+        @batch for i in eachindex(y)
+            @observe y[i]~BernoulliLogit(η[i])
+        end
+    end
+    # Each row of G has two successes and two failures. Changing
+    # coordinates to G*b gives eight independent Beta(2,2) probabilities.
+    G=Matrix{Float64}(I, 8, 8) .+ 0.125
+    design=repeat(G, 4, 1)
+    observed=[zeros(Int, 16); ones(Int, 16)]
+    draws=posterior_draws(Xoshiro(29), levels(observed, design), 3000)
+    z=stack(d->WrenDists.logistic.(G*d[@vn(b)]) .- 0.5, draws)
+    @test maximum(abs, mean(z; dims=2)) < 5sqrt(0.05/length(draws))
+    @test maximum(abs, z*z'/length(draws)-0.05I) < 0.006
+
+    @wren function events(y, X)
+        @iid b~Flat() size=size(X, 2)
+        η=X*b
+        @batch for j in eachindex(y)
+            @observe y[j]~PoissonLog(η[j])
+        end
+    end
+    # In log-rate coordinates the same rows give Gamma(2, rate=4).
+    draws=posterior_draws(Xoshiro(29), events(observed, design), 3000)
+    z=stack(d->exp.(G*d[@vn(b)]) .- 0.5, draws)
+    @test maximum(abs, mean(z; dims=2)) < 5sqrt(0.125/length(draws))
+    @test maximum(abs, z*z'/length(draws)-0.125I) < 0.035
+    empty_cell=copy(observed)
+    empty_cell[1:8:end].=0
+    @test_throws ArgumentError posterior_draws(Xoshiro(29), events(empty_cell, design), 1)
+
     @wren function scalar_sum(y)
         @iid b ~ Normal() size=2
         η = b[1] .+ b[2]

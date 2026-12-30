@@ -255,16 +255,15 @@ end
 
 function binomial_envelope(y, N, coeff, law, centered)
     (; X, μ, precision, bound, sites) = coeff
-    n, d=size(X)
-    U=unique(X; dims=1)
-    size(U, 1)==d || return nothing
-    values=svdvals(U)
-    last(values)>sqrt(eps())*first(values) || return nothing
-    B=inv(U)
-    norm(U*B-I)<1e-10 && small_design(B, bound) || return nothing
+    d=size(X, 2)
+    cells=saturated_design(X, bound)
+    cells===nothing && return nothing
+    B, ids=cells
     sd=inv.(sqrt.(precision))
-    groups=[findall(isequal(x), eachrow(X)) for x in eachrow(U)]
-    sum(length, groups)==n || return nothing
+    groups=[Int[] for _ in 1:d]
+    for i in eachindex(ids)
+        push!(groups[ids[i]], i)
+    end
     origin=[log((sum(y[g])+0.5)/(sum(N[g])-sum(y[g])+0.5)) for g in groups]
     # Tangent to the Normal log prior: constant - tilt'a. For centered
     # effects make it orthogonal to the common mean shift first.

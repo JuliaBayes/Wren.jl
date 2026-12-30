@@ -89,6 +89,57 @@ function glm_coefficients(graph, η, j, obs, exclude=())
     return (; X, μ, precision, lo, hi, sites=Tuple(sites), names=Tuple(names), design.bound)
 end
 
+# The distinct design rows are a change of coordinates when they
+# form an invertible square matrix. Keep the original site order.
+function saturated_design(X, bound)
+    d=size(X, 2)
+    cells=distinct_values(eachrow(X); limit=d)
+    cells===nothing && return nothing
+    rows, ids=cells
+    length(rows)==d || return nothing
+    U=stack(rows; dims=1)
+    values=svdvals(U)
+    last(values)>sqrt(eps())*first(values) || return nothing
+    B=inv(U)
+    norm(U*B-I)<1e-10 && small_design(B, bound) || return nothing
+    return B, ids
+end
+
+struct CellDrawPlan{O,S} <: JointProposal
+    order::O
+    sites::S
+    B::Matrix{Float64}
+    counts::Vector{Float64}
+    failures_or_exposure::Vector{Float64}
+    logit::Bool
+end
+
+# With flat priors the constant Jacobian drops out. Each logit gives
+# a Beta law in probability space. Each log rate gives a Gamma law.
+function cell_draw_plan(coeff, y, trials)
+    (; X, bound, precision, lo, sites, names)=coeff
+    all(iszero, precision) && all(isinf, lo) || return nothing
+    cells=saturated_design(X, bound)
+    cells===nothing && return nothing
+    B, ids=cells
+    a, b=zeros(size(B, 1)), zeros(size(B, 1))
+    for i in eachindex(ids)
+        j=ids[i]
+        a[j]+=y[i]
+        b[j]+=trials===nothing ? 1.0 : trials[i]-y[i]
+    end
+    all(positive_scale, a) && all(positive_scale, b) || return nothing
+    return CellDrawPlan(Val(names), sites, B, a, b, trials!==nothing)
+end
+
+function propose(rng, p::CellDrawPlan)
+    η=map(p.counts, p.failures_or_exposure) do a, b
+        log(proposal_gamma(rng, a))-log(p.logit ? proposal_gamma(rng, b) : b)
+    end
+    x=p.B*η
+    return named_draw(p.order, map(s->x[s], p.sites)...)
+end
+
 function glm_draw_plan(graph, i, obs, deferred=0)
     scope = graph.scope
     (; D, y, args, idx) = obs
@@ -119,6 +170,8 @@ function glm_draw_plan(graph, i, obs, deferred=0)
     coeff = glm_coefficients(graph, η, j, obs)
     coeff === nothing && return nothing
     (; X, μ, precision, lo, hi, sites, names, bound) = coeff
+    cells=cell_draw_plan(coeff, y, trials)
+    cells===nothing || return cells
     plan = glm_envelope(X, Float64.(y), trials, μ, precision, lo, hi)
     plan === nothing && return nothing
     small_design(plan.β, bound) && small_design(plan.B, bound) || return nothing
