@@ -139,6 +139,18 @@ function check_gradient(vm, reference, point, offset=0)
     @test result ≈ gradient
 end
 
+# The direct sampler and the differentiable quantile consume different
+# random streams. Check both raw moments against the conditional law.
+function check_beta_draws(values, a, b)
+    moment(k) = prod((a+i)/(a+b+i) for i in 0:(k-1))
+    @test all(x->0<=x<=1, values)
+    for k = 1:2
+        m=moment(k)
+        variance=moment(2k)-m^2
+        @test abs(mean(x->x^k, values)-m)<5sqrt(variance/length(values))
+    end
+end
+
 function check_marginal(reduced, original=reduced; point=nothing)
     ref = VecModel(original, AutoForwardDiff(); latent_source=FromPrior(Xoshiro(4)))
     v = isnothing(point) ? ref.sample : point

@@ -271,9 +271,10 @@ end
     @test typeof(other) === typeof(small)
     @test typeof(restore) === typeof(draw)
     @test loglikelihood(other, v) ≈ log(2*3/(5*6))
-    @test restore(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(3.0, 4.0))
     @test loglikelihood(deepcopy(small), v) ≈ log(3*4*2/(5*6*7))
-    @test draw(Xoshiro(4), v)[@vn(p)] ≈ rand(Xoshiro(4), Beta(5.0, 3.0))
+    rng=Xoshiro(4)
+    check_beta_draws([restore(rng, v)[@vn(p)] for _ in 1:4000], 3.0, 4.0)
+    check_beta_draws([draw(rng, v)[@vn(p)] for _ in 1:4000], 5.0, 3.0)
 
     @wren function lines(y, g, x)
         t ~ Exponential()
@@ -474,12 +475,18 @@ end
         small, draw = marginalize(m, names...)
         @test isempty(parameters(small, Xoshiro(1)))
         @test logjoint(small, Xoshiro(1)) ≈ logjoint(m, v) - post
-        full = draw(Xoshiro(3), VarNamedTuple())
         rng = Xoshiro(3)
-        s = rand(rng, law)
-        @test full[@vn(v)] ≈ s
-        @test full[@vn(a)] ≈ rand(rng, Normal(2.0, sqrt(s/4)))
-        @test full[@vn(b)] ≈ rand(rng, Normal(2/3, sqrt(s/3)))
+        draws=[draw(rng, VarNamedTuple()) for _ in 1:4000]
+        # The standardized means are independent standard Normals.
+        s=[p[@vn(v)] for p in draws]
+        a=([p[@vn(a)] for p in draws] .- 2) ./ sqrt.(s ./ 4)
+        b=([p[@vn(b)] for p in draws] .- 2/3) ./ sqrt.(s ./ 3)
+        @test abs(mean((19/3) ./ s)-6)<5sqrt(6/length(s))
+        for z in (a, b)
+            @test abs(mean(z))<5/sqrt(length(z))
+            @test abs(mean(abs2, z)-1)<5sqrt(2/length(z))
+        end
+        @test abs(mean(a .* b))<5/sqrt(length(s))
     end
     refit = marginalize(shared([1.0, 3.0], exp.([0.0, 2.0]), [-1.0, 1.0]))
     @test typeof(refit) === typeof(marginalize(m))

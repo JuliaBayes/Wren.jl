@@ -6,7 +6,22 @@
     m=coins(2)
     rng=Xoshiro(5)
     post=posterior(m)
-    @test posterior_draws(Xoshiro(5), m, 4)==[parameters(post, rng) for _ in 1:4]
+    @test parameters(post, rng)[@vn(p)]==rand(Xoshiro(5), Beta(4.0, 6.0))
+    batch=posterior_draws(Xoshiro(5), m, 4000)
+    @test batch[1:4]==posterior_draws(Xoshiro(5), m, 4)
+    @test eltype(batch)===typeof(parameters(post, rng))
+    check_beta_draws([d[@vn(p)] for d in batch], 4.0, 6.0)
+    @wren function categories(α, y)
+        p ~ Dirichlet(α)
+        @observe @iid y ~ Categorical(p)
+    end
+    # The last category has a subunit prior and no observations.
+    draws=posterior_draws(rng, categories([1.0, 2.0, 0.25], [1, 2, 2]), 4000)
+    @test all(d->sum(d[@vn(p)])≈1.0, draws)
+    @test !Base.mightalias(draws[1][@vn(p)], draws[2][@vn(p)])
+    for (j, a) in enumerate((2.0, 4.0, 0.25))
+        check_beta_draws([d[@vn(p)][j] for d in draws], a, 6.25-a)
+    end
     @test isempty(posterior_draws(rng, m, 0))
     @test_throws ArgumentError posterior_draws(rng, m, -1)
 

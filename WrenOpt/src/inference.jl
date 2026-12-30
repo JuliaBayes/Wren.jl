@@ -319,16 +319,51 @@ function WrenCore.get_latent(
 end
 
 const ScaleDraw=Union{WD.Gamma{Float64,Float64},WD.InverseGamma{Float64,Float64}}
+const NativeShapeLaw=Union{ScaleDraw,WD.Beta{Float64,Float64}}
+
+function conditional_draw(rng, d::ScaleDraw)
+    positive_scale(d.α) && positive_scale(d.θ) || return rand(rng, d)
+    if d.α<1
+        g=log_gamma_draw(rng, d.α)
+        return exp(log(d.θ)+(d isa WD.Gamma ? g : -g))
+    end
+    x=proposal_gamma(rng, d.α)
+    return d isa WD.Gamma ? d.θ*x : d.θ/x
+end
+
+function conditional_draw(rng, d::WD.Beta)
+    WD.checkparams(d) || return rand(rng, d)
+    a, b=d.α, d.β
+    if min(a, b)<1
+        s=sqrt(floatmin(Float64))
+        t=log_gamma_draw(rng, a, s)-log_gamma_draw(rng, b, s)
+        return WD.logistic(t/s)
+    end
+    x, y=proposal_gamma(rng, a), proposal_gamma(rng, b)
+    return x>y ? inv(1+y/x) : (x/y)/(1+x/y)
+end
+
+function conditional_draw(rng, d::WD.Dirichlet)
+    WD.checkparams(d) || return rand(rng, d)
+    maximum(d.α) > floatmax(Float64)/length(d.α) && return rand(rng, d)
+    return mixture_simplex!(rng, copy(d.α))
+end
 function WrenCore.get_latent(
     s::ConditionalSource,
     vn::WrenCore.VarName,
-    d::WD.Independent{<:Vector{<:ScaleDraw}},
+    d::Union{NativeShapeLaw,WD.Dirichlet{Vector{Float64}}},
     name::Val,
 )
-    z=map(d.components) do law
-        x=proposal_gamma(s.rng, law.α)
-        law isa WD.Gamma ? law.θ*x : law.θ/x
-    end
+    return WrenCore.TransformedValue(conditional_draw(s.rng, d), WrenCore.AsOriginal())
+end
+
+function WrenCore.get_latent(
+    s::ConditionalSource,
+    vn::WrenCore.VarName,
+    d::WD.Independent{<:Vector{<:NativeShapeLaw}},
+    name::Val,
+)
+    z=map(law->conditional_draw(s.rng, law), d.components)
     return WrenCore.TransformedValue(z, WrenCore.AsOriginal())
 end
 

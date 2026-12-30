@@ -1459,8 +1459,10 @@ These updates require known locations for the grouped observations.
 If only `a` varies, groups of equal size share a log Gamma difference.
 With 128 groups of 12 readings each, one difference replaces 128.
 Reconstruction still draws every group, including those without observations.
-Native reconstruction samples Float64 Gamma and inverse gamma arrays directly.
+On the CPU, `posterior_draws` and reconstruction sample Float64 Gamma and inverse gamma laws directly.
+Ratios of independent Gamma draws also give Beta and Dirichlet draws.
 This preserves the conditional law but can change the draws for a given seed.
+The normalized `posterior(model)` keeps its ordinary WrenDists sampler.
 
 A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
 WrenOpt can read the columns from `X * b` or expressions like `b[1] .+ b[2] .* x`.
