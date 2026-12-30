@@ -23,8 +23,7 @@ using Test
     end
     @test logdensityof(WrenDists.BinomialLogit(0, Inf), 0) == 0
     p, x = Reactant.to_rarray.((Float32[40], [1]))
-    value_and_gradient(p, x) =
-        (f(p, x), first(Enzyme.gradient(Reverse, f, p, Const(x))))
+    value_and_gradient(p, x) = (f(p, x), first(Enzyme.gradient(Reverse, f, p, Const(x))))
     compiled = Reactant.@compile value_and_gradient(p, x)
     value, gradient = compiled(p, x)
     @test Float32(value) ≈ -log1p(exp(-40.0f0))
