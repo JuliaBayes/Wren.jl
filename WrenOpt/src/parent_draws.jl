@@ -146,8 +146,7 @@ function parent_grid(classes, widths)
     # If δ(a+δ)=c, then -c/G ≤ -2δ + δG/(a+δ). Tilt the Gamma
     # proposal by this linear term. Its normalization is common to
     # all cells, including the strips, whose reference has R=1.
-    c=(1-sqrt(eps()))/(4widths[1]^2)
-    δ=2c/(a+hypot(a, 2sqrt(c)))
+    δ=noise_tilt(a, sqrt(1-sqrt(eps()))/widths[1])
     return (; classes, a, widths, k, h, cells, δ, regions...)
 end
 
@@ -167,8 +166,7 @@ function propose(rng, p::ParentDrawPlan)
         u, y=draw_ratio(rng, u0, u1, h)
         min(t, u)>0 || continue
         inside=isfinite(t1) && isfinite(u1)
-        g=proposal_gamma(rng, a)
-        G=g*(1+δ/a)
+        G, tilt=tilted_gamma(rng, a, δ)
         if inside
             gram, cost=parent_gram(classes.groups, 1.0, t^2, u^2, 0.0)
             ref=parent_reference(gram, cost)
@@ -193,7 +191,7 @@ function propose(rng, p::ParentDrawPlan)
         end
         σ=sqrt(v)
         penalty=(σ/widths[1])^2+(σ*t/widths[2])^2+(σ*u/widths[3])^2
-        ratio+=x+y-d-correction[i]-penalty/2+δ*(2-g/a)
+        ratio+=x+y-d-correction[i]-penalty/2+tilt
         if accept_ratio(rng, ratio)
             if inside
                 # The standardized parents have precision (Gram+v*I)/v.

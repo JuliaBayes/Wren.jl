@@ -72,21 +72,27 @@ function group_reference(classes, t)
     logdet = 0.0
     for c in classes
         x = c.n*t^2
-        G += c.gram / (1+x)
+        G += c.gram * inv(1+x)
         logdet += c.count*log1p(x)
     end
-    factor = cholesky(Symmetric(Matrix(G)); check=false)
+    factor = cholesky(Symmetric(G); check=false)
     issuccess(factor) || return nothing
     U = factor.U
-    A = UpperTriangular(U[1:(end-1), 1:(end-1)])
-    m = A \ U[1:(end-1), end]
-    trace = sum(abs2, inv(A))
+    V = U \ one(G)
     R = abs2(U[end, end])
-    # Guard the condition of the augmented Gram matrix. Its inverse
-    # has trace tr(C) + (1 + ‖m‖²)/R, including near a perfect fit.
-    (trace + (1+sum(abs2, m))/R)*maximum(abs, G) < inv(sqrt(eps())) || return nothing
-    logD = -logdet/2 - sum(log, diag(A))
-    return (; logD, R, location=norm(m), trace)
+    # For U=[A h;0 u], the last column of inv(U) is [-m;1]/u.
+    # Its other columns give tr(C) without a second solve.
+    trace = sq = 0.0
+    logD = -logdet/2
+    for j in 1:(size(U, 1)-1)
+        logD -= log(U[j, j])
+        sq += abs2(V[j, end])
+        for i in 1:j
+            trace += abs2(V[i, j])
+        end
+    end
+    (trace + sq + inv(R))*maximum(abs, G) < inv(sqrt(eps())) || return nothing
+    return (; logD, R, location=sqrt(sq)*U[end, end], trace)
 end
 
 # Under the flat reference, β | t,v ~ Normal(m,vC). On an interval
@@ -131,11 +137,24 @@ end
 
 choose_region(rng, cdf) = searchsortedfirst(cdf, rand(rng, 1:last(cdf)))
 
-# D = sqrt(det(C)/det(Q)) is the inverse square root determinant on
-# the orthogonal complement of X, up to a constant. Both D and R
-# decrease with t. Thus D(l) exp(-R(h)/(2v)) bounds the whole interval.
+# G=R/(2v) has a unit-rate Gamma reference. A scale prior
+# contributes at most -q²/(4G), bounded above by -2δ+δG/(a+δ)
+# when δ(a+δ)=q²/4. Use this tangent to tilt the Gamma proposal.
+noise_tilt(a, q) = (q/2)*(q/(a+hypot(a, q)))
+function tilted_gamma(rng, a, δ)
+    g=proposal_gamma(rng, a)
+    return g*(1+δ/a), δ*(2-g/a)
+end
+
+# On the complement of the fixed effects let x=t² and Q=I+xA.
+# The eigenvalues of A are in [0,M], where M is the largest group
+# weight. Thus log D=-logdet(Q)/2+const and log R=log(y'inv(Q)y)
+# are convex in x and concave in z=x/(1+M*x). R itself is concave in z.
+# The interval fractions in x and z differ by at most
+# (sqrt(ρ)-1)/(sqrt(ρ)+1). Interpolating both terms therefore tightens
+# each endpoint bound by at least 2*min(ΔlogD,a*ΔlogR)/(1+sqrt(ρ)).
 const GROUP_RATIO_LIMIT = 2.0
-function group_envelope(s, residual, noise, effect)
+function group_envelope(s, residual, noise, effect, bins=256)
     p = size(s.A, 2)
     a = (s.total-p-2)/2
     a > 1 && positive_scale(residual) && isfinite(2/residual) || return nothing
@@ -144,56 +163,100 @@ function group_envelope(s, residual, noise, effect)
     # from Q alone less at most one per fitted coefficient.
     k = sum(n -> 1-inv(1+(T*n)^2), s.n) - p
     k > 1 || return nothing
-    bins = 1024
-    logD, R, upper = zeros(bins+1), zeros(bins+1), zeros(bins+1)
+    M=maximum(c->c.n, s.classes)
+    logD, R, upper = zeros(bins+1), zeros(bins+2), zeros(bins+1)
     lower = zeros(bins)
     left = group_reference(s.classes, 0.0)
     left === nothing && return nothing
+    R[1]=left.R
     for j in 1:bins
+        l=T*(j-1)/bins
         h = T*j/bins
         right = group_reference(s.classes, h)
         right === nothing && return nothing
-        logD[j], R[j] = left.logD, right.R
-        upper[j] = left.logD - a*log(right.R)
+        ρ=(1+M*h^2)/(1+M*l^2)
+        A, B=minmax(left.logD-right.logD, a*log(left.R/right.R))
+        # The derivative of the z fraction with respect to the x
+        # fraction lies in [1/ρ,ρ]. A dominant term fixes the endpoint.
+        Δ=B>=ρ*A ? A : 2A/(1+sqrt(ρ))
+        logD[j], R[j+1]=left.logD-Δ, right.R
+        upper[j] = logD[j] - a*log(right.R)
         floor = group_floor(left, right, h, a, noise, effect)
-        lower[j] = right.logD - a*log(left.R) + log(floor)
+        lower[j] = right.logD - a*log(left.R) + log(floor) + Δ
         left = right
     end
     logD[end], R[end] = left.logD, residual
     upper[end] = left.logD - a*log(residual) + log(bins/(k-1))
+    # The lower endpoint bounds the scale ratio. The right residual
+    # bounds the variance numerator from below, including on the tail.
+    δ=similar(logD)
+    for j in eachindex(logD)
+        t=T*(j-1)/bins
+        q=sqrt(R[j+1])*hypot(inv(noise.width), t/effect.width)
+        δ[j]=noise_tilt(a, q)
+        upper[j]+=a*log1p(δ[j]/a)-2δ[j]
+    end
     regions = proposal_regions(upper, lower)
-    regions === nothing && return nothing
+    if regions===nothing
+        return bins<1024 ? group_envelope(s, residual, noise, effect, 1024) : nothing
+    end
     logD .+= regions.correction
     # Cancel the common residual normalizer before comparing log densities.
     compressed = merge(s, (; total=length(s.n), df=0))
-    return (; s=compressed, a, noise, effect, k, logD, R, cdf=regions.cdf)
+    return (; s=compressed, M, δ, a, noise, effect, k, logD, R, cdf=regions.cdf)
+end
+
+# The coefficient pivots also give the determinant penalty. The
+# final row is the response. Leave its unit ridge out of the residual.
+function group_proposal_fit(s, σ, τ)
+    G, value=shared_system(s.classes, σ, τ)
+    R=shared_root(G)
+    if R!==nothing
+        ss=G[end, end]
+        for j in 1:(size(G, 1)-1)
+            value+=2log(R[j, j])
+            ss-=abs2(R[j, end])
+        end
+        ss>sqrt(eps())*maximum(abs, G) && return -(s.total*WD.log2π+value+ss)/2, R
+    end
+    return shared_evidence(s, σ, τ), nothing
 end
 
 function propose(rng, g::GroupDrawPlan)
-    (; s, a, noise, effect, k, logD, R, cdf) = g.plan
+    (; s, M, a, noise, effect, k, logD, R, cdf) = g.plan
     bins = length(cdf)-1
     T = GROUP_RATIO_LIMIT
     for _ in 1:10000
         j = choose_region(rng, cdf)
         d = logD[j]
+        ref=R[j+1]
         if j > bins
             u = -log1p(-rand(rng))/(k-1)
             t = T*exp(u)
             d -= k*u
         else
-            t = T*(j-1+rand(rng))/bins
+            l, h=T*(j-1)/bins, T*j/bins
+            t=l+(h-l)*rand(rng)
+            # Interpolate R from below in z. Its inverse Gamma
+            # normalizer changes with t, so correct the log weight too.
+            w=((h-t)*(h+t))/((h-l)*(h+l))*((1+M*l^2)/(1+M*t^2))
+            ref+=w*(R[j]-ref)
+            d+=a*log1p((ref-R[j+1])/R[j+1])
         end
-        v = (R[j]/2) / proposal_gamma(rng, a)
+        G, tilt=tilted_gamma(rng, a, g.plan.δ[j])
+        v = (ref/2) / G
         σ = sqrt(v)
         τ = t*σ
         positive_scale(σ) && positive_scale(τ) && σ <= noise.limit && τ <= effect.limit ||
             continue
-        upper = d - s.total*WD.log2π/2 - (s.total-size(s.A, 2))*log(v)/2 - R[j]/(2v)
-        ratio = shared_evidence(s, σ, τ) - upper
+        upper = d - s.total*WD.log2π/2 - (s.total-size(s.A, 2))*log(v)/2 - G
+        score, root=group_proposal_fit(s, σ, τ)
+        ratio=score-upper+tilt
         ratio -= ((σ/noise.width)^2 + (τ/effect.width)^2)/2
         accept_ratio(rng, ratio) || continue
         scales = named_draw(g.sites, σ, τ)
-        return ordered_draw(g.order, restore_block(g.plan.block, rng, scales))
+        root===nothing && (root=shared_factor(s, σ, τ))
+        return ordered_draw(g.order, draw_shared(g.plan.block, rng, scales, σ, τ, root))
     end
     error("group scale proposal failed to accept a draw")
 end

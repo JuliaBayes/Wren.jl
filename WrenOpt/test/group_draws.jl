@@ -65,15 +65,25 @@
             @observe y[i] ~ Normal(μ[i], σ)
         end
     end
-    concentrated = many(
-        repeat([-1.0, 1.0, 1.0, -1.0], 32),
+    balanced(scale) = many(
+        scale .* repeat([-1.0, 1.0, 1.0, -1.0], 32),
         repeat(1:64; inner=2),
         repeat([-1.0, 1.0], 64),
         64,
     )
+    concentrated=balanced(1.0)
     # The upper tail is smaller than one ulp of the total mass.
     cdf = WrenOpt.draw_plan(concentrated).plan.cdf
     @test all(>(0), diff(cdf))
+
+    # Quadruple the residual scale. The full covariance has eigenvalues
+    # r=σ² and q=r+2τ² each 63 times, plus r+128 and q+128. The response
+    # lies in the first eigenspace with squared norm 2048. Integrating
+    # that density against both half-Normal priors gives these means.
+    wide=balanced(4.0)
+    draws=posterior_draws(Xoshiro(458), wide, 2000)
+    @test abs(mean(d->d[@vn(σ)], draws)-3.85412)<0.03
+    @test abs(mean(d->d[@vn(τ)], draws)-0.26295)<0.03
 end
 
 @testset "A shared intercept and varying slopes" begin
