@@ -258,11 +258,6 @@ Unfortunately, this is very conservative since Wren only has access to the synta
 Secondly, `reduce_copies` tries skipping one copy at a time and checks the log density and gradient at a few points.
 This includes arguments of (potentially nested) submodels passed as arguments to the model.
 
-```@example enzyme-copyargs
-new_model = WrenCore.reduce_copies(model, DEFAULT_AD)
-WrenCore._copied_args(new_model)
-```
-
 This costs very little time compared to Enzyme's first compilation, and so in fact when constructing a `VecModel` with Enzyme, this will be done automatically.
 In particular, for this model, we will be able to elide the copy of `y`:
 

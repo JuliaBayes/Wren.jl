@@ -146,9 +146,9 @@ Get the set of argument names that are marked for copying. NOTE: This is for int
 only. Be careful interpreting the results of this function! For example, even if
 `_copied_args(model)` returns a nonempty set, this does not mean that the model's arguments
 are actually copied. Outside of Enzyme contexts (i.e., in normal evaluation like
-`parameters(model)`, the copies are always disabled. This includes AD with non-Enzyme backends.
-And with Enzyme, it's very possible that [`reduce_copies`](@ref) will prune this set of
-arguments down.
+`parameters(model)`, the copies are always disabled. This includes AD with non-Enzyme
+backends. And with Enzyme, it's very possible that [Wren's copy elision](@ref
+enzyme-copyargs) will prune this set of arguments down.
 """
 _copied_args(::Model{A,C,F,Val{CA}}) where {A,C,F,CA} = CA
 
@@ -218,7 +218,7 @@ Return `_dealias(v)` if the following all hold true:
 - `EvalContext` tells us that we are running under Enzyme AD, which is the only situation where
   copies need to be made for correctness;
 - `name` is in `S`, the set of argument names which must be copied (`S` can be pruned either through
-  Wren's dataflow analysis, or by [`reduce_copies`](@ref)); and
+  Wren's dataflow analysis, or by copy elision; and
 - `v` is a type that needs copying (see `_needs_copy`).
 
 Otherwise, returns `v`.
