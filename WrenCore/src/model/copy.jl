@@ -27,9 +27,12 @@ _can_shallow_copy_elements(::Type{T}) where {T} =
 Copy a model argument when the model is constructed, so that evaluating the model does not
 modify the user's data.
 
-Unlike `_copy_on_model_evaluation_enzyme`, this preserves the type of the argument, so that
-for example a `PDMat` keeps its cached Cholesky factor. The exception is views, which are
-collected into a new array to avoid copying the entire parent array.
+Unlike `_copy_on_model_evaluation_enzyme`, this preserves the type of the argument via
+`deepcopy` (see e.g. https://github.com/JuliaBayes/Wren.jl/issues/507 for an example where
+this matters). In general `deepcopy` is expensive, but we can afford to do it here because
+it's only done once per model construction.
+
+However, for views we still use `_copy_array` to avoid copying more data than we need to.
 """
 _copy_on_model_construction(v) = deepcopy(v)
 _copy_on_model_construction(v::Union{Array,SubArray}) = _copy_array(v)
@@ -55,10 +58,11 @@ docs](@ref enzyme-copyargs) for why this matters.
 """
 _copy_on_model_evaluation_enzyme(v) = deepcopy(v)
 _copy_on_model_evaluation_enzyme(v::AbstractArray) = _copy_array(v)
-# Structs are not copied field by field like this: copying a field can change its type, and
-# then there is no general way to rebuild the struct.
 _copy_on_model_evaluation_enzyme(v::Union{Tuple,NamedTuple}) =
     map(_copy_on_model_evaluation_enzyme, v)
+# unfortunately, we can't extend the above to generic structs, since
+# `_copy_on_model_evaluation_enzyme` can change the type, which might make it impossible to
+# rebuild the struct.
 
 """
     _needs_copy_enzyme(::Type{T})
