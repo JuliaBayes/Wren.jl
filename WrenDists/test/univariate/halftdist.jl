@@ -10,12 +10,7 @@ using Plaice
 using Test
 using Random: Xoshiro
 using WrenDists: test_halft_quantile_reactant
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
+using Reactant
 
 for (ν, μ, σ) in ((3.0, 0.0, 2.0), (3.5, -1.5, 0.7), (40.0, 1.0, 2.0))
     test_dist(
@@ -58,8 +53,6 @@ end
         # The whole mass lies above the draw at `u = 1`, which rounding can place
         # either side of zero.
         @test 0 <= WrenDists._halft_upper_quantile(d, 1.0) <= 1e-12 * σ
-        if RUN_REACTANT
-            test_halft_quantile_reactant(d, us)
-        end
+        test_halft_quantile_reactant(d, us)
     end
 end

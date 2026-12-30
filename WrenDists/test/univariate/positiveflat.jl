@@ -8,13 +8,8 @@ using Mooncake
 using Enzyme
 using Plaice
 using Random: AbstractRNG
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 # Distributions doesn't have a positive flat distribution, so this stands in as the
 # reference. Its samples are just points to check the log-density at, and deliberately

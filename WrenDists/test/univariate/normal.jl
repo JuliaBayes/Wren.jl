@@ -9,13 +9,8 @@ using Enzyme
 using FillArrays: Fill
 using Plaice
 using Random: Xoshiro
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 test_dist(
     "Normal",
