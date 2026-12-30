@@ -296,6 +296,20 @@ end
         test_reactant(linreg_batch(randn(10), randn(10)))
     end
 
+    @testset "latents written into model argument" begin
+        # Plain Enzyme needs to copy `m` to get the right gradient here, but Reactant doesn't.
+        # https://github.com/JuliaBayes/Wren.jl/issues/449
+        @wren function latents_in_argument(m, y)
+            @batch for i in eachindex(y)
+                m[i] ~ Normal(0, 1)
+                @observe y[i] ~ Normal(m[i], 1)
+            end
+        end
+        model = latents_in_argument(randn(4), randn(4))
+        # Can't use `test_reactant` because ForwardDiff can't write into `m`.
+        @test test_ad(model, REACTANT_AD; reference=WithBackend(DEFAULT_AD)) isa Any
+    end
+
     @testset "submodel" begin
         @testset "constructed directly in model" begin
             @wren function outer_construct()

@@ -10,9 +10,10 @@
 # there will be two converted copies of the model's data.
 _convert_model(model::WrenCore.Model) = Reactant.to_rarray(model)
 
-# TODO(penelopeysm): We'll conservatively copy the model args here just like we do
-# with Enzyme. However, I'm unsure if Enzyme-MLIR requires it.
-const EVAL_CONTEXT = WrenCore.EvalContext{true}()
+# Unlike with plain Enzyme, we don't need to copy the model args to get correct gradients
+# when latents are written into them.
+# https://github.com/JuliaBayes/Wren.jl/issues/449
+const EVAL_CONTEXT = WrenCore.EvalContext{false}()
 
 _to_host(x::Reactant.ConcreteRNumber{T}) where {T} = T(x)
 
