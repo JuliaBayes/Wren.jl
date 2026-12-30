@@ -1,3 +1,7 @@
+# 0.3.5
+
+Reduce the amount of work done when storing parameter values that are views or reshaped arrays. (#495, #497)
+
 # 0.3.4
 
 Improve AD performance on submodels. (#486, #489, #490)

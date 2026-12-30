@@ -22,6 +22,7 @@ using Test
     include("batch/typestability.jl")
     include("ext/flexichains.jl")
     include("ext/reactant.jl")
+    include("accs/params.jl")
     include("aliasing.jl")
     include("submodel.jl")
     include("tq.jl")
@@ -37,6 +38,7 @@ using Test
     include("issues/146.jl")
     include("issues/155.jl")
     include("issues/471.jl")
+    include("issues/495.jl")
 end
 
 end # module WrenCoreTests
