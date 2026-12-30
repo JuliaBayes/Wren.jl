@@ -831,6 +831,24 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         score=loglikelihood(unstable.model, p)
         @test isfinite(score)
         @test score<700logdensityof(Normal(), 0.0)-20
+
+        # Replay every innovation through the original unstable model.
+        # The posterior precision stays well conditioned for this path.
+        n=250
+        m=noisy_ar(zeros(n))
+        point=VarNamedTuple(q=1.0, r=1.0, a=1.3)
+        restored=marginalize(m, :step).reconstruct(Xoshiro(282), point)
+        C=Matrix{Float64}(I, n, n)
+        for i in 2:n
+            C[i, i-1]=-1.3
+        end
+        U=cholesky(Symmetric(C'*C+I)).U
+        rng=Xoshiro(282)
+        @test return_value(simulate(m, restored))≈U\reverse([randn(rng) for _ in 1:n])
+
+        tiny=direct_ar([0.0], 0.5, 1e200, 1e-200)
+        d=marginalize(tiny, :step).reconstruct(Xoshiro(282), VarNamedTuple())
+        @test only(d[@vn(step)])≈1e-200*randn(Xoshiro(282))
     end
 
     @testset "Repeated kernel distances" begin

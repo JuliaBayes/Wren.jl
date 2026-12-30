@@ -100,7 +100,7 @@ function ar_unit(q, r)
     return ifelse(min(q, r)<floatmin(Float64)*s, one(s), s)
 end
 
-function ar_filter(y, q, r, a, steps=nothing, widths=nothing)
+function ar_filter(y, q, r, a, steps=nothing, widths=nothing, states=nothing)
     unit=ar_unit(q, r)
     factor=walk_factor(unit)
     norm(x) = (x*factor)/(unit*factor)
@@ -120,6 +120,7 @@ function ar_filter(y, q, r, a, steps=nothing, widths=nothing)
         end
         w=min(p, r)*(max(p, r)/h)
         m=ifelse(p>r, x-δ*(r/h)^2, a*m+p*z)
+        states===nothing || (states[i]=m)
     end
     return -(total+length(y)*(WD.log2π+2log(unit)))/2
 end
@@ -162,17 +163,40 @@ function Base.rand(rng::WrenCore.AbstractRNG, d::ARSteps)
     (; y, q, r, a, scale)=d
     iszero(q) && return scale .* randn(rng, length(y))
     steps, widths=similar(y), similar(y)
-    ar_filter(y, q, r, a, steps, widths)
+    # For unstable feedback an ulp in the first innovation grows like
+    # a^n on replay. Keep the smoothed states to anchor the replay.
+    # This also preserves centered noise if r/q would underflow.
+    states=abs(1.0*a)>1 || r<floatmin(Float64)*q ? similar(y) : nothing
+    ar_filter(y, q, r, a, steps, widths, states)
     unit=ar_unit(q, r)
     q, r=q/unit, r/unit
     t=randn(rng)
     for i in reverse(eachindex(y))
         c=a*widths[i]
         p=hypot(q, c)
-        z=steps[i]+(r/hypot(p, r))*t
+        h=hypot(p, r)
+        if states!==nothing
+            w=min(p, r)*(max(p, r)/h)
+            states[i]=unit*muladd(w, t, states[i])
+        end
+        z=steps[i]+(r/h)*t
         e=i==1 ? 0.0 : randn(rng)
         steps[i]=scale*muladd(q/p, z, -(c/p)*e)
         t=muladd(c/p, z, (q/p)*e)
+    end
+    if states!==nothing
+        loading=d.q/scale
+        prev=0.0
+        for i in eachindex(steps)
+            pred=a*prev
+            recovered=(states[i]-pred)/loading
+            # Keep the rotation when subtracting two large states would
+            # lose more than half the precision of the innovation.
+            if abs(recovered-steps[i])<=sqrt(eps(Float64))*max(scale, abs(steps[i]))
+                steps[i]=recovered
+            end
+            prev=pred+loading*steps[i]
+        end
     end
     return steps
 end
