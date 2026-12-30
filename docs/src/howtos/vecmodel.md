@@ -141,7 +141,7 @@ However, in short, you will need to **separately** specify the preparation for `
 ```@example vecmodel
 using Reactant
 
-vecmodel = VecModel(model; lp=WithReactant, lp_and_grad=REACTANT_AD)
+vecmodel = VecModel(model; lp=WithReactant(), lp_and_grad=REACTANT_AD)
 ```
 
 You can indeed omit either one of these, which allows you to compile only the log-density, or only the gradient.
