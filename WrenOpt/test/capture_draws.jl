@@ -4,9 +4,9 @@ const logaddexp = parentmodule(WrenDists.log1pexp).logaddexp
 const log1pexp = WrenDists.log1pexp
 
 @testset "Binomial observations with a population probability" begin
-    @wren function panel(y, n)
+    @wren function panel(y, n, cap=1.5)
         p ~ Uniform()
-        s ~ Uniform(0.0, 1.5)
+        s ~ Uniform(0.0, cap)
         @iid z ~ Normal() size=length(y)
         η = logit(p) .+ s .* z
         @batch for j in eachindex(y)
@@ -23,8 +23,8 @@ const log1pexp = WrenDists.log1pexp
     @test all(d -> isfinite(logjoint(m, d)), draws)
     @test_throws ArgumentError posterior_draws(Xoshiro(2), panel([3], 2), 1)
 
-    @wren function members(y, n, seen, missing_rows, cap)
-        @iid z ~ Normal() size=2
+    @wren function members(y, n, seen, missing_rows, cap, M=2)
+        @iid z ~ Normal() size=M
         s ~ Uniform(0.0, cap)
         q ~ Uniform()
         w ~ Uniform()
@@ -50,6 +50,33 @@ const log1pexp = WrenDists.log1pexp
     @test all(d -> isfinite(logjoint(m, d)), draws)
     wide = members([1], 1, [2], [1], 5.0)
     @test all(d -> isfinite(logjoint(wide, d)), posterior_draws(Xoshiro(2), wide, 4))
+    # Given q and s, let h denote the mean detection probability. The
+    # likelihood is w*h*(1-w*h)^4. Quadrature over q, w, s and a standard
+    # Normal gives the same mean for all four unclassified individuals.
+    ids=[5, 1, 2, 4]
+    several=members([1], 1, [3], ids, 5.0, 5)
+    draws=posterior_draws(Xoshiro(65), several, 5000)
+    @test draws[1:4]==posterior_draws(Xoshiro(65), several, 4)
+    @test abs(mean(d->d[@vn(q)], draws)-0.47722)<0.03
+    @test abs(mean(d->d[@vn(w)], draws)-0.49777)<0.03
+    @test abs(mean(d->d[@vn(s)], draws)-2.58170)<0.13
+    @test abs(mean(d->d[@vn(z)][3], draws)-0.61371)<0.08
+    for i in ids
+        @test abs(mean(d->d[@vn(z)][i], draws)+0.18697)<0.08
+    end
+
+    # Skip unused count classes, including a gap across the midpoint.
+    sparse=panel([0, 5, 11, 16], 16)
+    draws=posterior_draws(Xoshiro(45), sparse, 2500)
+    @test abs(mean(d->d[@vn(p)], draws)-0.5)<0.04
+    @test abs(mean(d->d[@vn(s)], draws)-1.31705)<0.04
+    @test abs(mean(d->d[@vn(z)][1], draws)+1.92446)<0.08
+    @test all(d->isfinite(logjoint(sparse, d)), draws)
+    # A rare count can make the tangent tails at 4.5 too loose.
+    for cap in (1.5, 5.0)
+        rare=panel([fill(16, 9); fill(3, 76)], 16, cap)
+        @test all(d->isfinite(logjoint(rare, d)), posterior_draws(Xoshiro(2), rare, 32))
+    end
     for wrong in ([2], Int[], [3])
         m = members([1], 1, [2], wrong, 1.5)
         @test_throws ArgumentError posterior_draws(Xoshiro(4), m, 1)
