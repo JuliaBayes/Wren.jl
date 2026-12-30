@@ -923,6 +923,32 @@ In both cases the chance of exhausting the budget is at most `exp(-100)` per dra
 If no direct method applies, `posterior_draws` throws `ArgumentError`. Try `marginalize` and sample the remaining parameters.
 Use `posterior` when you need a model that scores the normalized posterior.
 
+#### Laplace location and scale
+
+```julia
+@wren function readings(y)
+    m ~ Normal()
+    b ~ InverseGamma(2.0, 3.0)
+    @observe @iid y ~ Laplace(m, b)
+end
+
+data = readings([0.0, 1.0, 1.0, 2.0, 9.0])
+draws = posterior_draws(Xoshiro(42), data, 1_000)
+```
+
+Here the data enter through `T(m) = sum(abs, y .- m)`.
+After integrating `b`, the likelihood of `m` is proportional to `(3 + T(m))^(-2 - length(y))`.
+The [sampler](src/laplace_draws.jl) sorts the readings once and records how fast the error grows on either side of the median.
+It can then evaluate `T` by binary search.
+
+The error is convex. Beyond a point on either side of the median, the line from the minimum through that point bounds the error below.
+This gives a proposal with a flat center and two power tails. The acceptance test uses the exact error and the prior on `m`.
+After acceptance, draw `b` from `InverseGamma(2 + length(y), 3 + T(m))`.
+
+A fixed scale gives exponential tails. A Gamma or Exponential prior on the reciprocal scale works too.
+The location prior can be Normal, Laplace, Uniform, Flat, PositiveFlat or TruncatedFlat.
+A tight location prior can make the acceptance bound too small. You can still call `marginalize(data, :b)` and sample `m`.
+
 #### Gaussian regression with Laplace slopes
 
 A trend can have a Gaussian intercept and Laplace changes in slope. The [Gaussian integral](#integrate-only-the-gaussian-coefficients)
@@ -1344,12 +1370,13 @@ Forming the covariance at every proposal can cost more than sampling the full ve
 | Beta or Uniform(0, 1)                          | Bernoulli, Binomial, Geometric and NegativeBinomial with fixed dispersion                  |
 | Dirichlet                                      | Categorical or Multinomial with a fixed concentration vector for the prior                 |
 | Gamma or Exponential                           | Poisson with optional fixed exposures, a precision, or a reciprocal scale                  |
-| InverseGamma                                   | A Normal or LogNormal variance, or an Exponential or Gamma scale                           |
+| InverseGamma                                   | A Normal or LogNormal variance, or an Exponential, Gamma or Laplace scale                  |
 | Normal                                         | A Normal mean or LogNormal log-location, including unequal known errors                    |
 | Normal conditional on an InverseGamma variance | One or more unknown means with prior variance `v / k` and a shared variance `v`            |
 | Independent Normal effects                     | Centered and standardized effects, grouped intercepts and slopes, and fixed matrix designs |
 | Independent Beta or Uniform(0, 1) draws        | Bernoulli, Binomial, Geometric or NegativeBinomial with known dispersion per group         |
-| Independent Gamma or Exponential rates         | Poisson observations per group with optional fixed exposures                               |
+| Independent Gamma or Exponential rates         | Poisson rates, Normal or LogNormal precisions, or reciprocal Laplace scales                |
+| Independent InverseGamma draws                 | A Normal or LogNormal variance or Laplace scale per group                                  |
 | Flat regression coefficients                   | A full-rank, tall design with a common noise scale                                         |
 
 WrenDists uses **scale** for the second Gamma argument.
@@ -1366,6 +1393,18 @@ Several observation sites can update the same group. WrenOpt collects all their
 contributions before it integrates the group's parameter. A group with zero events
 and zero exposure contributes exactly zero to the log marginal likelihood.
 Zero events over **positive** exposure still give information about the rate.
+
+For `@iid v ~ InverseGamma(a, b) size=k` and `Normal(m[i], sqrt(v[g[i]]))`, each reading adds
+one half to its group's shape and half the squared residual to its scale.
+For LogNormal, use the log reading and keep the change of variables in the score.
+Laplace errors add one to the shape and the absolute residual to the scale.
+These updates require known locations for the grouped observations.
+
+If only `a` varies, groups of equal size share a log Gamma difference.
+With 128 groups of 12 readings each, one difference replaces 128.
+Reconstruction still draws every group, including those without observations.
+Native reconstruction samples Float64 Gamma and inverse gamma arrays directly.
+This preserves the conditional law but can change the draws for a given seed.
 
 A flat coefficient prior needs a full-rank design. QR separates the fitted coefficients from the residual.
 WrenOpt can read the columns from `X * b` or expressions like `b[1] .+ b[2] .* x`.
