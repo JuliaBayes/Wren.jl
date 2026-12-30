@@ -67,13 +67,12 @@ function WrenCore.impl_lp(
     return _to_host(value)
 end
 
-_with_primal(::AutoEnzyme{Nothing}) = Enzyme.ReverseWithPrimal
-_with_primal(adtype::AutoEnzyme) = Enzyme.WithPrimal(adtype.mode)
-_with_primal(x) = error("unreachable: AutoReactant containing non-AutoEnzyme AD type: $x")
+_with_primal(::AutoReactant{<:AutoEnzyme{Nothing}}) = Enzyme.ReverseWithPrimal
+_with_primal(adtype::AutoReactant) = Enzyme.WithPrimal(adtype.mode.mode)
 
 function _value_and_gradient(adtype::AutoReactant, x, args...)
     result = Enzyme.gradient(
-        _with_primal(adtype.mode),
+        _with_primal(adtype),
         WrenCore.vectorised_lp,
         x,
         map(Enzyme.Const, args)...,
