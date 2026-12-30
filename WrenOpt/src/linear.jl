@@ -32,6 +32,15 @@ function walk_update(scope, prior, steps, y, r)
     )
 end
 
+# Work at the precision of the readings. For Float32 scales, 1-q/h
+# can round to one even when the small difference matters over the path.
+walk_scale(q, r) = 1.0*max(q, r)
+
+# The smallest positive Float64 is 2^-1074. Three bands suffice to
+# keep the scaled denominator within 2^±360 and its square in range
+# during reverse-mode differentiation.
+walk_factor(s) = ifelse(s < 0x1p-360, 0x1p720, ifelse(s > 0x1p360, 0x1p-720, 1.0))
+
 # q and r are in units of their maximum. With this choice of h,
 # u = (r/h)^2 and v = q/h sum to one. Compute the smaller directly.
 function walk_coefficients(q, r)
@@ -46,11 +55,11 @@ end
 # rank-one correction accounts for the known starting value.
 function walk_evidence(y, q, r)
     # Near q = 0 the derivative cancels against the initial correction.
-    if WD.within_compile() || q <= sqrt(eps(Float64))*r
+    scale = walk_scale(q, r)
+    if WD.within_compile() || q <= sqrt(eps(Float64))*r || walk_factor(scale) != 1
         return walk_filter(y, q, r)
     end
     n = length(y)
-    scale = max(q, r)
     h, u, v = walk_coefficients(q/scale, r/scale)
     front = back = ss = zero(h)
     for i in eachindex(y)
@@ -71,14 +80,16 @@ end
 # Normalize both variances before squaring. The posterior variance after a
 # measurement is r² times the Kalman gain, so the carry is dimensionless.
 function walk_filter(y, q, r)
-    scale = max(q, r)
-    a, b = abs2(q/scale), abs2(r/scale)
+    scale = walk_scale(q, r)
+    factor = walk_factor(scale)
+    normalize(x) = (x*factor)/(scale*factor)
+    a, b = abs2(normalize(q)), abs2(normalize(r))
     m, gain, total = zero(a), zero(a), zero(a)
     for i in eachindex(y)
         pred = a + b*gain
         v = pred + b
         gain = pred/v
-        x = series_entry(y, i)/scale
+        x = normalize(series_entry(y, i))
         δ = x - m
         m = ifelse(pred > b, x - (b/v)*δ, m + gain*δ)
         total += log(v) + abs2(δ)/v
@@ -97,7 +108,7 @@ end
 function Base.rand(rng::WrenCore.AbstractRNG, d::SmoothedSteps)
     (; y, q, r, scale) = d
     iszero(q) && return scale .* randn(rng, length(y))
-    unit = max(q, r)
+    unit = walk_scale(q, r)
     q, r = q/unit, r/unit
     h, u, v = walk_coefficients(q, r)
     steps, fractions = similar(y), similar(y)

@@ -683,6 +683,22 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
             @test loglikelihood(scaled.model, p) ≈
                   loglikelihood(part.model, point) - length(y)*log(unit)
         end
+        # A small Float32 increment can round the filter's carry to one.
+        long = marginalize(noisy_walk(ones(8192)), :step)
+        narrow32 = VarNamedTuple(q=2.0f-8, r=1.0f0)
+        wide64 = VarNamedTuple(q=Float64(2.0f-8), r=1.0)
+        @test loglikelihood(long.model, narrow32) ≈ loglikelihood(long.model, wide64) rtol=1e-12
+        @test long.reconstruct(Xoshiro(2), narrow32)[@vn(step)] ≈
+              long.reconstruct(Xoshiro(2), wide64)[@vn(step)] rtol=1e-12
+
+        # With one reading the variance is q²+r². In log coordinates
+        # the two slopes split the scale score in proportion to q² and r².
+        for unit in (1e-155, 1e-200)
+            tiny = marginalize(noisy_walk([100unit]), :step)
+            vm = VecModel(tiny.model, DEFAULT_AD; latent_source=FromValues(point))
+            _, grad = lp_and_grad(vm, log.([unit, 2unit]))
+            @test grad ≈ 1 .- [unit, 2unit] .+ (100^2/5-1) .* [1/5, 4/5]
+        end
         # The increment variance enters quadratically, so its score has
         # zero slope at q = 0 even for a nonzero first observation.
         @test ForwardDiff.derivative(0.0) do x

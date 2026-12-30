@@ -1360,7 +1360,8 @@ The marginal sampler sees only `q` and `r`.
 First differences give a tridiagonal covariance. A triangular solve uses the same coefficients at every step.
 A correction for the first observation preserves the known starting value of the walk.
 This moves divisions and logarithms outside the loop. A scalar Kalman filter handles tiny process noise,
-extreme readings and Reactant traces.
+extreme readings and Reactant traces. At extreme scales the filter rescales both operands
+of each division by the same power of two. This keeps the squared denominator in range during reverse differentiation.
 For a retained draw, `reconstruct(rng, draw)` samples the steps jointly in reverse time, conditional on all observations.
 This also works for `step ~ Normal(0, q)` in an `@iid` site followed by `cumsum(step)`.
 The steps must feed only the walk, and the walk must feed one Gaussian observation per step.
