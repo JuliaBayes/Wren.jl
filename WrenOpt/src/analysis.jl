@@ -29,7 +29,7 @@ scalar_prior(x::WD.UnivariateDist) =
     parentmodule(typeof(x)) === WD &&
     isbits(x) &&
     all(t -> t <: DataNumber, fieldtypes(typeof(x)))
-plain_argument(x) = plain_data(x) || scalar_prior(x)
+plain_argument(x) = plain_data(x) || x isa Dims || scalar_prior(x)
 plain_observations(x) = plain_data(x)
 plain_observations(::Vector{Vector{T}}) where {T<:DataNumber} = isconcretetype(T)
 plain_observations(x::NamedTuple) = all(plain_observations, values(x))
@@ -150,7 +150,7 @@ function independent_statements(model, stmts)
             value = haskey(conditioned, name) ? conditioned[name] : args[name]
             if !uncertain &&
                !haskey(conditioned, name) &&
-               scalar_prior(value) &&
+               (scalar_prior(value) || value isa Dims) &&
                !haskey(scope.writes, name)
                 continue
             elseif !plain_data(value)
@@ -537,6 +537,10 @@ end
 function dimensions(scope, x)
     k = fixed(scope, x)
     k isa Integer && return k
+    if x isa Symbol && !haskey(scope.writes, x) && !haskey(scope.conditioned, x)
+        dims = get(scope.args, x, nothing)
+        dims isa Dims && return dims
+    end
     isexpr(x, :tuple) && return Tuple(dimensions(scope, a) for a in x.args)
     isexpr(x, :call) && length(x.args) >= 2 || return nothing
     f = binding(scope, first(x.args))

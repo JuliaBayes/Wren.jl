@@ -1,3 +1,33 @@
+@testset "Standard Normal sampler scores" begin
+    @wren function innovations(dims)
+        @iid e ~ Normal(0, 1) size=dims
+        return e
+    end
+    for dims in (67, (8, 9))
+        m = innovations(dims)
+        opt = check_model(m; backends=ALL_BACKENDS)
+        @test parameters(opt, Xoshiro(2)) == parameters(m, Xoshiro(2))
+        @test return_value(opt, Xoshiro(3)) == return_value(m, Xoshiro(3))
+        original, reduced = VecModel(m, nothing), VecModel(opt, nothing)
+        for value in (0.0, 1e200, Inf, NaN)
+            x = fill(value, prod(dims))
+            @test isequal(lp(original, x), lp(reduced, x))
+        end
+    end
+    @wren function effects(n)
+        μ ~ Normal()
+        σ ~ Exponential()
+        @iid e ~ Normal(μ, σ) size=n
+    end
+    m = effects(67)
+    # The law is standard Normal at this point, but depends on both
+    # sampled parameters. Its score must still differentiate through them.
+    point = VarNamedTuple(μ=0.0, σ=1.0, e=fill(0.5, 67))
+    ref = VecModel(m, AutoForwardDiff(); latent_source=FromValues(point))
+    vm = VecModel(optimize_model(m), DEFAULT_AD; latent_source=FromValues(point))
+    check_gradient(vm, ref, ref.sample)
+end
+
 @testset "Shared Student and Cauchy scores" begin
     @wren function readings(y)
         ν ~ LogNormal()

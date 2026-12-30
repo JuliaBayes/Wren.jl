@@ -142,21 +142,24 @@ end
 
 # Only the native sampler score substitutes this law. Simulation,
 # callbacks and device traces see Wren's original iid distribution.
-struct StudentVector{D,S}
+struct ScoredIID{D,S}
     prior::D
     dims::S
 end
-original_law(d::StudentVector) = WrenCore.iid(d.prior, d.dims)
-Plaice.from_unconstrained_vec(d::StudentVector) =
-    Plaice.from_unconstrained_vec(original_law(d))
-Plaice.from_vec(d::StudentVector) = Plaice.from_vec(original_law(d))
-function WrenCore.logdensityof(d::StudentVector, x)
+original_law(d::ScoredIID) = WrenCore.iid(d.prior, d.dims)
+Plaice.from_unconstrained_vec(d::ScoredIID) = Plaice.from_unconstrained_vec(original_law(d))
+Plaice.from_vec(d::ScoredIID) = Plaice.from_vec(original_law(d))
+function WrenCore.logdensityof(d::ScoredIID, x)
     if x isa StridedArray{Float64} &&
        !Base.has_offset_axes(x) &&
        size(x)==size(original_law(d)) &&
-       length(x)>=32 &&
-       student_range(d.prior, extrema(x))
-        return student_score(d.prior, x)
+       length(x)>=32
+        if d.prior isa WD.Normal
+            # Only a fixed standard Normal reaches this branch. A sampled
+            # mean of zero or scale of one still has a nonzero derivative.
+            return length(x)*logdensityof(d.prior, 0.0) - dot(x, x)/2
+        end
+        student_range(d.prior, extrema(x)) && return student_score(d.prior, x)
     end
     return logdensityof(original_law(d), x)
 end
@@ -421,6 +424,15 @@ function available_noise(scope, scale, stmts, i)
     return earlier ? scale : nothing
 end
 
+function standard_normal(scope, rhs)
+    length(rhs.args) <= 3 || return false
+    for i in 2:length(rhs.args)
+        x = fixed(scope, rhs.args[i])
+        x isa DataNumber && x == i-2 || return false
+    end
+    return true
+end
+
 function latent_coordinates(scope, stmts, i)
     stmt = stmts[i]
     site = stmt isa IID ? stmt.tilde : stmt
@@ -435,10 +447,17 @@ function latent_coordinates(scope, stmts, i)
     info = site_call(scope, stmt)
     info === nothing && return stmt
     (; D, rhs, shape) = info
-    if D <: StudentLaw && info.dims!==nothing && all(>(0), shape) && prod(shape)>=32
-        law=:($StudentVector($rhs, $(syntax(info.dims))))
-        return WrenCore._with_rhs(site, law)
-    elseif D === WD.Dirichlet
+    if info.dims!==nothing && all(>(0), shape) && prod(shape)>=32
+        unit =
+            D === WD.Normal &&
+            (scope.groups === nothing || !haskey(scope.groups, site.lhs)) &&
+            standard_normal(scope, rhs)
+        if unit || D <: StudentLaw
+            law=:($ScoredIID($rhs, $(syntax(info.dims))))
+            return WrenCore._with_rhs(site, law)
+        end
+    end
+    if D === WD.Dirichlet
         length(rhs.args) == 2 &&
         info.dims !== nothing &&
         all(>(0), shape) &&

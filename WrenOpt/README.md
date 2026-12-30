@@ -306,6 +306,10 @@ This gives the same target as independent standard Normal increments and
 For an explicit `cumsum(σ .* z)`, WrenOpt can give Julia's cumulative sum
 the scaled increments one at a time. This saves an intermediate vector
 and keeps the pairwise summation order, including for returned paths.
+On the CPU, a fixed standard Normal prior on at least 32 increments
+can also use a single dot product for their sum of squares. This works
+for other iid arrays too. A sampled mean or scale keeps its derivative,
+even at a proposal where the mean is zero and the scale is one.
 
 The block calculation requires a local `Vector{Float64}`, a unit range and
 one draw per iteration. Other layouts and Reactant use the scalar sites.

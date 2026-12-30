@@ -125,7 +125,7 @@ function WrenCore.emit_model_expr(r::Rewrite, accs, conditioned, source, space, 
         active = true
     elseif stmt isa Sample &&
            isexpr(stmt.rhs, :call) &&
-           first(stmt.rhs.args) in (SimplexColumns, StudentVector)
+           first(stmt.rhs.args) in (SimplexColumns, ScoredIID)
         active = :(
             $score_only($accs) &&
             $source isa $(WrenCore.FromVector{Vector{Float64}}) &&
