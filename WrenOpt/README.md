@@ -903,6 +903,9 @@ draws = posterior_draws(Xoshiro(42), model, 1_000)
 result = simulate(model, first(draws))
 ```
 
+A batch can use a faster sampler for the same conditional law. For example, a regression can draw the residual precision directly from a Gamma distribution.
+The same seed can therefore give different draws from repeated calls to `parameters(post, rng)`, a batch and a reconstructed chain.
+
 Some models admit independent draws even when we cannot compute the posterior normalizer.
 For example, consider a Normal regression with a half-Cauchy prior on the noise scale.
 After integrating the coefficients, the residual sum of squares gives an inverse gamma proposal for the variance.
@@ -981,7 +984,15 @@ y = repeat([1, 0, 0, 0], 20)
 draws = posterior_draws(Xoshiro(42), votes(X, [y; 1 .- y]), 1_000)
 ```
 
-The [regression sampler](src/glm_draws.jl) supports small fixed designs with Bernoulli or Binomial logits and Poisson log rates.
+Here the two logits are `a` and `a + b[1]`. The linear change of variables has a constant Jacobian.
+With flat priors on the coefficients, the two probabilities have independent `Beta(20, 60)` and `Beta(60, 20)` posteriors.
+WrenOpt draws both and recovers the original coefficients. A zero count of successes or of failures would make that cell's posterior improper.
+
+The same calculation works when the distinct design rows form a square, well-conditioned matrix and all coefficient priors are flat.
+For Poisson counts, the rate in each cell follows a Gamma law with shape equal to the total count and rate equal to the number of rows.
+Each cell must have a positive total.
+
+More generally, the [regression sampler](src/glm_draws.jl) supports small fixed designs with Bernoulli or Binomial logits and Poisson log rates.
 Each of the 16 or fewer coefficients needs a fixed Normal, flat or bounded uniform prior.
 WrenOpt finds a center near the mode and uses the local curvature to rescale the coefficients.
 In these coordinates, a bound on how fast the curvature can change gives a proposal with exponential tails.
@@ -1036,14 +1047,20 @@ WrenOpt sums over the number of unclassified zeros that came from members. It th
 If there are `D` known members and `r` active rows among `U` unclassified zeros, the conditional law of `w` is `Beta(D+r+1, U-r+1)`.
 The row lists must partition the effects. Changing either mixture weight can change the posterior, so the matcher checks the whole term.
 
+At a fixed logit, the part of the log likelihood that depends on the parameters is linear in the observed count.
+WrenOpt uses that relation to build proposals for all observed counts in one pass.
+A bound from the corners of a parameter cell can reject a candidate before any effects are drawn.
+The Gaussian grid keeps both tails. Rare counts can trigger a second attempt with a wider grid.
+
 #### Grouped Normal regression
 
 The [group sampler](src/group_draws.jl) can also draw the two unknown scales in a regression with varying intercepts and shared slopes.
 Write `σ` for the measurement error and `τ` for variation between groups.
 After the coefficients are integrated out, the design weights depend on the ratio `τ/σ`.
 Within each interval of ratios, the two endpoints bound the determinant and residual sum of squares.
-These bounds give a proposal for `σ²`. A Pareto tail covers arbitrarily large ratios.
-The acceptance test uses the actual ratio, both priors and the exact integrated likelihood.
+The largest group weight also bounds how fast the two terms change between the endpoints.
+WrenOpt uses this to propose `σ²` at the sampled ratio. A Pareto tail covers arbitrarily large ratios.
+The acceptance test uses both priors and the exact integrated likelihood. The accepted factor also supplies the conditional coefficient draw.
 
 With [fixed group priors](src/county_draws.jl), a least squares fit supplies the proposal for the noise variance and all coefficients.
 With [two balanced sets of effects](src/contrast_draws.jl), as in Rats and Pilots, group differences supply two more variance proposals.
@@ -1054,6 +1071,8 @@ Groups can also have different sizes and different predictor values.
 With independent Normal priors on the two population means and zero-centered half-Normal priors on all three scales,
 the [joint proposal](src/parent_draws.jl) can cover both scale ratios at once.
 It uses finer intervals where the bounds are loose and leaves both tails unbounded.
+A single solve gives both population coefficients. WrenOpt then draws each group's intercept and slope together.
+For precise observations the centered update starts from the measured value, so a distant prior mean cannot erase it by cancellation.
 
 #### Autoregressive moving averages
 
