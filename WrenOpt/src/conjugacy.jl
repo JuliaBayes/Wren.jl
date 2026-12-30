@@ -162,14 +162,6 @@ function scale_observations(D, y, shape)
     return (; shape=a*s.n, rate=s.total, constant=power*s.logsum-s.n*WD.loggamma(a))
 end
 
-function variance_observations(D, y, μ)
-    μ isa Real && isfinite(μ) || return nothing
-    s = summarize(D, y)
-    s === nothing && return nothing
-    ss = abs2(s.residual) + s.n * abs2((μ - s.origin) - s.offset)
-    return (; shape=s.n / 2, rate=ss / 2, constant=-s.n * WD.log2π / 2 - s.jac)
-end
-
 function laplace_observations(s, m)
     n=length(s.x)
     return (; shape=n, rate=absolute_sum(s, m, 1.0), constant=-n*WD.logtwo)
@@ -184,13 +176,14 @@ function add_errors!(a, b, D, y, μ, groups)
     for i in eachindex(y)
         j=group_value(groups, i)
         1<=j<=length(a) || return nothing
-        v=Float64(y[i])
+        v=y[i]
         if D===WD.LogNormal
             v>0 || return nothing
             v=log(v)
             constant-=v
         end
-        δ=v-Float64(group_value(μ, i))
+        # WrenDists takes the log and subtracts before the scale promotes z.
+        δ=Float64(v-group_value(μ, i))
         rate=laplace ? abs(δ) : abs2(δ)/2
         isfinite(rate) && (iszero(δ) || rate>=floatmin(Float64)) || return nothing
         a[j]+=laplace ? 1.0 : 0.5
@@ -290,13 +283,8 @@ function count_block(scope, prior, observations)
     # Keep one conditional per draw, including unused groups. For the
     # marginal likelihood equal totals share one normalizer ratio. The
     # factorials or binomial coefficients still belong to individual rows.
-    counts = Dict{Tuple{Float64,Float64},Int}()
-    for pair in zip(a, b)
-        pair == (0.0, 0.0) && continue
-        counts[pair] = get(counts, pair, 0) + 1
-    end
-    totals = collect(keys(counts))
-    stats = (; a=first.(totals), b=last.(totals), n=collect(values(counts)))
+    stats=d isa Expr ? fixed_rates(scope, prior, a, b) : nothing
+    stats===nothing && (stats=block_totals(a, b))
     if !(d isa Expr)
         evidence = constant + block_evidence(d, stats)
         isfinite(evidence) || return nothing
@@ -305,6 +293,59 @@ function count_block(scope, prior, observations)
     law = :($block_conditional($d, $(QuoteNode(a)), $(QuoteNode(b))))
     evidence = :($(+)($constant, $block_evidence($d, $(QuoteNode(stats)))))
     return (; law, evidence)
+end
+
+function block_totals(a, b)
+    counts = Dict{Tuple{Float64,Float64},Int}()
+    for pair in zip(a, b)
+        pair == (0.0, 0.0) && continue
+        counts[pair] = get(counts, pair, 0) + 1
+    end
+    totals = collect(keys(counts))
+    return (; a=first.(totals), b=last.(totals), n=collect(values(counts)))
+end
+
+# Cache the rate factors when only the common prior shape varies. Groups
+# with the same shape increment now share one log-gamma evaluation.
+function fixed_rates(scope, prior, shapes, rates)
+    prior.D in (WD.Gamma, WD.InverseGamma) || return nothing
+    θ=length(prior.rhs.args)==2 ? 1.0 : fixed(scope, last(prior.rhs.args))
+    positive_scale(θ) || return nothing
+    b=prior.D===WD.Gamma ? inv(Float64(θ)) : Float64(θ)
+    positive_scale(b) || return nothing
+    slope=offset=0.0
+    weights=Dict{Float64,Int}()
+    for (a, r) in zip(shapes, rates)
+        iszero(a) || (weights[a]=get(weights, a, 0)+1)
+        slope-=log1p(r/b)
+        offset-=a*log(b+r)
+    end
+    isfinite(slope) && isfinite(offset) || return nothing
+    return (; shape=collect(keys(weights)), n=collect(values(weights)), slope, offset)
+end
+
+function block_evidence(d, s::NamedTuple{(:shape, :n, :slope, :offset)})
+    a=1.0*d.α
+    return WD.select(
+        isfinite(a)&(a>0),
+        ()->begin
+            c=s.offset+a*s.slope
+            isempty(s.n) && return c
+            # At large shapes even a+1 can round to a. Difference the
+            # Stirling expansions before evaluating the two large terms.
+            large=a>=16
+            z=WD.select(large, ()->WD._stirlerr_series(a), ()->WD.loggamma(a))
+            term(x, n) =
+                n*WD.select(
+                    large,
+                    ()->x*log(a)+(a+x-0.5)*log1p(x/a)-x+WD._stirlerr_series(a+x)-z,
+                    ()->WD.loggamma(a+x)-z,
+                )
+            WD.within_compile() && return c+sum(term.(s.shape, s.n))
+            return c+sum(i->term(s.shape[i], s.n[i]), eachindex(s.n))
+        end,
+        ()->-Inf,
+    )
 end
 
 count_step(d::WD.Beta, yes, no) = update(d, (; yes, no, coefficient=0.0))

@@ -192,9 +192,7 @@ function scalar_statistics(scope, prior, obs, assigned)
         elseif D in ERROR_LAWS && n==2
             error_parameter(scope, D, args[2], rate)===x || return nothing
             μ=data_argument(scope, args[1], obs)
-            if D!==WD.Laplace && μ isa Real
-                return variance_observations(D, y, μ)
-            elseif μ!==nothing
+            if μ!==nothing
                 a, b=zeros(1), zeros(1)
                 constant=add_errors!(a, b, D, y, μ, 1)
                 constant===nothing && return nothing

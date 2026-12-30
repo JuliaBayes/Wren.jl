@@ -698,6 +698,24 @@ end
     end
     @test_throws ArgumentError marginalize(errors(y, m, [1, 4, 1]))
     @test_throws ArgumentError marginalize(log_errors([1.0, 2.0, 0.0], m, g))
+    # Subtract in the observation type before promoting by the scale.
+    for (x, z) in (([2^24+1], Float32[2^24]), (UInt8[1], UInt8[2]))
+        model=errors(x, z, [1])
+        post=posterior(model)
+        @test logjoint(marginalize(model).model, Xoshiro(2))≈logjoint(model, point)-logjoint(
+            post,
+            point,
+        )
+    end
+    @wren function common(y, m)
+        v ~ InverseGamma(2.0, 3.0)
+        @observe @iid y ~ Normal(m, sqrt(v))
+    end
+    model=common([2^24+1], Float32(2^24))
+    @test logjoint(posterior(model), VarNamedTuple(v=2.0))≈logdensityof(
+        InverseGamma(2.5, 3.0),
+        2.0,
+    )
     @wren function scales(y, g)
         @iid b ~ Exponential(0.5) size=3
         for i in eachindex(y)
@@ -709,6 +727,47 @@ end
         law,
         point[@vn(v)],
     )
+end
+
+@testset "Independent scales with a common shape" begin
+    @wren function variance(y, g)
+        a ~ Exponential(2.0)
+        @iid v ~ InverseGamma(a, 2.0) size=3
+        for i in eachindex(y)
+            @observe y[i] ~ Normal(0.0, sqrt(v[g[i]]))
+        end
+    end
+    @wren function precision(y, g)
+        a ~ Exponential(2.0)
+        @iid v ~ Gamma(a, 0.5) size=3
+        for i in eachindex(y)
+            @observe y[i] ~ Normal(0.0, inv(sqrt(v[g[i]])))
+        end
+    end
+    # Each occupied group adds one to the shape. Its normalizer ratio is a.
+    @wren function evidence()
+        a ~ Exponential(2.0)
+        @addloglikelihood 2log(a)-2log(2π)+2a*log(2.0)-(a+1)*log(7*4.5)
+    end
+    y=[-1.0, 2.0, -3.0, 1.0]
+    g=[1, 3, 1, 3]
+    # a+1 can round to a even though the ratio of normalizers is a.
+    concentrated=marginalize(variance(zeros(2), [1, 1]), :v).model
+    @test loglikelihood(concentrated, VarNamedTuple(a=2.0^53))≈log(2.0^53)-log(4π)
+    for (model, rate) in ((variance(y, g), false), (precision(y, g), true))
+        small, draw=marginalize(model, :v)
+        check_marginal(small, evidence())
+        for a in (0.25, 2.0, 5.0)
+            point=VarNamedTuple(; a)
+            v=draw(Xoshiro(42), point)
+            shape, θ=[a+1, a, a+1], [7.0, 2.0, 4.5]
+            laws=rate ? Gamma.(shape, inv.(θ)) : InverseGamma.(shape, θ)
+            @test logjoint(model, v)≈logjoint(small, point)+logdensityof(
+                independent(laws),
+                v[@vn(v)],
+            )
+        end
+    end
 end
 
 @testset "Laplace scale with an unknown location" begin
