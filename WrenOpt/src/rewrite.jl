@@ -1009,6 +1009,9 @@ end
 
 function group_score(::Type{D}, params, groups, shared...) where {D}
     labels, stats = groups.labels, groups.stats
+    hasproperty(groups, :blocks) &&
+        native_logits(params) &&
+        return shared_trials(params, groups)
     if WD.within_compile()
         cols = columns(stats)
         selected = select_groups(params, labels)

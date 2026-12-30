@@ -31,6 +31,7 @@ function indexed_score(scope, D, rhs, idx, y)
     y isa Vector{Int} || return nothing
     η = indexed(last(args), idx)
     η isa Symbol && η !== idx || return nothing
+    blocks = nothing
     if D in (WD.Binomial, WD.BinomialLogit) && length(args) == 3
         trials = trial_counts(scope, args[2], idx, n)
         trials === nothing && return nothing
@@ -41,13 +42,7 @@ function indexed_score(scope, D, rhs, idx, y)
             coefficient = WD.logbinom.(Float64.(trials), Float64.(y))
             stats = (; k=copy(y), trials=copy(trials), coefficient)
         end
-        if D===WD.BinomialLogit
-            groups=logit_groups(trials, y)
-            if groups!==nothing
-                c=scope.drop_constants ? 0.0 : sum(stats.coefficient)
-                return :($shared_trials($η, $(QuoteNode(stats)), $(QuoteNode(groups)), $c))
-            end
-        end
+        D === WD.BinomialLogit && (blocks = logit_groups(trials, y))
         # The trial counts are already in the per-row summaries.
         D = D === WD.Binomial ? WD.Bernoulli : WD.BernoulliLogit
     elseif D === WD.PoissonLog && length(args) == 2
@@ -65,6 +60,12 @@ function indexed_score(scope, D, rhs, idx, y)
         return nothing
     end
     groups = (; labels=eachindex(y), stats)
+    if blocks !== nothing
+        # Keep the row summaries visible to the count-effects pass. Only
+        # the standalone native score needs the extra grouping by trials.
+        c = scope.drop_constants ? 0.0 : sum(stats.coefficient)
+        groups = (; groups..., blocks, coefficient=c)
+    end
     return :($group_score($D, $η, $(QuoteNode(groups))))
 end
 
@@ -91,13 +92,11 @@ function bernoulli_rows(η, y)
     return -loss
 end
 
-function shared_trials(η, s, groups, coefficient)
+function shared_trials(η, groups)
+    s = groups.stats
     k=hasproperty(s, :k) ? s.k : s.yes
-    if !native_logits(η)
-        return group_score(WD.BernoulliLogit, η, (; labels=eachindex(k), stats=s))
-    end
-    total=coefficient
-    for (trials, rows) in groups
+    total=groups.coefficient
+    for (trials, rows) in groups.blocks
         n=Int(trials)
         mass, linear=sum_softplus(length(rows), 0.0) do j, acc
             i=rows[j]
