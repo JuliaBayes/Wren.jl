@@ -203,3 +203,6 @@ However, if we check the original array passed into the model, we can see that i
 ```@example using-models
 x_original
 ```
+
+Each argument is copied separately, and so is each field of a `Tuple` or `NamedTuple` argument.
+This means that if the same array is passed twice (for example, as `f(x, x)` or `f((a=x, b=x))`), the model receives two independent copies.

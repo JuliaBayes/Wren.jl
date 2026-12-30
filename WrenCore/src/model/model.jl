@@ -115,6 +115,9 @@ _can_shallow_copy_elements(::Type{T}) where {T} =
     isbitstype(T) ||
     (isconcretetype(T) && !ismutabletype(T) && Base.datatype_pointerfree(T))
 _dealias(v::T) where {T} = isbitstype(T) ? v : deepcopy(v)
+# Fields are copied one by one, like separate arguments, so that a view in a field does not
+# copy its whole parent array (#496). Aliasing between fields is not preserved.
+_dealias(v::Union{Tuple,NamedTuple}) = map(_dealias, v)
 # Models contain `Module`s, which can't be deepcopied by default (see the
 # `Base.deepcopy_internal` method for `Model`). It is currently my belief that models
 # should be immutable (or at least pretend to be), and thus we should not need to deepcopy
@@ -195,6 +198,8 @@ end
 # The constructor copies all other arguments with `_dealias`.
 _copy_model_arg(v) = v
 _copy_model_arg(model::Model) = _copy_for_thread(model)
+# `_dealias` returns models inside tuples unchanged, so they must be copied here.
+_copy_model_arg(v::Union{Tuple,NamedTuple}) = map(_copy_model_arg, v)
 
 # The default `deepcopy` fails on models because the `mod` field is a `Module`. The module,
 # the evaluation function, and the statements never change, so they are shared; the
