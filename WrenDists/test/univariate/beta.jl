@@ -7,13 +7,8 @@ using ReverseDiff
 using Mooncake
 using Enzyme
 using Plaice
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 for T in (Float32, Float64),
     d in (WrenDists.Beta(T(2), T(3)), WrenDists.BatchedBeta([T(2)], [T(3)]))
@@ -72,14 +67,12 @@ test_dist(
     f(x) = logdensityof(WrenDists.BatchedBeta([1.0, 2.0], [2.0, 1.0]), x)
     @test only(Enzyme.gradient(Reverse, f, [0.0, 1.0])) ≈ [-1.0, 1.0]
 
-    @static if RUN_REACTANT
-        # The zero coefficient at shape one must retain its parameter derivative.
-        g(a, b) = logdensityof(WrenDists.BatchedBeta(a, b), [0.25f0])
-        parameter_gradient(a, b) = Enzyme.gradient(Reverse, g, a, b)
-        a, b = Reactant.to_rarray.(([1.0f0], [1.0f0]))
-        compiled = Reactant.@compile parameter_gradient(a, b)
-        da, db = compiled(a, b)
-        @test Array(da) ≈ [1 + log(0.25f0)]
-        @test Array(db) ≈ [1 + log(0.75f0)]
-    end
+    # The zero coefficient at shape one must retain its parameter derivative.
+    g(a, b) = logdensityof(WrenDists.BatchedBeta(a, b), [0.25f0])
+    parameter_gradient(a, b) = Enzyme.gradient(Reverse, g, a, b)
+    a, b = Reactant.to_rarray.(([1.0f0], [1.0f0]))
+    compiled = Reactant.@compile parameter_gradient(a, b)
+    da, db = compiled(a, b)
+    @test Array(da) ≈ [1 + log(0.25f0)]
+    @test Array(db) ≈ [1 + log(0.75f0)]
 end

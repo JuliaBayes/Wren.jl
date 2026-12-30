@@ -8,13 +8,8 @@ using Mooncake
 using Enzyme
 using Plaice
 using Random: AbstractRNG
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 # Distributions doesn't have a truncated flat distribution, so this stands in as the
 # reference. Its samples are just points to check the log-density at, and deliberately
@@ -45,13 +40,11 @@ end
     @test logdensityof(WrenDists.TruncatedFlat(2.0, 1.0), 1.5) == -Inf
 end
 
-@static if RUN_REACTANT
-    @testset "TruncatedFlat: traced, parameter-dependent bound" begin
-        density(alpha, x) = logdensityof(WrenDists.TruncatedFlat(0.0, 1 - alpha), x)
-        for (alpha, x) in ((0.3, 0.5), (0.3, 0.9), (1.2, 0.1))
-            alpha_ra = Reactant.to_rarray(alpha; track_numbers=true)
-            x_ra = Reactant.to_rarray(x; track_numbers=true)
-            @test Float64(Reactant.@jit density(alpha_ra, x_ra)) == density(alpha, x)
-        end
+@testset "TruncatedFlat: traced, parameter-dependent bound" begin
+    density(alpha, x) = logdensityof(WrenDists.TruncatedFlat(0.0, 1 - alpha), x)
+    for (alpha, x) in ((0.3, 0.5), (0.3, 0.9), (1.2, 0.1))
+        alpha_ra = Reactant.to_rarray(alpha; track_numbers=true)
+        x_ra = Reactant.to_rarray(x; track_numbers=true)
+        @test Float64(Reactant.@jit density(alpha_ra, x_ra)) == density(alpha, x)
     end
 end

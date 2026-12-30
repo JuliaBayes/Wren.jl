@@ -7,13 +7,8 @@ using ReverseDiff
 using Mooncake
 using Enzyme
 using Plaice
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 # Continuous positive, truncated at zero
 for (μ, σ) in ((0.0, 2.0), (-1.5, 0.7), (1.0, 2.0))

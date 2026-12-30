@@ -8,13 +8,8 @@ using Mooncake
 using Enzyme
 using Plaice
 using Random: AbstractRNG
+using Reactant
 using Test
-
-const RUN_REACTANT = !Sys.iswindows()
-
-if RUN_REACTANT
-    using Reactant
-end
 
 # Distributions doesn't have a flat distribution, so this stands in as the reference. Its
 # samples are just points to check the log-density at.
@@ -35,14 +30,12 @@ test_dist(
     @test rand(WrenDists.Flat{Float32}(), 3) isa Vector{Float32}
 end
 
-@static if RUN_REACTANT
-    # https://github.com/JuliaBayes/Wren.jl/issues/451
-    @testset "Flat: iid rand with Reactant" begin
-        sz = (3, 4)
-        d = WrenDists.Independent(WrenDists.Repeated(WrenDists.Flat(), sz))
-        rng = Reactant.ReactantRNG()
-        rand_rx = Reactant.@compile rand(rng, d)
-        x = Array(rand_rx(rng, d))
-        @test size(x) == sz
-    end
+# https://github.com/JuliaBayes/Wren.jl/issues/451
+@testset "Flat: iid rand with Reactant" begin
+    sz = (3, 4)
+    d = WrenDists.Independent(WrenDists.Repeated(WrenDists.Flat(), sz))
+    rng = Reactant.ReactantRNG()
+    rand_rx = Reactant.@compile rand(rng, d)
+    x = Array(rand_rx(rng, d))
+    @test size(x) == sz
 end
