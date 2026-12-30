@@ -1,7 +1,6 @@
-# Unreleased
+# 0.3.5
 
-Fix excessive memory use when collecting matrix- or `NamedTuple`-valued parameters from a `VecModel`.
-Previously, each draw returned by e.g. `nuts` could hold a copy of the entire posterior. (#495)
+Reduce the amount of work done when storing parameter values that are views or reshaped arrays. (#495, #497)
 
 # 0.3.4
 
