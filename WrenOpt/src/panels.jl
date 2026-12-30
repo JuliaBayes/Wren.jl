@@ -89,7 +89,9 @@ function panel_system(::Type{T}, C, R, s, g, μ, τ, variance) where {T}
     if WD.within_compile()
         V = C .+ variance
         m = s.origins[:, g:g] .- μ .+ s.offsets[:, g:g]
-        return V, V .+ n .* R, scale .* hcat(τ .* s.eye, m)
+        # Concatenation needs two traced arrays even if one term is fixed.
+        z=zero.(m .+ τ)
+        return V, V .+ n .* R, scale .* hcat(τ .* s.eye .+ z, m .+ z)
     end
     t = size(C, 1)
     V, F = similar(C, T), similar(C, T)
@@ -307,6 +309,80 @@ function restore(original, c::PanelConditional, rng, values)
     return WrenCore.parameters(original, merge(values, WrenCore.VarNamedTuple(; draws...)))
 end
 
+# Traced Cholesky objects expose neither issuccess nor the stored triangle.
+# Follow Symmetric's upper triangle. Mask a failed pivot so the rejected
+# branch can return zero density under elementwise selection.
+function path_factor(K)
+    if !WD.within_compile()
+        f=cholesky(Symmetric(K); check=false)
+        return (; L=f.L, ok=issuccess(f))
+    end
+    A=float.(K)
+    L=zero.(A)
+    ok=true
+    for j in axes(A, 1)
+        v=sum(A[j:j, j:j])
+        ok=ok & (v>0)
+        tail=j:size(A, 1)
+        row=A[j:j, tail] ./ sqrt(ifelse(v>0, v, one(v)))
+        L[tail, j:j]=transpose(row)
+        A[tail, tail]=A[tail, tail] .- transpose(row)*row
+    end
+    return (; L, ok)
+end
+
+# Only replace a factor read by this check and one loading.
+function path_check!(replacements, scope, defs, test, loadings)
+    if isexpr(test, :&&, 2)
+        a, b=map(x->path_check!(replacements, scope, defs, x, loadings), test.args)
+        (a===nothing || b===nothing) && return nothing
+        return :($(&)($a, $b))
+    end
+    name=last(test.args)
+    def=get(defs, name, nothing)
+    def===nothing && return nothing
+    !def.tracked && get(scope.uses, name, 0)==3 && any(x->x==:($name.L), loadings) ||
+        return nothing
+    f=def.expr
+    calls(scope, f, cholesky, 2) &&
+    syntax(f.args[2])==Expr(:parameters, Expr(:kw, :check, false)) &&
+    calls(scope, last(f.args), Symmetric, 1) || return nothing
+    arg=last(last(f.args).args)
+    push!(replacements, def.i=>WrenExpr(:(=), Any[name, :($path_factor($arg))]))
+    return :($name.ok)
+end
+
+# Keep the factorization check and the solves in one call. Inlining the
+# branch into the full model can corrupt the reverse pass on Enzyme 0.13.220
+# when another thread collects garbage.
+Base.@noinline function guarded_panel(ok, s, args...)
+    return WD.select(ok, ()->panel_score(s, args...), ()->-Inf)
+end
+
+function panel_likelihood(name, data, inputs, guard, scope, defs, stmts)
+    # A Cholesky factor exposes its stored triangle even on failure. Never
+    # move an arbitrary calculation out of the protected branch.
+    if guard!==nothing && all(x->x isa Union{Symbol,Real}, inputs[1:5])
+        replacements=Pair{Int,WrenExpr}[]
+        check=path_check!(replacements, scope, defs, first(guard.args), inputs[6:7])
+        if check!==nothing
+            for (i, s) in replacements
+                stmts[i]=s
+            end
+            return AddLogLikelihood(
+                name,
+                :($guarded_panel($check, $(QuoteNode(data)), $(inputs...))),
+            )
+        end
+    end
+    term=AddLogLikelihood(name, :($panel_score($(QuoteNode(data)), $(inputs...))))
+    guard===nothing && return term
+    return WrenExpr(
+        :if,
+        Any[first(guard.args), WrenExpr(:block, Any[term]), last(guard.args)],
+    )
+end
+
 # Accept the optional covariance guard only when the rejected branch gives
 # zero density. Keep both the guard and the original factorizations.
 function panel_guard(scope, test)
@@ -513,13 +589,9 @@ function panel_marginal(model, names)
     all(i -> i in omit, (prefix+1):(length(stmts)-1)) || return nothing
     data = panel_data(obs.y, p.indices..., p.t, p.k)
     data === nothing && return nothing
-    kept = AbstractWrenExpr[stmts[i] for i in 1:(length(stmts)-1) if !(i in omit)]
     inputs = (p.μ, last(obs.args), p.args...)
-    term =
-        AddLogLikelihood(obs.site.name, :($panel_score($(QuoteNode(data)), $(inputs...))))
-    score =
-        guard === nothing ? term :
-        WrenExpr(:if, Any[first(guard.args), WrenExpr(:block, Any[term]), last(guard.args)])
+    score=panel_likelihood(obs.site.name, data, inputs, guard, scope, defs, stmts)
+    kept = AbstractWrenExpr[stmts[i] for i in 1:(length(stmts)-1) if !(i in omit)]
     reduced =
         inference_model(model, scope, [kept; score; ReturnStatement(nothing)], :marginal)
     hyper = inference_model(

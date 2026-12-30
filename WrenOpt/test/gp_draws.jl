@@ -64,3 +64,67 @@ using WrenOpt: issuccess
     end
     @test_throws ArgumentError posterior_draws(Xoshiro(1), extra(y, D), 1)
 end
+
+@testset "Covariance guards on Gaussian paths" begin
+    @wren function guarded(y, t, u, g, membership, C, D)
+        @iid unit ~ Normal() size=(3, 3)
+        @iid group ~ Normal() size=(2, 2)
+        @iid z ~ Normal() size=3
+        @iid a ~ Normal() size=2
+        @iid h ~ Normal() size=2
+        μ ~ Normal()
+        σ ~ Exponential()
+        @iid scales ~ Exponential() size=2
+        A=cholesky(Symmetric(C+σ*I); check=false)
+        B=cholesky(Symmetric(D); check=false)
+        if issuccess(A) && issuccess(B)
+            U=A.L * unit
+            G=B.L * group
+            z1=scales[membership] .* z
+            z2=0.4 .* a
+            z3=0.6 .* h
+            loc=μ .+ U[CartesianIndex.(t, u)] .+ G[CartesianIndex.(t, g)] .+ z1[u] .+
+                z2[g] .+ z3[t]
+            @batch for i in eachindex(y)
+                @observe y[i] ~ Normal(loc[i], σ)
+            end
+        else
+            @addloglikelihood -Inf
+        end
+    end
+    t, u=repeat(1:2, 3), repeat(1:3; inner=2)
+    membership=[1, 1, 2]
+    g=membership[u]
+    y=[0.1, 0.2, -0.5, 0.8, -0.3, 1.0]
+    build(C, D) = marginalize(guarded(y, t, u, g, membership, C, D))
+    # Symmetric reads the upper triangle. The last year has no readings
+    # but still participates in the covariance check.
+    C=[1.0 0.1 0.0; 9.0 0.5 0.0; 9.0 9.0 -0.15]
+    D=[1.2 -0.3; -0.3 0.4]
+    p=VarNamedTuple(μ=0.1, σ=0.35, scales=[0.3, 0.6])
+    @test loglikelihood(build(-C, D).model, p)==-Inf
+    @test loglikelihood(build(C, -D).model, p)==-Inf
+    K=map(CartesianIndices((6, 6))) do key
+        i, j=Tuple(key)
+        a, b=t[i], t[j]
+        (i==j)*0.35^2 +
+        (a==b)*0.6^2 +
+        (u[i]==u[j])*(Symmetric(C)[a, b]+(a==b)*0.35+[0.3, 0.6][g[i]]^2) +
+        (g[i]==g[j])*(D[a, b]+0.4^2)
+    end
+    small, restore=build(C, D)
+    @test loglikelihood(small, p)≈logdensityof(
+        MvNormalScale(fill(0.1, 6), cholesky(Symmetric(K)).L),
+        y,
+    )
+    value=restore(Xoshiro(45), p)
+    @test value[@vn(unit)][3, :]==randn(Xoshiro(45), 3, 3)[3, :]
+    ref=VecModel(small, AutoForwardDiff(); latent_source=FromValues(p))
+    bad=VarNamedTuple(μ=0.1, σ=0.05, scales=[0.3, 0.6])
+    point=vector_parameters(ref, FromValues(bad))
+    for ad in (DEFAULT_AD, REACTANT_AD)
+        v=VecModel(small, ad; latent_source=FromValues(p))
+        check_gradient(v, ref, ref.sample)
+        @test lp(v, point)==-Inf
+    end
+end
