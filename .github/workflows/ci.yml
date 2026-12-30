@@ -157,8 +157,8 @@ jobs:
           echo 'JULIA_CPU_TARGET=apple-m1' >> "$GITHUB_ENV"
 
       # See https://github.com/JuliaBayes/Wren.jl/pull/422. This only
-      # affects ParallelTestRunner and hence WrenDists -- WrenCore and Wren
-      # are unaffected.
+      # affects ParallelTestRunner and hence WrenCore and WrenDists -- Wren
+      # is unaffected.
       - name: Use a single test worker on small macOS runners
         if: runner.os == 'macOS'
         shell: bash
