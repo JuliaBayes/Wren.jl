@@ -285,7 +285,6 @@ Because this struct obeys the LogDensityProblems.jl interface, this does still a
     (But please *do* read the 'limitations' section below.)
 
 To enable Reactant, you have to pass `lp=WithReactant()` to compile the log-density, and an `AutoReactant{<:AutoEnzyme}` as the `lp_and_grad` argument to compile the log-density together with its gradient.
-You can pass only one of these if you do not need the other.
 Wren exports `REACTANT_AD` which is a convenient shorthand for `AutoReactant(DEFAULT_AD)`.
 Note that the first compilation can take a while as Reactant has to trace the model execution and generate code.
 
@@ -293,12 +292,15 @@ Note that the first compilation can take a while as Reactant has to trace the mo
 vm = VecModel(model; lp=WithReactant(), lp_and_grad=REACTANT_AD)
 ```
 
-If you got this far, you should be able to call both `lp` and `lp_and_grad` on the `VecModel` object:
+If you got this far, you should be able to call both `lp` and `lp_and_grad` on the `VecModel` object, with both being Reactant-compiled.
 
 ```@example reactant
 p = vector_parameters(vm)  # Draw random sample
 res1 = lp_and_grad(vm, p)  # Evaluate log density and gradient with Reactant
 ```
+
+It's possible that you may only want to compile either the log-density, or its gradient, but not both.
+In such a situation you can pass `nothing` for the argument you don't want to compile.
 
 !!! note "LogDensityProblems.jl"
 

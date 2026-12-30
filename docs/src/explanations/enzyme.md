@@ -12,6 +12,13 @@ Wren does its best to make this experience as seamless as possible for users.
 However, it is **greatly** appreciated if you [help us by reporting cases](https://github.com/JuliaBayes/Wren.jl/issues) where Enzyme fails to work.
 We can (usually) help with minimising bugs and filing issues upstream, which will not only help you but also everyone else who uses Enzyme!
 
+!!! warning "Internal fields and functions"
+
+    Many of the functions and fields described in this page are internal and not part of Wren's API.
+
+    In general, this entire page is purely for illustrative / didactic purposes.
+    Wren does not formally guarantee that any of these optimisations happen; of course we try to make things as performant as possible, but exactly _how_ we do this is not meant to be something that the user can inspect or otherwise rely on programmatically.
+
 ## Runtime activity
 
 Wren does not _generally_ require you to enable runtime activity when using Enzyme.
@@ -42,7 +49,7 @@ using WrenCore, Enzyme
 # check whether the resulting VecModel's adtype has it turned on.
 function needs_runtime_activity(model)
     vm = VecModel(model; lp_and_grad=DEFAULT_AD)
-    return Enzyme.runtime_activity(vm.adtype.mode)
+    return Enzyme.runtime_activity(vm.lp_and_grad_prep.adtype.mode)
 end
 ```
 
@@ -233,7 +240,7 @@ This behaviour is intentional in Enzyme, so there isn't an 'upstream fix' availa
 Thus, when evaluating models with Enzyme, Wren will sometimes insert calls to `_dealias` at the top of the model evaluation function.
 (We detect when models are being run with Enzyme using the `EvalContext` struct, which is passed as an argument to the evaluation function.)
 
-To see which model arguments will be copied when using Enzyme, you can call the internal `WrenCore._copied_args` function:
+To see which model arguments will be copied when using Enzyme, there is an internal `WrenCore._copied_args` function:
 
 ```@example enzyme-copyargs
 WrenCore._copied_args(model)
@@ -256,11 +263,12 @@ new_model = WrenCore.reduce_copies(model, DEFAULT_AD)
 WrenCore._copied_args(new_model)
 ```
 
-This costs very little time compared to Enzyme's first compilation, and so in fact when constructing a `VecModel` with Enzyme, this will be done automatically:
+This costs very little time compared to Enzyme's first compilation, and so in fact when constructing a `VecModel` with Enzyme, this will be done automatically.
+In particular, for this model, we will be able to elide the copy of `y`:
 
 ```@example enzyme-copyargs
 vm = VecModel(model; lp_and_grad=DEFAULT_AD)
-WrenCore._copied_args(vm)
+WrenCore._copied_args(vm.lp_and_grad_prep.model)
 ```
 
 It should be noted that this trial-and-error approach is in principle not guaranteed to always be correct.
@@ -276,7 +284,7 @@ However, if desired, the trial-and-error copy elision can be disabled with
 
 ```@example enzyme-copyargs
 vm = VecModel(model; lp_and_grad=DEFAULT_AD, reduce_copies=false)
-WrenCore._copied_args(vm)
+WrenCore._copied_args(vm.lp_and_grad_prep.model)
 ```
 
 or even more simply by just copying the argument yourself inside the model.
