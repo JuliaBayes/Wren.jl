@@ -173,12 +173,11 @@ function replace_columns(x, columns)
         return Expr(:ref, source, replace_columns(key, columns))
     end
     isexpr(x, :call) || return x
-    return Expr(
-        :call,
-        first(x.args),
-        replace_columns(x.args[2], columns),
-        replace_columns(x.args[3], columns),
-    )
+    call = Expr(:call, first(x.args))
+    for arg in Iterators.drop(x.args, 1)
+        push!(call.args, replace_columns(arg, columns))
+    end
+    return call
 end
 
 # Broadcast a length-one slice on the device. Native scalar reads need

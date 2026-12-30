@@ -3464,6 +3464,12 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         @test logjoint(cached, values) ≈ logjoint(table, values)
         @test return_value(simulate(cached, values))==return_value(simulate(table, values))
 
+        @wren function decay(times)
+            rate ~ LogNormal()
+            @addloglikelihood -sum(exp.(-rate .* times))
+        end
+        check_model(decay([0.0, 0.5, 0.5, 1.5, 0.5, 0.0]))
+
         @wren function covariance(d)
             a ~ Normal()
             s ~ Exponential()

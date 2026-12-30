@@ -64,11 +64,11 @@ function map_input!(columns, scope, x)
         if binding(scope, op) === (^)
             return parameter_shape(scope, a) == () && b isa Int
         end
-        return op in (:.+, :.-, :.*, :./) &&
-               map_input!(columns, scope, a) &&
-               map_input!(columns, scope, b)
+        if op in (:.+, :.-, :.*, :./)
+            return map_input!(columns, scope, a) && map_input!(columns, scope, b)
+        end
     end
-    parameter_shape(scope, x) == () && return true
+    scalar_input(scope, x) && return true
     x isa Symbol && fixed(scope, x) isa Union{Vector,Matrix} || return false
     push!(columns, x)
     return length(columns) == 1
