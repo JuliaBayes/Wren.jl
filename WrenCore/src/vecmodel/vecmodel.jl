@@ -168,7 +168,7 @@ function VecModel(
         accs=accs,
         dimension=length(sample),
         sample=sample,
-        lp_prep=prep_lp(model, lp),
+        lp_prep=prep_lp(model, lp, sample, lp_function, parameter_space, vecinfo, accs),
         lp_and_grad_prep=prep_lp_and_grad(
             model,
             lp_and_grad,

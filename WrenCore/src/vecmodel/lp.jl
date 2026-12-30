@@ -23,7 +23,17 @@ function vectorised_lp(
     return lp_function(accs)
 end
 
-prep_lp(::Model, nothing) = nothing
+function prep_lp(
+    ::Model,
+    ::Nothing,
+    ::AbstractVector,
+    ::Any,
+    ::AbstractParameterSpace,
+    ::VecInfo,
+    ::AccumulatorTuple,
+)
+    return nothing
+end
 
 @inline function impl_lp(
     x::AbstractVector,
