@@ -171,8 +171,8 @@ parameters(outer_with_retval())
 
 ## [Performance considerations](@id submodel-performance)
 
-**Note that accessing the latent variables of a submodel comes with a performance cost, *especially* when using gradient-based samplers.
-If at all possible, you should always use only the return values.**
+Note that accessing the latent variables of a submodel can come with a performance cost, *especially* when using gradient-based samplers.
+**If possible, you should always try to use only the return values.**
 
 Looking at our examples again:
 
@@ -195,8 +195,9 @@ In the second case, it's clear that the value of `a` is never needed.
 (To be clear: the submodel itself and its log-density contributions will still be evaluated, and the symbol `a` will still be used as the prefix — but the actual `VarNamedTuple` will never be materialised, since it is never accessed.)
 
 This often does not really save much time when calling e.g. `rand`, because `rand` forces the construction of a `VarNamedTuple` anyway.
-However, this makes a big difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms.
-If you make the log-density term dependent on the `VarNamedTuple` of latents, then the AD backend has to differentiate through all of that!
+However, this can make a difference when calculating gradients, because when calculating gradients we're only interested in the log-density terms!
+Specifically, if you make the log-density term dependent on the `VarNamedTuple` of latents, Wren has to perform an extra copy of the latent variables into the `VarNamedTuple`.
+For submodels which only contain scalar parameters, this copy is no extra work, so there's no performance difference:
 
 ```@example submodel
 using Enzyme
@@ -205,12 +206,34 @@ using Enzyme
 @bmodel outer_with_latent() DEFAULT_AD
 ```
 
-Most of the benchmarks above (`parameters(model)`, `logjoint(model, params)`, and `lp` i.e. a vectorised log-density) will not be very different when we use the `retval` version.
-However, `lp_and_grad` i.e. the gradient of the vectorised log-density) will be *much* faster!
-
 ```@example submodel
 @bmodel outer_with_retval() DEFAULT_AD
 ```
 
+However, if the submodel contains an array-valued parameter, then copying them into a `VarNamedTuple` incurs a cost:
+
+```@example submodel
+@wren function inner_with_array()
+    @iid x ~ Normal() size=10
+    return sum(x)
+end
+
+@wren function outer_with_array_latent()
+    a ~ inner_with_array()
+    b ~ Normal(sum(a[@vn(x)]))
+end
+
+@wren function outer_with_array_retval()
+    a_sum = (a ~ inner_with_array())
+    b ~ Normal(a_sum)
+end
+
+@bmodel outer_with_array_latent() DEFAULT_AD
+```
+
+```@example submodel
+@bmodel outer_with_array_retval() DEFAULT_AD
+```
+
 Thus, if you are the author of the submodel, you should always try to return any values that the parent model may need.
-However, if you are using somebody else's submodel and they don't return the values you need, Wren will still allow you to access the latent variables (just at a performance cost).
+However, if you are using somebody else's submodel and they don't return the values you need, Wren will still allow you to access the latent variables (just at a potential performance cost).

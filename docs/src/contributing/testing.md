@@ -19,7 +19,7 @@ TestPicker is a really useful tool for development as it allows you to save a _l
 To do so, first install TestPicker (e.g. in your global Julia environment), launch the Julia REPL with the package environment, and then press `!` from the Julia REPL.
 This will prompt you to select a file that you want to run.
 
-Having test files be independent also allows WrenDists tests to be run in parallel using [ParallelTestRunner.jl](https://github.com/JuliaTesting/ParallelTestRunner.jl).
+Having test files be independent also allows WrenCore and WrenDists tests to be run in parallel using [ParallelTestRunner.jl](https://github.com/JuliaTesting/ParallelTestRunner.jl).
 
 ## Writing tests
 
