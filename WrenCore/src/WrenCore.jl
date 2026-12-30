@@ -93,6 +93,7 @@ include("accs/vec_sample.jl")
 include("vecmodel/lp.jl")
 include("vecmodel/lp_and_grad.jl")
 include("vecmodel/vecmodel.jl")
+include("vecmodel/logdensityproblems.jl")
 include("initialization.jl")
 
 # User-facing interface
