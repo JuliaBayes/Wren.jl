@@ -56,8 +56,8 @@ function scalar_input(scope, x)
     return all(a -> scalar_input(scope, a), Iterators.drop(x.args, 1))
 end
 
-# A pointwise transform with one fixed array input needs one evaluation per
-# distinct value. Keep the original shape and order for all its consumers.
+# A pointwise transform needs one evaluation per distinct row of fixed
+# inputs. Keep the original shape and order for all its consumers.
 function map_input!(columns, scope, x)
     if isexpr(x, :call, 3)
         op, a, b = x.args
@@ -70,8 +70,8 @@ function map_input!(columns, scope, x)
     end
     scalar_input(scope, x) && return true
     x isa Symbol && fixed(scope, x) isa Union{Vector,Matrix} || return false
-    push!(columns, x)
-    return length(columns) == 1
+    x in columns || push!(columns, x)
+    return true
 end
 
 # A column containing one unit selects one column of the left operand.
@@ -170,9 +170,8 @@ function distinct_values(data; counted=false, key=identity, limit=length(data)÷
     too_many_values(key, data, limit) && return nothing
     indices = Dict{eltype(data),Int}()
     values = eltype(data)[]
-    restore = counted ? Int[] : similar(data, Int)
-    for i in eachindex(data)
-        x=data[i]
+    restore = counted ? Int[] : Array{Int}(undef, size(data))
+    for (i, x) in enumerate(data)
         j=get!(indices, key(x), length(values)+1)
         if j>length(values)
             j>limit && return nothing
@@ -192,16 +191,22 @@ function repeated_map(scope, x; summed=false, nested=false)
     f = binding(scope, first(x.args))
     f in (exp, expm1, tanh, sin, cos, WD.logistic) || return x
     input = only(x.args[2].args)
-    columns = Set{Symbol}()
+    columns = Symbol[]
     map_input!(columns, scope, input) && !isempty(columns) || return x
-    name = only(columns)
-    data = fixed(scope, name)
-    isempty(data) && return x
-    table = distinct_values(data; counted=summed)
+    data=map(name->fixed(scope, name), columns)
+    isempty(first(data)) && return x
+    # Singleton expansion can produce rows that a zip would never see.
+    all(v->size(v)==size(first(data)), data) || return x
+    single=length(data)==1
+    table = distinct_values(single ? first(data) : zip(data...); counted=summed)
     table === nothing && return x
     values, restore = table
-    column = nested ? table_input(values) : QuoteNode(values)
-    reduced = replace_columns(syntax(input), Dict(name=>column))
+    inputs=Dict{Symbol,Any}()
+    for (i, name) in pairs(columns)
+        column=single ? values : getindex.(values, i)
+        inputs[name]=nested ? table_input(column) : QuoteNode(column)
+    end
+    reduced = replace_columns(syntax(input), inputs)
     if summed
         return :($(sum)($f.($reduced) .* $(QuoteNode(restore))))
     end

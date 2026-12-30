@@ -3490,6 +3490,23 @@ sq_kernel(d, s, l) = s^2 .* exp.(-0.5 .* d ./ l^2)
         end
         mixed = mixed_inputs(zeros(4), collect(1:4))
         @test optimize_model(mixed) === mixed
+        x1=[1, 0, 1, 1, 0, 1]
+        x2=[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+        check_model(mixed_inputs(x1, x2))
+        outer=mixed_inputs(x1, reshape(x2, 1, :))
+        @test optimize_model(outer)===outer
+
+        @wren function observed_grid(x, y)
+            s ~ Normal()
+            K=exp.(s .* x .- y)
+            @addloglikelihood -sum(K)
+            return K
+        end
+        grid=observed_grid(reshape(x1, 2, :), reshape(x2, 2, :))
+        compressed=check_model(grid)
+        @test return_value(simulate(compressed, values))==return_value(
+            simulate(grid, values),
+        )
 
         @wren function implicit(x)
             m ~ Normal()
