@@ -336,7 +336,7 @@ Eight-schools firmly falls into the small-model category:
     When benchmarking Reactant with `@bmodel` you will need to pass `lp=WithReactant()`, otherwise it will benchmark the normal, uncompiled log-density.
 
 ```@example reactant
-@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD # With Reactant.
+@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD
 ```
 
 ```@example reactant
