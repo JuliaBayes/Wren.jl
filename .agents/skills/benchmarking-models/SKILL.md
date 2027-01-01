@@ -21,10 +21,14 @@ using Enzyme  # the AD backend package must be loaded
     x ~ Exponential()
 end
 
-@bmodel f()                       # benchmarks `lp` only
-@bmodel f() DEFAULT_AD            # also benchmarks `lp_and_grad`
-@bmodel f() DEFAULT_AD seconds=5  # run each benchmark for longer, useful for reducing noise
+@bmodel f()                                   # benchmarks `lp` only
+@bmodel f() DEFAULT_AD                        # also benchmarks `lp_and_grad`
+@bmodel f() lp_and_grad=DEFAULT_AD seconds=5  # run each benchmark for longer, useful for reducing noise
 ```
+
+`@bmodel f() adtype` is shorthand for `@bmodel f() lp_and_grad=adtype`, and does not affect how `lp` is run.
+The shorthand can't be combined with keyword arguments.
+To benchmark both functions with Reactant, use `@bmodel f() lp=WithReactant() lp_and_grad=REACTANT_AD`.
 
 `@bmodel` returns a `BenchmarkResult`; use `display(...)` to print it.
 Times are the **fastest** sample, not the mean.

@@ -137,7 +137,8 @@ function nuts(
         t = time()
         print(stderr, "Doing AD preparation... ")
     end
-    vm_single = WrenCore.VecModel(model, adtype; reduce_copies, latent_source=source)
+    vm_single =
+        WrenCore.VecModel(model; lp_and_grad=adtype, reduce_copies, latent_source=source)
     if print_progress_statements
         println(stderr, "done in $(round(time() - t, digits=2)) seconds.")
         t = time()
@@ -194,7 +195,7 @@ function _nuts_chain(
                   DynamicHMC.default_warmup_stages(; stepsize_search=nothing),
     dynamichmc_kwargs...,
 )
-    vm = WrenCore._copy_for_thread(vm_single)
+    vm = deepcopy(vm_single)
     rng = Random.TaskLocalRNG()
     if q === nothing
         q = WrenCore.vector_parameters(vm, WrenCore.FromPrior(rng))

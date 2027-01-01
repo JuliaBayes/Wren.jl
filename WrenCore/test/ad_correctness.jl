@@ -64,7 +64,7 @@ end
                 end
                 @info nameof(typeof(d)), name
 
-                vm = VecModel(f(d), adtype)
+                vm = VecModel(f(d); lp_and_grad=adtype)
                 x = vector_parameters(vm)
                 N = length(x)
                 @test N == Plaice.unconstrained_vec_length(d)

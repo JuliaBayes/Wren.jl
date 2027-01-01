@@ -34,14 +34,14 @@ Conceptually, vectorising a model requires two things:
 
 The latter is *technically* not mandatory, but in practice often desirable due to the fact that many inference algorithms work best in unconstrained space.
 
-Vectorisation is done with the `VecModel` constructor, which takes a model and an `ADTypes.AbstractADType` object, constructs the above mapping, and stores it.
-The latter allows you to calculate gradients of the log-density with respect to the vectorised parameters.
+Vectorisation is done with the `VecModel` constructor, which takes a model, constructs the above mapping, and stores it.
+You can also pass an `ADTypes.AbstractADType` as the `lp_and_grad` keyword argument, which allows you to calculate gradients of the log-density with respect to the vectorised parameters.
 
 ```@example vecmodel
 using Enzyme
 
 # DEFAULT_AD is AutoEnzyme(; mode=Reverse)).
-vecmodel = VecModel(model, Wren.DEFAULT_AD)
+vecmodel = VecModel(model; lp_and_grad=DEFAULT_AD)
 ```
 
 ## Automatic differentiation
@@ -65,10 +65,10 @@ All of the following are re-exported by Wren:
 You can also use `AutoReactant` to further accelerate the model evaluation using [Reactant.jl](https://enzymead.github.io/Reactant.jl/stable/).
 Please see the [Working with Reactant](@ref reactant) page for more information.
 
-If you are only interested in vectorisation and not AD, you can pass `nothing` as the second argument:
+If you are only interested in vectorisation and not AD, you can omit the `lp_and_grad` argument:
 
 ```@example vecmodel
-noad_vecmodel = VecModel(model, nothing)
+noad_vecmodel = VecModel(model)
 ```
 
 ## Interacting with `VecModel`
@@ -133,9 +133,20 @@ By default, `VecModel`s are always run in [`UnconstrainedSpace()`](@ref): that i
 As mentioned above, the log-density calculation will then include the log-Jacobian term corresponding to this transformation.
 If this is not desired, you can specify a different parameter space, or a different log-density calculation function as a keyword argument to the [`VecModel`](@ref) constructor: please see its docstring for more info.
 
-!!! note "Higher-order derivatives"
+## Reactant
 
-    If you have a use for higher-order derivatives like Hessians, please open an issue!
+You can optionally compile either, or both of, the log-density and its gradient with [Reactant.jl](https://github.com/EnzymeAD/Reactant.jl).
+However, in short, you will need to **separately** specify the preparation for `lp` and `lp_and_grad`:
+
+```@example vecmodel
+using Reactant
+
+vecmodel = VecModel(model; lp=WithReactant(), lp_and_grad=REACTANT_AD)
+```
+
+You can indeed omit either one of these, which allows you to compile only the log-density, or only the gradient.
+
+More details on this, and how to write models that are compatible with Reactant, can be found on the [Working with Reactant](@ref reactant-vecmodel) page.
 
 ## Mutation semantics
 
@@ -152,7 +163,7 @@ The easiest way to trigger this behaviour is if your model explicitly mutates ar
     @info x
 end
 
-vm = VecModel(with_mutation(), nothing)
+vm = VecModel(with_mutation())
 ```
 
 ```@example vecmodel

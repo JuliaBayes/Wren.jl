@@ -112,7 +112,12 @@ function benchmark_model(Dist, params, N, xs)
     expected_grad = ForwardDiff.derivative.(reference_term, z)
     for backend in BACKENDS
         adtype = ADTYPES[backend]
-        vm = VecModel(model, adtype; latent_source=source)
+        vm = VecModel(
+            model;
+            lp=adtype isa AutoReactant ? WithReactant() : nothing,
+            lp_and_grad=adtype,
+            latent_source=source,
+        )
         value, grad = lp_and_grad(vm, z)
         @assert isapprox(lp(vm, z), expected; rtol=1e-8, atol=1e-8)
         @assert isapprox(value, expected; rtol=1e-8, atol=1e-8)

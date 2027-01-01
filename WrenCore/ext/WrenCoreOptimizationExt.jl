@@ -19,8 +19,8 @@ function WrenCore.optimize(
         throw(ArgumentError("Use `init` instead of `u0` to set the starting point."))
     init = WrenCore.to_initialization(init)
     density = VecModel(
-        model,
-        adtype;
+        model;
+        lp_and_grad=adtype,
         latent_source=WrenCore._initial_source(init),
         lp_function,
         reduce_copies,

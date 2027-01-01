@@ -17,7 +17,7 @@ using WrenDists
     end
 
     x = randn(45, 120)
-    vm = VecModel(outer(inner(x)), WrenCore.DEFAULT_AD)
+    vm = VecModel(outer(inner(x)); lp_and_grad=WrenCore.DEFAULT_AD)
     params = vector_parameters(vm)
     bm = @b lp_and_grad($vm, $params)
     # Copying x would allocate at least sizeof(x), so this checks that it isn't copied.

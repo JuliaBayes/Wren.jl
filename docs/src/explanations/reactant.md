@@ -271,7 +271,7 @@ These can be converted back into normal Julia types using `Array(...)` in the ca
     One could argue that `@compile` takes a long time to run on a new model, but that's not totally true; it's usually the very first `@compile` in a Julia session that takes the longest time.
     Compiling a second model is likely to be much faster.
 
-### `VecModel` interface
+### [`VecModel` interface](@id reactant-vecmodel)
 
 Although the direct `@compile` approach is very powerful, it can also be tricky to use (as evidenced by all the information above!).
 
@@ -284,20 +284,23 @@ Because this struct obeys the LogDensityProblems.jl interface, this does still a
     To do so, just call `nuts(model, ...; adtype=REACTANT_AD)`; the rest will be handled for you.
     (But please *do* read the 'limitations' section below.)
 
-To enable Reactant, you have to pass an `AutoReactant{<:AutoEnzyme}` as the second argument to `VecModel` (i.e., as the `AbstractADType` argument).
+To enable Reactant, you have to pass `lp=WithReactant()` to compile the log-density, and an `AutoReactant{<:AutoEnzyme}` as the `lp_and_grad` argument to compile the log-density together with its gradient.
 Wren exports `REACTANT_AD` which is a convenient shorthand for `AutoReactant(DEFAULT_AD)`.
 Note that the first compilation can take a while as Reactant has to trace the model execution and generate code.
 
 ```@example reactant
-vm = VecModel(model, REACTANT_AD)
+vm = VecModel(model; lp=WithReactant(), lp_and_grad=REACTANT_AD)
 ```
 
-If you got this far, you should be able to call both `lp` and `lp_and_grad` on the `VecModel` object:
+If you got this far, you should be able to call both `lp` and `lp_and_grad` on the `VecModel` object, with both being Reactant-compiled.
 
 ```@example reactant
 p = vector_parameters(vm)  # Draw random sample
 res1 = lp_and_grad(vm, p)  # Evaluate log density and gradient with Reactant
 ```
+
+It's possible that you may only want to compile either the log-density, or its gradient, but not both.
+In such a situation you can pass `nothing` for the argument you don't want to compile.
 
 !!! note "LogDensityProblems.jl"
 
@@ -306,7 +309,7 @@ res1 = lp_and_grad(vm, p)  # Evaluate log density and gradient with Reactant
 When using Reactant we recommend that you check the results against a non-Reactant implementation, to make sure that the results are consistent.
 
 ```@example reactant
-vm_base = VecModel(model, DEFAULT_AD) # For comparison.
+vm_base = VecModel(model; lp_and_grad=DEFAULT_AD) # For comparison.
 res2 = lp_and_grad(vm_base, p)
 (res1[1] ≈ res2[1], res1[2] ≈ res2[2])
 ```
@@ -328,8 +331,12 @@ The implementation of `lp` and `lp_and_grad` above encompasses all of these step
 This transfer can be quite expensive, and can **easily** dominate the time taken to evaluate a small model.
 Eight-schools firmly falls into the small-model category:
 
+!!! note "Using `@bmodel` with Reactant"
+
+    When benchmarking Reactant with `@bmodel` you will need to pass `lp=WithReactant()`, otherwise it will benchmark the normal, uncompiled log-density.
+
 ```@example reactant
-@bmodel model REACTANT_AD
+@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD
 ```
 
 ```@example reactant

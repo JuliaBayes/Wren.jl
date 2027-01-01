@@ -73,7 +73,7 @@ function _prior_chain(
     j::Integer,
     track::WrenCore.TrackedQuantitySpec,
 )
-    chain_model = WrenCore._copy_for_thread(model)
+    chain_model = deepcopy(model)
     phase = if run === nothing
         nothing
     else

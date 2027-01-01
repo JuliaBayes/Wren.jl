@@ -14,7 +14,7 @@ end
 @testset "#55: type stability with UncollectedParams" begin
     model = outer(zeros(3))
 
-    @test VecModel(model, WrenCore.DEFAULT_AD) isa Any
+    @test VecModel(model; lp_and_grad=WrenCore.DEFAULT_AD) isa Any
 end
 
 end

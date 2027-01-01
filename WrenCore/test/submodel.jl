@@ -385,7 +385,7 @@ end
             @wren function outerv(sub)
                 a ~ sub
             end
-            vmodel = VecModel(outerv(innerv()), DEFAULT_AD)
+            vmodel = VecModel(outerv(innerv()); lp_and_grad=DEFAULT_AD)
 
             r = vector_parameters(vmodel)
             @test r isa AbstractVector{<:Real}
@@ -410,7 +410,11 @@ end
             initial = @vnt begin
                 a.x := initial_x
             end
-            vm = VecModel(model, AutoForwardDiff(); latent_source=FromValues(initial))
+            vm = VecModel(
+                model;
+                lp_and_grad=AutoForwardDiff(),
+                latent_source=FromValues(initial),
+            )
             u = log(initial_x)
 
             result = simulate(vm, [u])
@@ -437,7 +441,7 @@ end
                 a ~ sub
             end
             N = 5
-            vmodel = VecModel(outerv2(innerv2(N)), DEFAULT_AD)
+            vmodel = VecModel(outerv2(innerv2(N)); lp_and_grad=DEFAULT_AD)
 
             # Check that there's an entry for the submodel even though it has
             # no unique sitenames
@@ -460,7 +464,7 @@ end
                     a[i] ~ sub
                 end
             end
-            vmodel = VecModel(outerv3(innerv3()), DEFAULT_AD)
+            vmodel = VecModel(outerv3(innerv3()); lp_and_grad=DEFAULT_AD)
 
             @test all(i -> haskey(vmodel.vecinfo.sitename_to_rat, @vn(a[i])), 1:5)
 

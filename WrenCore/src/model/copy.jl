@@ -90,7 +90,7 @@ Return `_copy_on_model_evaluation_enzyme(v)` if the following all hold true:
 - `EvalContext` tells us that we are running under Enzyme AD, which is the only situation where
   copies need to be made for correctness;
 - `name` is in `S`, the set of argument names which must be copied (`S` can be pruned either
-  through Wren's dataflow analysis, or by [`reduce_copies`](@ref)); and
+  through Wren's dataflow analysis, or by [copy elision](@ref enzyme-copyargs)); and
 - `v` is a type that needs copying (see `_needs_copy_enzyme`).
 
 Otherwise, returns `v`.
@@ -117,62 +117,21 @@ Get the set of argument names that are marked for copying. NOTE: This is for int
 only. Be careful interpreting the results of this function! For example, even if
 `_copied_args(model)` returns a nonempty set, this does not mean that the model's arguments
 are actually copied. Outside of Enzyme contexts (i.e., in normal evaluation like
-`parameters(model)`, the copies are always disabled. This includes AD with non-Enzyme backends.
-And with Enzyme, it's very possible that [`reduce_copies`](@ref) will prune this set of
-arguments down.
+`parameters(model)`, the copies are always disabled. This includes AD with non-Enzyme
+backends. And with Enzyme, it's very possible that [Wren's copy elision](@ref
+enzyme-copyargs) will prune this set of arguments down.
 """
 _copied_args(::Model{A,C,F,Val{CA}}) where {A,C,F,CA} = CA
-
-"""
-    _with_copied_args(model::Model, copy_argnames; args=model.args)
-
-Return the same model, but with `copy_argnames` (an iterable of symbols) as its
-`enzyme_copy_argnames`. This reuses the evaluation function, so no new code is generated.
-The names are sorted so that the same set of arguments always gives the same type (as in the
-`@wren` macro). Use `args` to replace submodels with their own copy settings.
-"""
-function _with_copied_args(model::Model, copy_argnames; args=model.args)
-    return Model(
-        model.name,
-        args,
-        model.stmts,
-        model.mod;
-        conditioned=model.conditioned,
-        enzyme_copy_argnames=Val(Tuple(sort!(collect(Symbol, copy_argnames)))),
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-    )
-end
-
-"""
-    _copy_for_thread(model::Model)
-
-Return the same model with its own copies of the arguments and conditioned values, so that
-evaluations on different threads cannot write into each other's data. Outside Enzyme,
-evaluation does not copy arguments (see `_maybe_copy_on_model_evaluation`). Models passed
-as arguments are copied too. This reuses the evaluation function, so no new code is generated.
-"""
-function _copy_for_thread(model::Model)
-    return Model(
-        model.name,
-        map(_copy_model_arg, model.args),
-        model.stmts,
-        model.mod;
-        conditioned=deepcopy(model.conditioned),
-        enzyme_copy_argnames=model.enzyme_copy_argnames,
-        # Safe as the model is not changed in any way.
-        _unsafe_reuse_evaluation_fn=model.evaluation_fn,
-    )
-end
-# The constructor copies all other arguments with `_copy_on_model_construction`.
-_copy_model_arg(v) = v
-_copy_model_arg(v::Union{Tuple,NamedTuple}) = map(_copy_model_arg, v)
-_copy_model_arg(model::Model) = _copy_for_thread(model)
 
 # The default `deepcopy` fails on models because the `mod` field is a `Module`. The module,
 # the evaluation function, and the statements never change, so they are shared; the
 # arguments and conditioned values are deepcopied. The constructor's copying step is
 # skipped so that the copied arguments stay the same objects as those in `stackdict` (e.g.
 # a `VecModel`'s log-density function refers to the model's arguments too).
+#
+# This is also used to give each thread its own model, so that evaluations on different
+# threads cannot write into each other's data. Outside Enzyme, evaluation does not copy
+# arguments (see `_maybe_copy_on_model_evaluation`).
 function Base.deepcopy_internal(model::Model, stackdict::IdDict)
     haskey(stackdict, model) && return stackdict[model]::typeof(model)
     copied = Model(

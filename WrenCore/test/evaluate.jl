@@ -100,7 +100,7 @@ end
     end
 
     @testset "VecModel" begin
-        vecmodel = VecModel(model, AutoForwardDiff())
+        vecmodel = VecModel(model; lp_and_grad=AutoForwardDiff())
         # `x ~ Normal()` is already unconstrained, so the vector is just `[x]`.
         v = vector_parameters(vecmodel, vnt)
         @test v == [x]
@@ -131,7 +131,11 @@ end
 @testset "parameters(vecmodel, params)" begin
     model = stats_model(0.7)
 
-    vecmodel = VecModel(model, AutoForwardDiff(); latent_source=FromPrior(Xoshiro(602)))
+    vecmodel = VecModel(
+        model;
+        lp_and_grad=AutoForwardDiff(),
+        latent_source=FromPrior(Xoshiro(602)),
+    )
     expected = parameters(model, Xoshiro(603))
     vector_params = vector_parameters(vecmodel, expected)
     pars = parameters(vecmodel, vector_params)
@@ -187,7 +191,7 @@ end
 
     @testset "with VecModel" begin
         src = FromUnconstrainedInterval(Xoshiro(468), -0.5, 0.5)
-        vecmodel = VecModel(model, AutoForwardDiff(); latent_source=src)
+        vecmodel = VecModel(model; lp_and_grad=AutoForwardDiff(), latent_source=src)
         v = vector_parameters(vecmodel, FromUnconstrainedInterval(Xoshiro(468), -0.5, 0.5))
         @test length(v) == 4
         @test all(x -> -0.5 <= x <= 0.5, v)

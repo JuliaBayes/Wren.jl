@@ -19,39 +19,26 @@ using Test
     @wren function wraps_arg(sub)
         a ~ sub
     end
-
     @wren function wraps_tuple_arg(subs)
         a ~ subs.sub
     end
 
     n = 1000
-    vm = VecModel(writes_arg(zeros(n), zeros(n)), AutoForwardDiff())
-
-    @testset "copies are independent" begin
-        copied = WrenCore._copy_for_thread(vm)
-        @test copied.model.args.x !== vm.model.args.x
-        @test copied.lp_func.model_args.x !== vm.lp_func.model_args.x
-        @test copied.model.evaluation_fn === vm.model.evaluation_fn
-
-        outer = wraps_arg(writes_arg(zeros(n), zeros(n)))
-        @test WrenCore._copy_for_thread(outer).args.sub.args.x !== outer.args.sub.args.x
-
-        outer = wraps_tuple_arg((; sub=writes_arg(zeros(n), zeros(n))))
-        @test WrenCore._copy_for_thread(outer).args.subs.sub.args.x !==
-              outer.args.subs.sub.args.x
-    end
+    vm = VecModel(writes_arg(zeros(n), zeros(n)); lp_and_grad=AutoForwardDiff())
 
     @testset "deepcopy" begin
         copied = deepcopy(vm)
         @test copied.model.args.x !== vm.model.args.x
-        # The model and the log-density function must still share the copied arguments.
-        @test copied.lp_func.model_args.x === copied.model.args.x
         @test copied.model.evaluation_fn === vm.model.evaluation_fn
         p = randn(Xoshiro(1), n)
         @test lp(copied, p) == lp(vm, p)
 
         outer = wraps_arg(writes_arg(zeros(n), zeros(n)))
         @test deepcopy(outer).args.sub.args.x !== outer.args.sub.args.x
+
+        outer = wraps_tuple_arg((; sub=writes_arg(zeros(n), zeros(n))))
+        @test deepcopy(outer).args.subs.sub.args.x !== outer.args.subs.sub.args.x
+
         conditioned_model = vm.model | (; x=zeros(n))
         @test conditioned(deepcopy(conditioned_model)).x !==
               conditioned(conditioned_model).x
@@ -60,7 +47,7 @@ using Test
     @testset "conditioned values are independent" begin
         model = vm.model | (; x=zeros(n))
         expected = logjoint(model, VarNamedTuple())
-        copied = WrenCore._copy_for_thread(model)
+        copied = deepcopy(model)
         conditioned(copied).x[1] = 1.0
         @test logjoint(model, VarNamedTuple()) == expected
         @test logjoint(copied, VarNamedTuple()) ≈ expected - 5000.5
@@ -71,7 +58,7 @@ using Test
         serial = [lp(vm, p) for p in params]
         tasks = map(1:4) do t
             Threads.@spawn begin
-                copied = WrenCore._copy_for_thread(vm)
+                copied = deepcopy(vm)
                 all(lp(copied, params[t]) == serial[t] for _ in 1:500)
             end
         end
@@ -80,7 +67,7 @@ using Test
         model = vm.model
         draws = fetch.([
             Threads.@spawn begin
-                copied = WrenCore._copy_for_thread(model)
+                copied = deepcopy(model)
                 [simulate(copied, FromPrior(Xoshiro(100t + i))) for i in 1:50]
             end for t in 1:4
         ])

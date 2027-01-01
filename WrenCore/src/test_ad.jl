@@ -105,9 +105,10 @@ end
 # Prints `title` followed by `lines` as a tree.
 function _print_tree(io::IO, title::String, lines::Vector{Pair{String,String}})
     println(io, title)
+    width = maximum(length(key) for (key, _) in lines)
     for (i, (key, val)) in enumerate(lines)
         connector = i == length(lines) ? "└" : "├"
-        padded_key = rpad(key, 12)
+        padded_key = rpad(key, width)
         if i == length(lines)
             print(io, "  $connector $padded_key: $val")
         else
@@ -119,12 +120,10 @@ end
 
 # Lines describing the model and vectorised model, shared by both result types.
 function _model_lines(vecmodel::VecModel)
-    lines = Pair{String,String}["model"=>string(vecmodel.model.name)]
-    if vecmodel.adtype !== nothing
-        push!(lines, "backend" => string(vecmodel.adtype))
-    end
-    push!(lines, "n_params" => string(length(vecmodel.sample)))
-    return lines
+    return Pair{String,String}[
+        "model"=>string(vecmodel.model.name),
+        "n_params"=>string(length(vecmodel.sample)),
+    ]
 end
 
 """
@@ -153,6 +152,9 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::ADTestResult)
     lines = _model_lines(result.vecmodel)
+    # `test_ad` only calls `lp_and_grad`, so there is only one backend to show.
+    adtype = lp_and_grad_adtype(result.vecmodel.lp_and_grad_prep)
+    push!(lines, "backend" => string(adtype))
     push!(lines, "correctness" => "passed")
     _print_tree(io, "ADTestResult", lines)
     return nothing
@@ -199,7 +201,8 @@ function test_ad(
     end
     atol, rtol = promote(atol, rtol)
 
-    vecmodel = VecModel(model, adtype; latent_source, lp_function, parameter_space)
+    vecmodel =
+        VecModel(model; lp_and_grad=adtype, latent_source, lp_function, parameter_space)
     params = vecmodel.sample
 
     lp_actual, grad_actual = lp_and_grad(vecmodel, params)
@@ -210,26 +213,31 @@ function test_ad(
     lp_expected, grad_expected = if reference isa WithExpectedResult
         reference.lp, reference.grad === nothing ? nothing : collect(reference.grad)
     else
-        # The expected lp is computed without any backend. This usually doesn't really
-        # need to be tested, except for Reactant where the computation graph is different.
-        no_ad_vecmodel = VecModel(
-            vecmodel.model,
-            nothing,
-            vecmodel.lp_function,
-            vecmodel.parameter_space,
-            vecmodel.vecinfo,
-            vecmodel.sample,
-        )
-        ref_vecmodel = VecModel(
-            vecmodel.model,
-            reference.adtype,
-            vecmodel.lp_function,
-            vecmodel.parameter_space,
-            vecmodel.vecinfo,
-            vecmodel.sample,
+        # Reuse the vecinfo and sample, so that both are evaluated at the same point.
+        ref_vecmodel = VecModel(;
+            model=vecmodel.model,
+            lp_function=vecmodel.lp_function,
+            parameter_space=vecmodel.parameter_space,
+            vecinfo=vecmodel.vecinfo,
+            accs=vecmodel.accs,
+            dimension=vecmodel.dimension,
+            sample=vecmodel.sample,
+            # The expected lp is computed without any backend. This usually doesn't really
+            # need to be tested, except for Reactant where the computation graph is different.
+            lp_prep=nothing,
+            lp_and_grad_prep=prep_lp_and_grad(
+                vecmodel.model,
+                reference.adtype,
+                true, # reduce_copies
+                vecmodel.sample,
+                vecmodel.lp_function,
+                vecmodel.parameter_space,
+                vecmodel.vecinfo,
+                vecmodel.accs,
+            ),
         )
         _, grad = lp_and_grad(ref_vecmodel, params)
-        lp(no_ad_vecmodel, params), collect(grad)
+        lp(ref_vecmodel, params), collect(grad)
     end
 
     lp_passed = _check_passed(lp_expected, lp_actual, atol, rtol)
@@ -261,104 +269,6 @@ function test_ad(
         println()
     end
     return result
-end
-
-# Test every change on the whole model. Each level substitutes the trial child into
-# its parent, keeping all previously accepted changes, including those in siblings.
-function _reduce_copies(passes, model::Model)
-    names = _copied_args(model)
-    for k in names
-        _needs_copy_enzyme(typeof(model.args[k])) || continue
-        trial = filter(!=(k), names)
-        if passes(_with_copied_args(model, trial))
-            names = trial
-        end
-    end
-
-    args = model.args
-    for (k, child) in pairs(args)
-        child isa Model || continue
-        reduced = _reduce_copies(child) do trial
-            passes(_with_copied_args(model, names; args=merge(args, (; k => trial))))
-        end
-        args = merge(args, (; k => reduced))
-    end
-    return _with_copied_args(model, names; args)
-end
-
-"""
-    reduce_copies(
-        model::Model,
-        adtype::DI.AbstractADType;
-        n_points::Int=10,
-        rng::AbstractRNG=Xoshiro(468),
-        atol::Real=100 * eps(),
-        rtol::Real=sqrt(eps()),
-        lp_function=logjoint_transformed,
-        latent_source::AbstractLatentSource=FromPrior(),
-        parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
-    ) -> Model
-
-Return a copy of `model` which skips copying any arguments whose copies turn out not to
-affect the log density or gradient computed with `adtype`. For submodels passed as
-arguments, this includes the effect of their return values on the parent model.
-
-The copies are only made when differentiating with Enzyme (see [the docs](@ref
-enzyme-copyargs)), so for any other `adtype` this returns `model` unchanged.
-"""
-function reduce_copies(model::Model, ::Union{DI.AbstractADType,Nothing}; kwargs...)
-    model
-end
-function reduce_copies(
-    model::Model,
-    adtype::DI.AutoEnzyme;
-    n_points::Int=10,
-    rng::AbstractRNG=Xoshiro(468),
-    atol::Real=100 * eps(),
-    rtol::Real=sqrt(eps()),
-    lp_function=logjoint_transformed,
-    latent_source::AbstractLatentSource=FromPrior(),
-    parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
-)
-    atol, rtol = promote(atol, rtol)
-    function lp_and_collected_grad(vecmodel, params)
-        lp, grad = lp_and_grad(vecmodel, params)
-        # standardise the array type returned, as in `test_ad`.
-        return lp, collect(grad)
-    end
-
-    ref_vecmodel = VecModel(
-        model,
-        adtype;
-        latent_source,
-        lp_function,
-        parameter_space,
-        # `reduce_copies` must be false here, otherwise infinite recursion!
-        reduce_copies=false,
-    )
-    points = [vector_parameters(ref_vecmodel, rng) for _ in 1:n_points]
-    expected = [lp_and_collected_grad(ref_vecmodel, p) for p in points]
-
-    # TODO(penelopeysm): Each attempt is a new model type, so Enzyme has to compile a new
-    # gradient for it (roughly 1 second each on the posteriordb models). This could be made
-    # cheaper by first trying to remove all candidates at once, and if that fails, splitting
-    # the candidates in half and recursing (like a binary search). Usually almost all copies
-    # can be removed, so the first attempt would often be the only one needed.
-    return _reduce_copies(model) do trial
-        trial_vecmodel = VecModel(
-            trial,
-            adtype,
-            ref_vecmodel.lp_function,
-            ref_vecmodel.parameter_space,
-            ref_vecmodel.vecinfo,
-            ref_vecmodel.sample,
-        )
-        return all(zip(points, expected)) do (params, (lp_expected, grad_expected))
-            lp_actual, grad_actual = lp_and_collected_grad(trial_vecmodel, params)
-            return _check_passed(lp_expected, lp_actual, atol, rtol) &&
-                   _check_passed(grad_expected, grad_actual, atol, rtol)
-        end
-    end
 end
 
 """
@@ -397,6 +307,11 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", result::BenchmarkResult)
     lines = _model_lines(result.vecmodel)
+    push!(lines, "lp_backend" => string(lp_backend(result.vecmodel.lp_prep)))
+    if result.lp_and_grad_bench !== nothing
+        adtype = lp_and_grad_adtype(result.vecmodel.lp_and_grad_prep)
+        push!(lines, "lp_and_grad_backend" => string(adtype))
+    end
     if result.parameters_bench !== nothing
         push!(lines, "parameters" => _show_sample(result.parameters_bench))
     end
@@ -415,8 +330,9 @@ end
 
 """
     benchmark_model(
-        model::Model,
-        adtype::Union{Nothing,DI.AbstractADType}=nothing;
+        model::Model;
+        lp::Union{Nothing,WithReactant{Nothing}}=nothing,
+        lp_and_grad::Union{Nothing,DI.AbstractADType}=nothing,
         lp_function=logjoint_transformed,
         latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
         parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
@@ -426,13 +342,15 @@ end
 
 Benchmark a model. By default this benchmarks:
 
-- [`lp`](@ref) (log-density of the vectorised model), and
-- if `adtype` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
+- [`lp`](@ref) (log-density of the vectorised model, optionally compiled with Reactant if
+  `lp` is given);
+- if `lp_and_grad` is given, [`lp_and_grad`](@ref) (log-density and its gradient).
 
 If `extras=true`, it also benchmarks [`parameters`](@ref) (sampling from the prior) and
 [`logjoint`](@ref) (log-joint density evaluation without vectorisation).
 
-Note that if `adtype` is given, the corresponding backend package must be loaded first.
+Note that compiling log-densities or gradients with an external package (e.g. AD backends or
+Reactant) require the corresponding backend package to be loaded first.
 
 The `lp_function`, `latent_source`, and `parameter_space` keywords are forwarded to
 [`VecModel`](@ref). `lp_function` and `parameter_space` have the same defaults as for
@@ -445,8 +363,9 @@ parameter values, so random parameters make results vary between calls.)
 See also [`@bmodel`](@ref).
 """
 function benchmark_model(
-    model::Model,
-    adtype::Union{Nothing,DI.AbstractADType}=nothing;
+    model::Model;
+    lp::Union{Nothing,WithReactant{Nothing}}=nothing,
+    lp_and_grad::Union{Nothing,DI.AbstractADType}=nothing,
     lp_function=logjoint_transformed,
     latent_source::AbstractLatentSource=FromPrior(Xoshiro(468)),
     parameter_space::AbstractParameterSpace=UnconstrainedSpace(),
@@ -455,8 +374,9 @@ function benchmark_model(
 )
     vnt_params = parameters(model, latent_source)
     vecmodel = VecModel(
-        model,
-        adtype;
+        model;
+        lp,
+        lp_and_grad,
         latent_source=FromValues(vnt_params),
         lp_function,
         parameter_space,
@@ -474,12 +394,13 @@ function benchmark_model(
         nothing, nothing
     end
 
-    # VecModel level
-    lp_bench = _min_bench(() -> lp(vecmodel, params), seconds)
-    lp_and_grad_bench = if adtype === nothing
+    # VecModel level. The functions need to be qualified as the keyword arguments have the
+    # same names.
+    lp_bench = _min_bench(() -> WrenCore.lp(vecmodel, params), seconds)
+    lp_and_grad_bench = if lp_and_grad === nothing
         nothing
     else
-        _min_bench(() -> lp_and_grad(vecmodel, params), seconds)
+        _min_bench(() -> WrenCore.lp_and_grad(vecmodel, params), seconds)
     end
 
     return BenchmarkResult(
@@ -492,19 +413,34 @@ function benchmark_model(
 end
 
 """
-    @bmodel model [key=value ...]
-    @bmodel model adtype [key=value ...]
+    @bmodel model [lp=nothing] [lp_and_grad=nothing] [seconds=1] [extras=false]
+    @bmodel model lp_and_grad
+    @bmodel model
 
-Benchmark a model; shorthand for [`benchmark_model`](@ref). The one-argument form
-benchmarks `lp` only. The two-argument form also benchmarks `lp_and_grad` with the given AD
-backend.
+Benchmark a model. This is shorthand for [`benchmark_model`](@ref); usage is best
+illustrated by examples.
 
-Two keyword arguments are accepted, and passed on to `benchmark_model`:
+```julia
+# Benchmark the vectorised log-density of a model (i.e., `WrenCore.lp`)
+@bmodel model
+```
 
-- `seconds=5` to run each benchmark for roughly 5 seconds
-- `extras=true` to also benchmark `parameters` and `logjoint`
+```julia
+# Additionally benchmark the gradient with `adtype`.
+#
+# Note that `@bmodel model adtype` is shorthand for `@bmodel model lp=nothing
+# lp_and_grad=adtype`, which we'll see soon.
+@bmodel model adtype
+```
 
-For the other keyword arguments, use [`benchmark_model`](@ref) directly.
+```julia
+# Compile the log-density and gradient separately using the specified backends. In this case
+# this compiles both the log-density and gradient with Reactant.
+@bmodel model lp=WithReactant() lp_and_grad=REACTANT_AD
+```
+
+For other keyword arguments e.g. controlling the exact point used for benchmarking, use
+[`benchmark_model`](@ref) directly.
 """
 macro bmodel(model, args...)
     positional = Any[]
@@ -512,9 +448,9 @@ macro bmodel(model, args...)
     for arg in args
         if Meta.isexpr(arg, :(=), 2) && arg.args[1] isa Symbol
             key = arg.args[1]
-            key in (:seconds, :extras) || throw(
+            key in (:lp, :lp_and_grad, :seconds, :extras) || throw(
                 ArgumentError(
-                    "@bmodel: unsupported keyword argument `$key`; only `seconds` and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
+                    "@bmodel: unsupported keyword argument `$key`; only `lp`, `lp_and_grad`, `seconds`, and `extras` are accepted. For other keyword arguments, use `benchmark_model` directly.",
                 ),
             )
             push!(kwargs, Expr(:kw, key, esc(arg.args[2])))
@@ -527,11 +463,13 @@ macro bmodel(model, args...)
             "@bmodel: expected at most one positional argument (the AD type) after the model",
         ),
     )
-    return Expr(
-        :call,
-        :benchmark_model,
-        Expr(:parameters, kwargs...),
-        esc(model),
-        positional...,
-    )
+    if !isempty(positional)
+        isempty(kwargs) || throw(
+            ArgumentError(
+                "@bmodel: keyword arguments can't be combined with a positional AD type; use `lp_and_grad=adtype` instead",
+            ),
+        )
+        push!(kwargs, Expr(:kw, :lp_and_grad, only(positional)))
+    end
+    return Expr(:call, :benchmark_model, Expr(:parameters, kwargs...), esc(model))
 end

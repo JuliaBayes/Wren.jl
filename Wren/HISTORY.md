@@ -1,6 +1,18 @@
 # 0.4.0
 
+Compatibility bump for WrenCore 0.4.
+All breaking changes below are due to changes in WrenCore.
+
 ## Breaking changes
+
+The constructor for `VecModel` has been changed.
+Please see the `VecModel` docstring for full details of the new API, but in particular, you will need to replace the following calls:
+
+  - `VecModel(model)` - unchanged
+  - `VecModel(model, adtype::AutoReactant)` -> `VecModel(model; lp=WithReactant(), lp_and_grad=AutoReactant(...))`
+  - `VecModel(model, adtype::AbstractADType)` -> `VecModel(model; lp_and_grad=AutoBackend(...))`
+
+This change disentangles the way in which `lp` and `lp_and_grad` are prepared, which in turn paves the way for preparing other targets such as batched log-densities. (#480, #498)
 
 `reduce_copies` is now internal and is no longer exported. (#482, #485)
 

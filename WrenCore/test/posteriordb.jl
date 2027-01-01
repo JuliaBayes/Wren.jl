@@ -20,7 +20,7 @@ const SKIPPED_MODELS = ("prideprejudice_paragraph-ldaK5",)
         model = posteriordb_model(name)
         @test isfinite(logjoint(model, parameters(model, StableRNG(468))))
 
-        vm = VecModel(model, DI.AutoForwardDiff())
+        vm = VecModel(model; lp_and_grad=DI.AutoForwardDiff())
         v = vector_parameters(vm, StableRNG(468))
         @test length(v) == vm.dimension
         logp, grad = lp_and_grad(vm, v)
