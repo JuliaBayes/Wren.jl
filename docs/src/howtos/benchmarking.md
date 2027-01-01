@@ -47,7 +47,7 @@ We expect that most use cases of `@bmodel` will fall into this category, since t
 `@bmodel model adtype` is really shorthand for `@bmodel model lp=nothing lp_and_grad=adtype`.
 This says that `lp` should not be 'prepared' specially, and that `lp_and_grad` should be 'prepared' with the given AD backend.
 However, you can also pass other values for these keyword arguments if you want to prepare these in a different way.
-This is most useful with Reactant:
+This is most useful with Reactant, where you have to additionally pass `lp` if you want the primal to be compiled with Reactant (see the [Working with Reactant page](@ref reactant-vecmodel) for more info):
 
 ```@example benchmarking
 using Reactant
