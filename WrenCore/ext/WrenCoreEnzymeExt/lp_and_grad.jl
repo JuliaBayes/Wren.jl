@@ -34,7 +34,7 @@ function get_enzyme_lps_and_grads(
 end
 
 function enable_runtime_activity(::DI.AutoEnzyme{Nothing,FA}) where {FA}
-    mode = set_runtime_activity(Reverse)  # promote to reverse mode if unknown.
+    mode = set_runtime_activity(Reverse) # promote to reverse mode if unknown.
     return DI.AutoEnzyme{typeof(mode),FA}(mode)
 end
 function enable_runtime_activity(adt::DI.AutoEnzyme{Mode,FA}) where {Mode,FA}
