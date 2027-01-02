@@ -26,8 +26,15 @@ evaluates a submodel.
     parameter_space::AbstractParameterSpace,
     accs::AccumulatorTuple,
     ctx::EvalContext,
-    conditioned::NamedTuple=model.conditioned,
+    conditioned::Union{Nothing,NamedTuple}=nothing,
 )
+    # A parent can supply observations directly, bypassing condition. Keep
+    # the child's current argument storage when selecting its evaluation code.
+    if conditioned === nothing
+        conditioned = model.conditioned
+    else
+        model = _with_conditioning(model, conditioned; scoped=true)
+    end
     # NOTE: Do NOT replace this with `model.evaluation_fn(...)` because we specifically
     # overload _model_evaluation_fn under Reactant. See the comment in the extension.
     return _model_evaluation_fn(model)(

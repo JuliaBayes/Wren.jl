@@ -120,7 +120,12 @@ WrenCore.accumulate_observe!!(acc::SiteNames, args...) = record_site(acc, last(a
         end
 
         @testset "after conditioning" begin
-            conditioned_model = x_and_y() | (; y=1.0)
+            original = x_and_y()
+            conditioned_model = original | (; y=1.0)
+            for m in (conditioned_model, decondition(conditioned_model))
+                @test m.stmts === original.stmts
+                @test m.evaluation_fn === original.evaluation_fn
+            end
             @test conditioned_model.name === :x_and_y # shouldn't be changed.
             result = simulate(conditioned_model, FromPrior())
             pars = parameters(result)

@@ -1,3 +1,8 @@
+# Unreleased
+
+Allow evaluators specialized for fixed observations to restore the original statements
+and evaluation function when conditioning changes, including in submodels. (#458)
+
 # 0.3.6
 
 Preserve the type of model arguments when they are copied upon model construction. (#507, #508)

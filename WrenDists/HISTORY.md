@@ -1,3 +1,7 @@
+# Unreleased
+
+Compute the Dirichlet normalizer once for a batch of independent draws and check each draw's support separately. (#458)
+
 # 0.1.9
 
 Allow `rand` on iid univariate distributions to work under Reactant when the scalar sampler can be traced. (#475)
