@@ -1,10 +1,14 @@
-# Each update returns a normalized conditional law and the log integral of
-# this likelihood against the prior. The integral can depend on other sites.
-function update(d::WD.Beta, s)
+# Reconstruction needs only the new law. Keep the log normalizers
+# in update so only the marginal score pays for them.
+function count_parameters(d::WD.Beta, yes, no)
     # Evaluate both normalizers in the same precision, even for Float32
     # hyperparameters and Float64 totals.
-    α, β, yes, no = promote(float(d.α), float(d.β), s.yes, s.no)
-    post = WD.Beta(α + yes, β + no)
+    α, β, yes, no = promote(float(d.α), float(d.β), yes, no)
+    return (; post=WD.Beta(α + yes, β + no), α, β)
+end
+
+function update(d::WD.Beta, s)
+    (; post, α, β) = count_parameters(d, s.yes, s.no)
     value = s.coefficient + WD._logbeta(post.α, post.β) - WD._logbeta(α, β)
     return post, value
 end
@@ -17,11 +21,16 @@ end
 
 # WrenDists parameterizes Gamma by scale. Accumulate in rate coordinates
 # for Gamma, or equivalently on the reciprocal for InverseGamma.
-function update(d::Union{WD.Gamma,WD.InverseGamma}, s)
-    a, θ, da, db = promote(float(d.α), float(d.θ), s.shape, s.rate)
+function count_parameters(d::Union{WD.Gamma,WD.InverseGamma}, da, db)
+    a, θ, da, db = promote(float(d.α), float(d.θ), da, db)
     b = d isa WD.Gamma ? inv(θ) : θ
     shape, rate = a + da, b + db
     post = d isa WD.Gamma ? WD.Gamma(shape, inv(rate)) : WD.InverseGamma(shape, rate)
+    return (; post, a, b, shape, rate)
+end
+
+function update(d::Union{WD.Gamma,WD.InverseGamma}, s)
+    (; post, a, b, shape, rate) = count_parameters(d, s.shape, s.rate)
     value =
         s.constant + WD.loggamma(shape) - WD.loggamma(a) + a * log(b) - shape * log(rate)
     return post, value
@@ -353,7 +362,7 @@ count_step(d::Union{WD.Gamma,WD.InverseGamma}, shape, rate) =
     update(d, (; shape, rate, constant=0.0))
 
 function block_conditional(d, a, b)
-    return WrenCore.independent(map((x, y) -> first(count_step(d, x, y)), a, b))
+    return WrenCore.independent(map((x, y) -> count_parameters(d, x, y).post, a, b))
 end
 
 function block_evidence(d, s)

@@ -1470,8 +1470,9 @@ Suppose `@iid p ~ Beta(a, b) size=k` and each row uses `Binomial(n[i], p[g[i]])`
 `optimize_model` keeps all `k` probabilities. Calling `marginalize(model, :p)` instead
 integrates each probability using its group's successes and failures.
 Groups with equal totals share a beta function ratio even when `a` and `b` change.
-Each row keeps its own binomial coefficient. Reconstruction draws a separate probability
-for every group and uses the prior for groups with no data.
+Each row keeps its own binomial coefficient. Reconstruction needs only the updated
+shapes, so it skips the beta functions. Each group gets a separate draw.
+Groups with no data draw from the prior.
 
 Several observation sites can update the same group. WrenOpt collects all their
 contributions before it integrates the group's parameter. A group with zero events

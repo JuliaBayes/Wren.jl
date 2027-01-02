@@ -834,6 +834,12 @@ end
     params = draw(Xoshiro(2), v)
     law = independent([Beta(5.5, 6.0), Beta(1.5, 2.0), Beta(3.5, 5.0)])
     @test logjoint(m, params) ≈ logjoint(small, v) + logdensityof(law, params[@vn(p)])
+    # Check the sampled probabilities too. The middle group has no data.
+    rng=Xoshiro(29)
+    draws=[draw(rng, v)[@vn(p)] for _ in 1:4000]
+    for (i, d) in pairs(law.components)
+        check_beta_draws(getindex.(draws, i), d.α, d.β)
+    end
     check_marginal(small; point=[0.2])
     @wren function arrivals(y, g, e)
         @iid λ ~ Gamma(2.0, 2.0) size=3
