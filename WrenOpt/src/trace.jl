@@ -445,7 +445,7 @@ function with_evaluator(m::Model{A,C,F}, plan::ChildEvaluator{F}) where {A,C,F}
         conditioned=m.conditioned,
         enzyme_copy_argnames=m.enzyme_copy_argnames,
         _unsafe_reuse_evaluation_fn=prepared.evaluate,
-        _unsafe_skip_dealias=true,
+        _unsafe_skip_copy_on_construction=true,
     )
 end
 

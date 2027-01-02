@@ -9,17 +9,16 @@ using Chairmarks
 using Test
 using Random: Xoshiro
 
+# Submodels need to be defined at top level so that they're visible.
+@wren function takes_namedtuple(p)
+    @addloglikelihood -p.b * sum(abs2, p.a)
+end
+@wren function passes_namedtuple()
+    x ~ MvNormal(zeros(3), I)
+    s ~ takes_namedtuple((a=view(x, 1:2), b=x[3]))
+end
 
 @testset "aliasing.jl" begin
-    @testset "type stability of _dealias" begin
-        @inferred WrenCore._dealias(1)
-        @inferred WrenCore._dealias(:hello)
-        @inferred WrenCore._dealias("hello")
-        @inferred WrenCore._dealias(randn(10))
-        @inferred WrenCore._dealias(view(randn(10), 1:5))
-        @inferred WrenCore._dealias(view(fill("hi", 10), 1:5))
-    end
-
     @testset "model construction copies args" begin
         @wren function fassume(x)
             a ~ Normal()
@@ -39,7 +38,7 @@ using Random: Xoshiro
 
         @testset "assumed x" begin
             model = fassume(x)
-            @test model.args.x !== x # Should be dealiased.
+            @test model.args.x !== x # Should be copied.
             parameters(model) # Run the model
             # Contents should not have been modified, because the model writes
             # into a copy of x.
@@ -55,7 +54,7 @@ using Random: Xoshiro
 
         @testset "conditioned x" begin
             model = fassume(x) | (; x=x)
-            @test model.args.x !== x # Should be dealiased.
+            @test model.args.x !== x # Should be copied.
             @test model.conditioned.x === x # Should be the same.
             parameters(model) # Run the model
             # Contents should not have been modified, because conditioned values are
@@ -182,19 +181,34 @@ using Random: Xoshiro
         @test lp_and_grad(vm_enzyme, params)[2] ≈ lp_and_grad(vm_fd, params)[2]
     end
 
+    @testset "Enzyme gradient with a NamedTuple submodel argument" begin
+        adtype = AutoEnzyme(; mode=Reverse)
+        reference = WithBackend(AutoForwardDiff())
+        @test test_ad(passes_namedtuple(), adtype; reference) isa Any
+    end
+
     @testset "only arguments that can hold differentiable data are copied" begin
-        maybe_dealias(v) =
-            WrenCore._maybe_dealias(EvalContext{true}(), Val((:v,)), Val(:v), v)
+        maybe_copy(v) = WrenCore._maybe_copy_on_model_evaluation(
+            EvalContext{true}(),
+            Val((:v,)),
+            Val(:v),
+            v,
+        )
         # Copied
         v = [1.0, 2.0]
-        @test maybe_dealias(v) !== v
+        @test maybe_copy(v) !== v
         # Not copied
         for v in ([1, 2], [true, false], view([1, 2, 3], 1:2), 1, (1.0, 2.0))
-            @test maybe_dealias(v) === v
+            @test maybe_copy(v) === v
         end
         # Not in the copy set, so not copied even though it could hold differentiable data
         v = [1.0, 2.0]
-        @test WrenCore._maybe_dealias(EvalContext{true}(), Val((:w,)), Val(:v), v) === v
+        @test WrenCore._maybe_copy_on_model_evaluation(
+            EvalContext{true}(),
+            Val((:w,)),
+            Val(:v),
+            v,
+        ) === v
 
         @testset "integer arrays are still copied on model construction" begin
             @wren function int_arg(z)

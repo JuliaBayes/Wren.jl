@@ -19,7 +19,7 @@ function _with_conditioning(model, values; scoped=false)
         conditioned=values,
         enzyme_copy_argnames=model.enzyme_copy_argnames,
         _unsafe_reuse_evaluation_fn=evaluation_fn,
-        _unsafe_skip_dealias=scoped,
+        _unsafe_skip_copy_on_construction=scoped,
     )
 end
 
