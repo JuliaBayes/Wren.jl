@@ -1,6 +1,7 @@
 module WrenOptFlexiChainsExt
 
 import FlexiChains
+using OrderedCollections: OrderedDict
 import WrenCore
 import WrenOpt
 
@@ -32,11 +33,38 @@ function (r::WrenOpt.Reconstruction)(rng, chain::FlexiChains.VNChain)
         columns = NamedTuple{names}(map(vn -> chain[vn], sites))
         reconstruct_columns(r, rng, columns, size(chain), model)
     end
-    return WrenCore.to_flexichain(
+    return reconstructed_chain(
         results;
         iter_indices=FlexiChains.iter_indices(chain),
         chain_indices=FlexiChains.chain_indices(chain),
     )
+end
+
+function reconstructed_chain(results; labels...)
+    isempty(results) && return WrenCore.to_flexichain(results; labels...)
+    # Match WrenCore's precedence when a parameter is also tracked.
+    params = map(results) do r
+        WrenCore.VarNames.densify!!(
+            merge(WrenCore.tracked_quantities(r), WrenCore.parameters(r)),
+        )
+    end
+    names = keys(first(params))
+    # A partial array can have a different set of indices in each draw.
+    # Leave missing entries and nested structures to WrenCore.
+    if any(vn -> isnothing(whole_site(vn)), names) || !all(p -> keys(p) == names, params)
+        return WrenCore.to_flexichain(results; labels...)
+    end
+    # Write one matrix per column instead of a dictionary per draw.
+    data = OrderedDict{FlexiChains.ParameterOrExtra{<:WrenCore.VarName},Matrix}()
+    for vn in names
+        data[FlexiChains.Parameter(vn)] = map(p -> p[vn], params)
+    end
+    data[FlexiChains.Extra(:return_value)] = map(WrenCore.return_value, results)
+    data[FlexiChains.Extra(:logprior)] = map(WrenCore.logprior, results)
+    data[FlexiChains.Extra(:loglikelihood)] = map(WrenCore.loglikelihood, results)
+    data[FlexiChains.Extra(:logjoint)] = map(WrenCore.logjoint, results)
+    structures = map(WrenCore.VarNames.skeleton, params)
+    return FlexiChains.VNChain(size(results)..., data; structures, labels...)
 end
 
 function reconstruct_columns(r, rng, columns, dims, model)

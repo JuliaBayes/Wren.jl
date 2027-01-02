@@ -1198,6 +1198,8 @@ restored = reconstruct(rng, chain)
 
 WrenOpt reads each retained parameter column once. It visits iterations in
 order within each chain, using the same RNG as a loop over individual draws.
+When every draw has the same whole sites, WrenOpt writes the output columns
+directly. Indexed sites or varying names use WrenCore's general chain builder.
 The new chain keeps the iteration and chain labels. It contains the original
 model's parameters, tracked quantities, return values and log scores. Read
 sampler diagnostics from `chain`, since NUTS sampled the smaller model.

@@ -280,7 +280,7 @@ end
         t ~ Exponential()
         @iid a ~ Normal(1.0, t) size=2
         @iid b ~ Normal(0.0, 2.0) size=2
-        μ = a[g] .+ b[g] .* x
+        @track μ = a[g] .+ b[g] .* x
         @batch for i in eachindex(y)
             @observe y[i] ~ Normal(μ[i], 1.0)
         end
@@ -307,7 +307,12 @@ end
         rng, ref = Xoshiro(42), Xoshiro(42)
         restored = part.reconstruct(rng, chain)
         draws = map(p -> simulate(m, part.reconstruct(ref, p)), points)
-        @test FlexiChains.has_same_data(restored, WrenCore.to_flexichain(draws; labels...))
+        expected = WrenCore.to_flexichain(draws; labels...)
+        @test FlexiChains.has_same_data(restored, expected)
+        @test FlexiChains.parameters(restored) == FlexiChains.parameters(expected)
+        @test FlexiChains.extras(restored) == FlexiChains.extras(expected)
+        @test collect(FlexiChains.parameters_at(restored)) ==
+              collect(FlexiChains.parameters_at(expected))
         @test FlexiChains.iter_indices(restored) == labels.iter_indices
         @test FlexiChains.chain_indices(restored) == labels.chain_indices
         @test rand(rng) == rand(ref)
