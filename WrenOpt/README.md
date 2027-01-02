@@ -1044,6 +1044,8 @@ It draws a logit for each group and a Gaussian effect for each row, then solves 
 The acceptance test includes the original priors. WrenOpt also accounts for the shared shift if the model subtracts the mean effect.
 
 Near zero, the proposal uses bounds on the curvature of each Binomial log likelihood.
+Each group has its own upper bound. After a whole group, the remaining groups and the coefficient prior can only lower the acceptance probability.
+WrenOpt draws one uniform threshold in advance and skips the rest of a proposal once it falls below that threshold.
 At large scales, an interior count `0 < y < n` gives a simple alternative.
 With a flat prior on the logit, the corresponding probability has a `Beta(y, n-y)` posterior.
 WrenOpt uses these Beta draws to propose the logits. Rows with zero or all successes keep their Gaussian effect proposals.

@@ -314,10 +314,12 @@ function log_uniform(rng, u=rand(rng))
     return shift+log(u)
 end
 
-function accept_ratio(rng, r)
+accept_ratio(rng, r) = accept_logratio(log_uniform(rng), r)
+
+function accept_logratio(logu, r)
     slack = 64eps(Float64)^(2/3)
     r<=slack || throw(ArgumentError("proposal does not bound the posterior"))
-    return log_uniform(rng)<r-slack
+    return logu<r-slack
 end
 
 # These draws only propose parameters. They never enter a differentiated

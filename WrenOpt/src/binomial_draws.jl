@@ -94,7 +94,12 @@ function binomial_draw_plan(graph, i, obs, j, η, trials)
     return BinomialDrawPlan(source_order(priors), names, plan)
 end
 
-logit_logf(k, n, x) = -k*WD.log1pexp(-x)-(n-k)*WD.log1pexp(x)
+# Both outcomes share the same softplus. Mask zero counts at infinite logits.
+function logit_logf(k, n, x)
+    m=ifelse(x>=0, n-k, k)
+    a=-abs(x)
+    return m*ifelse(iszero(m), 0.0, a)-n*WD.log1pexp(a)
+end
 function logit_peak(k, n)
     term(x) = iszero(x) ? 0.0 : x*log(x/n)
     return term(k)+term(n-k)
@@ -316,6 +321,15 @@ function binomial_envelope(y, N, coeff, law, centered)
     return (; p..., bins, tail, table)
 end
 
+# The proposal mixes two Gaussians. Stay on the log scale if the
+# density ratio exp(q) risks overflow or the sum becomes subnormal.
+function logit_mixture(c, q)
+    iszero(c) && return q
+    v=c+exp(q)
+    floatmin(Float64)<=v<Inf && return log(v)
+    return log(c)+WD.log1pexp(q-log(c))
+end
+
 function logit_group_draw!(rng, p, group, s, z)
     k=choose_region(rng, group.table.cdf)
     cell=group.cells[k]
@@ -343,7 +357,7 @@ function logit_group_draw!(rng, p, group, s, z)
             h=inv(sqrt(w))
             rand(rng)*(c+h)<h && (z0=shift+h*z0)
             q=(z0^2-w*(z0-shift)^2)/2
-            ratio+=log(c+h)-(c==0 ? q : log(c)+WD.log1pexp(q-log(c)))
+            ratio+=log(c+h)-logit_mixture(c, q)
         end
         z[i]=z0-s*g
         ratio+=logit_logf(p.y[i], p.N[i], a+s*z[i])-p.peak[i]+(z0^2-z[i]^2)/2
@@ -379,6 +393,7 @@ function propose(rng, model::BinomialDrawPlan)
     a, z=similar(p.origin), similar(p.y)
     for _ in 1:10000
         k=choose_region(rng, p.table.cdf)
+        logu=log_uniform(rng)
         tail=k>length(p.bins)
         if tail
             s, ratio=logit_tail_draw!(rng, p, a, z)
@@ -386,16 +401,21 @@ function propose(rng, model::BinomialDrawPlan)
             b=p.bins[k]
             s=b.r-(b.r-b.l)*rand(rng)
             ratio=noise_kernel(p.law, s)-b.cap
+            # Each complete group lies below its envelope. The remaining
+            # groups and the Gaussian prior can only lower this ratio.
+            cutoff=logu+p.table.correction[k]
             for (j, g) in pairs(b.groups)
+                ratio<=cutoff && break
                 a[j], r=logit_group_draw!(rng, p, g, s, z)
                 ratio+=r
             end
+            ratio<=cutoff && continue
         end
         p.centered && (a .+= s*mean(z))
         β=p.B*a
         center=tail ? p.μ : p.anchor
         ratio-=sum(j->((β[j]-center[j])/p.sd[j])^2, eachindex(β))/2
-        accept_ratio(rng, ratio-p.table.correction[k]) || continue
+        accept_logratio(logu, ratio-p.table.correction[k]) || continue
         scale=p.law isa WD.Gamma ? inv(s^2) : s
         v=named_draw(model.sites, map(j -> β[j], p.sites)..., scale, s .* z)
         return ordered_draw(model.order, v)

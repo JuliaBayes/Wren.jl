@@ -77,6 +77,29 @@
     close = repeat([1.0, 1.0+2.0^-46], 3)
     @test_throws ArgumentError posterior_draws(Xoshiro(9), mixed_trials(y, close, 6), 1)
 
+    # A flat intercept and slope give two independent flat logits, even
+    # after shifting by the effects. The probabilities are independent
+    # Beta(1,4) and Beta(4,1) draws. Rejecting early must preserve both.
+    @wren function two_groups(y, x)
+        a ~ Flat()
+        b ~ Flat()
+        σ ~ Uniform(0.0, 0.6)
+        @iid e ~ Normal(0.0, σ) size=length(y)
+        η = a .+ x .* b .+ e
+        @batch for i in eachindex(y)
+            @observe y[i] ~ BinomialLogit(5, η[i])
+        end
+    end
+    draws = posterior_draws(Xoshiro(21), two_groups([1, 4], [0.0, 1.0]), 3000)
+    ps = map(draws) do d
+        a, b, e = d[@vn(a)], d[@vn(b)], d[@vn(e)]
+        WrenDists.logistic.((a+e[1], a+b+e[2]))
+    end
+    v = 2/75
+    @test abs(mean(first, ps)-0.2) < 5sqrt(v/length(ps))
+    @test abs(mean(last, ps)-0.8) < 5sqrt(v/length(ps))
+    @test abs(mean(p -> (first(p)-0.2)*(last(p)-0.8), ps)) < 5v/sqrt(length(ps))
+
     @wren function precision_effects(y, N)
         τ ~ Gamma(0.001, 1 / 0.001)
         @track σ = 1 / sqrt(τ)
