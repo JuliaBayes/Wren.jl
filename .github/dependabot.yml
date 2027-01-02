@@ -14,7 +14,7 @@ updates:
     schedule:
       interval: "daily"
     groups:
-      # Group all Julia package updates into a single PR:
-      all-julia-packages:
+      group-by: dependency-name
+      julia:
         patterns:
           - "*"
